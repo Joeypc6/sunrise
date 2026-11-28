@@ -8,24 +8,23 @@
 //! Items are drawn every frame, so their answers are resolved once per load, by the same two
 //! calls that store the looks and models ([`FluidData`]).
 //!
-//! What a camera inside a world fluid sees, its look's `camera` ([`FluidCamera`]), is kept by
-//! liquid block id for the frame's fog and overlay ([`with_camera_look`]).
+//! What a camera inside a world fluid sees, its look's `camera` ([`FluidCamera`]), is read by
+//! the GUI atlas of the same resource load ([`camera_looks`]), which resolves it and publishes
+//! it with the overlay textures it packs ([`FluidCameras`]): a frame reads the atlas only.
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
 use sunrise_assets::item_model::FluidAppearance;
 pub use sunrise_mod_package::content::FluidCamera;
 use sunrise_mod_package::content::{FluidLook, FluidModel, namespaced_id};
 
 static DATA: LazyLock<RwLock<FluidData>> = LazyLock::new(|| RwLock::new(FluidData::new()));
-/// Whether some world fluid's look sets its `camera`: without one, a frame asks nothing.
-static ANY_CAMERA_LOOK: AtomicBool = AtomicBool::new(false);
 
 /// The world fluids' looks, the models mods register, and what every fluid draws as an item,
 /// resolved from both. Only [`FluidData::set_looks`] and [`FluidData::set_registered`] change
 /// it, the two steps of every resource load, and each rebuilds `items`: the index is never
-/// older than the data it was built from, and needs no invalidation of its own.
-struct FluidData {
+/// older than the data it was built from, and needs no invalidation of its own. The game keeps
+/// one for the process ([`set_world_looks`], [`register`]); a test builds its own.
+pub struct FluidData {
     /// The world fluids' looks: the only ones the world renderer and the atlas resolve.
     looks: Vec<FluidLook>,
     /// The looks of fluids only a tank holds (`world: None`): no block, no flowing form and
@@ -34,39 +33,54 @@ struct FluidData {
     registered: Vec<FluidModel>,
     /// [`item_appearance`]'s answers by fluid id, vanilla's included.
     items: HashMap<String, FluidAppearance>,
-    /// The world fluids' camera looks that set something, by liquid block id
-    /// ([`FluidLook::block_id`]).
-    cameras: HashMap<String, FluidCamera>,
+}
+
+impl Default for FluidData {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FluidData {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut data = Self {
             looks: Vec::new(),
             tank_looks: Vec::new(),
             registered: Vec::new(),
             items: HashMap::new(),
-            cameras: HashMap::new(),
         };
         data.reindex();
         data
     }
-    fn set_looks<'a>(&mut self, looks: impl IntoIterator<Item = &'a FluidLook>) {
+    /// Replaces the looks, as [`set_world_looks`] does for the game's.
+    pub fn set_looks<'a>(&mut self, looks: impl IntoIterator<Item = &'a FluidLook>) {
         (self.looks, self.tank_looks) = looks
             .into_iter()
             .cloned()
             .partition(|look| look.world.is_some());
-        self.cameras = self
-            .looks
+        self.reindex();
+    }
+    /// Replaces the registered models, as [`register`] does for the game's.
+    pub fn set_registered(&mut self, models: Vec<FluidModel>) {
+        self.registered = models;
+        self.reindex();
+    }
+    /// Every world fluid's model, as [`resolved`] answers for the game's.
+    pub fn resolved(&self) -> Vec<ResolvedFluidModel> {
+        resolve(&self.looks, &self.registered)
+    }
+    /// What `fluid` draws with as an item's fluid layer, as [`item_appearance`] answers.
+    pub fn item_appearance(&self, fluid: &str) -> Option<FluidAppearance> {
+        self.items.get(fluid).cloned()
+    }
+    /// The world fluids' camera looks that set something, by liquid block id
+    /// ([`FluidLook::block_id`]).
+    pub fn camera_looks(&self) -> Vec<(String, FluidCamera)> {
+        self.looks
             .iter()
             .filter(|look| look.camera.is_set())
             .map(|look| (look.block_id(), look.camera.clone()))
-            .collect();
-        self.reindex();
-    }
-    fn set_registered(&mut self, models: Vec<FluidModel>) {
-        self.registered = models;
-        self.reindex();
+            .collect()
     }
     /// Resolves every fluid's item appearance (see [`item_appearance`]). A mod's world fluid
     /// draws its world model's still sprite with its fixed tint made opaque, or water's item
@@ -142,9 +156,9 @@ pub struct ResolvedFluidModel {
 /// Remembers the mods' fluid looks; every resource load calls this before it reads them. The
 /// world resolves only the world fluids' ([`resolved`]); an item's fluid layer reads all of them.
 pub fn set_world_looks<'a>(looks: impl IntoIterator<Item = &'a FluidLook>) {
-    let mut data = DATA.write().unwrap_or_else(|e| e.into_inner());
-    data.set_looks(looks);
-    ANY_CAMERA_LOOK.store(!data.cameras.is_empty(), Ordering::Relaxed);
+    DATA.write()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_looks(looks);
 }
 
 /// The name of the flat white sprite [`insert_flat`](crate::sprites::Sprites::insert_flat) makes
@@ -160,37 +174,82 @@ pub fn any_flat_look() -> bool {
         .any(|look| look.sprite.is_none())
 }
 
-/// Whether some world fluid's look sets what a camera inside it sees: one load, so a frame
-/// without one asks no more.
-#[inline(always)]
-pub fn any_camera_look() -> bool {
-    ANY_CAMERA_LOOK.load(Ordering::Relaxed)
+/// The world fluids' camera looks the current resource load read, for the GUI atlas it builds
+/// ([`FluidCameras::resolve`]).
+pub fn camera_looks() -> Vec<(String, FluidCamera)> {
+    data().camera_looks()
 }
 
-/// `f` of the camera look of the world fluid whose liquid block is named `block`, when its look
-/// sets one (NeoForge's `IClientFluidTypeExtensions.of(fluid)`).
-pub fn with_camera_look<R>(block: &str, f: impl FnOnce(&FluidCamera) -> R) -> Option<R> {
-    if !any_camera_look() {
-        return None;
-    }
-    data().cameras.get(block).map(f)
+/// The GUI atlas name the overlay texture `id` (`namespace:path`) packs under: a name of its
+/// own, so the texture is the one the look names whatever other sprite has its id.
+pub fn overlay_sprite(id: &str) -> String {
+    format!("sunrise/fluid_overlay/{id}")
 }
 
-/// The resource paths of the overlay textures the world fluids' camera looks name
-/// (`assets/<namespace>/textures/<path>.png`), which the GUI atlas packs under their ids.
-pub fn camera_overlay_textures() -> Vec<String> {
-    if !any_camera_look() {
-        return Vec::new();
+/// A world fluid's camera look as one resource load resolved it (NeoForge's
+/// `IClientFluidTypeExtensions` answers for that fluid).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResolvedFluidCamera {
+    /// The overlay's GUI atlas name ([`overlay_sprite`]); none when the look names none or the
+    /// load has no such texture.
+    pub overlay: Option<String>,
+    /// `modifyFogColor`: `0xRRGGBB`.
+    pub fog_color: Option<u32>,
+    /// `modifyFogRender`: the environmental start and end, in blocks.
+    pub fog: Option<(f32, f32)>,
+}
+impl ResolvedFluidCamera {
+    /// `modifyFogColor` and `modifyFogRender` over `fog`: the look's colour with the alpha
+    /// kept, and its environmental distances.
+    pub fn apply_fog(&self, fog: &mut crate::fog::FogData) {
+        if let Some(rgb) = self.fog_color {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
+            fog.color = [r, g, b, fog.color[3]];
+        }
+        if let Some((start, end)) = self.fog {
+            (fog.environmental_start, fog.environmental_end) = (start, end);
+        }
     }
-    let mut paths: Vec<String> = data()
-        .cameras
-        .values()
-        .filter_map(|camera| camera.overlay.as_deref()?.split_once(':'))
-        .map(|(namespace, path)| format!("assets/{namespace}/textures/{path}.png"))
-        .collect();
-    paths.sort();
-    paths.dedup();
-    paths
+}
+
+/// The camera looks of one resource load by liquid block id, published with the GUI atlas
+/// that packs their overlays (`HudAtlas::fluid_cameras`): a reload's looks come into use with
+/// its atlas, and a failed one keeps the old pair.
+#[derive(Clone, Debug, Default)]
+pub struct FluidCameras(HashMap<String, ResolvedFluidCamera>);
+impl FluidCameras {
+    /// Resolves `looks` against the overlay sprites the atlas packed (`packed`).
+    pub fn resolve(looks: &[(String, FluidCamera)], packed: impl Fn(&str) -> bool) -> Self {
+        Self(
+            looks
+                .iter()
+                .map(|(block, camera)| {
+                    let overlay = camera
+                        .overlay
+                        .as_deref()
+                        .map(overlay_sprite)
+                        .filter(|sprite| packed(sprite));
+                    let resolved = ResolvedFluidCamera {
+                        overlay,
+                        fog_color: camera.fog_color,
+                        fog: camera.fog(),
+                    };
+                    (block.clone(), resolved)
+                })
+                .collect(),
+        )
+    }
+    /// Whether no world fluid has a camera look: a frame then asks nothing.
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// The look of the world fluid whose liquid block is named `block`.
+    #[inline(always)]
+    pub fn get(&self, block: &str) -> Option<&ResolvedFluidCamera> {
+        self.0.get(block)
+    }
 }
 
 /// Replaces the models recollected before each resource bake, including reloads.
@@ -202,8 +261,7 @@ pub fn register(models: Vec<FluidModel>) {
 
 /// Every world fluid's model.
 pub fn resolved() -> Vec<ResolvedFluidModel> {
-    let data = data();
-    resolve(&data.looks, &data.registered)
+    data().resolved()
 }
 
 fn resolve(looks: &[FluidLook], registered: &[FluidModel]) -> Vec<ResolvedFluidModel> {
@@ -294,7 +352,7 @@ pub const WATER_ITEM_TINT: i32 = 0xFF3F_76E4_u32 as i32;
 /// A resource pack that replaces a sprite's texture keeps its name, so the answer stays right
 /// and the bake reads the new pixels from the atlas.
 pub fn item_appearance(fluid: &str) -> Option<FluidAppearance> {
-    data().items.get(fluid).cloned()
+    data().item_appearance(fluid)
 }
 
 /// The fluid a vanilla bucket holds: NeoForge registers `BucketResourceHandler` for every item
@@ -564,13 +622,14 @@ mod tests {
         assert_eq!(drawn[0].still, "a:block/oil");
     }
 
-    /// #5433: a world fluid's camera look is found by its liquid block's id, the one the camera
-    /// reads; a look that sets nothing and a tank-only fluid's are not kept.
+    /// #5433: a world fluid's camera look is read by its liquid block's id, the one the camera
+    /// reads; a look that sets nothing and a tank-only fluid's are not. Resolved, an overlay the
+    /// atlas did not pack is none, and the fog applies its colour with the alpha kept.
     #[test]
-    fn camera_looks_are_kept_by_liquid_block() {
+    fn camera_looks_are_kept_by_liquid_block_and_resolve_against_the_atlas() {
         let camera = FluidCamera {
             overlay: Some("a:fluid/oil/camera".into()),
-            fog_color: Some(0x10_2030),
+            fog_color: Some(0x33_6699),
             fog_start: Some(0.25),
             fog_end: Some(2.0),
         };
@@ -589,8 +648,42 @@ mod tests {
             ..look("a:tank", None, None)
         };
         data.set_looks(&[oil, tank, look("a:plain", None, None)]);
-        assert_eq!(data.cameras.len(), 1);
-        assert_eq!(data.cameras.get("a:oil_block"), Some(&camera));
-        assert_eq!(data.cameras.get("a:oil"), None);
+        let looks = data.camera_looks();
+        assert_eq!(looks, [("a:oil_block".to_owned(), camera)]);
+        let packed = FluidCameras::resolve(&looks, |sprite| {
+            sprite == "sunrise/fluid_overlay/a:fluid/oil/camera"
+        });
+        let oil = packed.get("a:oil_block").unwrap();
+        assert_eq!(
+            oil.overlay.as_deref(),
+            Some("sunrise/fluid_overlay/a:fluid/oil/camera")
+        );
+        assert_eq!(packed.get("a:oil"), None);
+        let unpacked = FluidCameras::resolve(&looks, |_| false);
+        assert_eq!(unpacked.get("a:oil_block").unwrap().overlay, None);
+        let mut fog = crate::fog::FogData {
+            color: [0.1, 0.2, 0.3, 0.75],
+            environmental_start: -8.0,
+            environmental_end: 96.0,
+            render_distance_start: 160.0,
+            render_distance_end: 192.0,
+            sky_end: 192.0,
+            cloud_end: 2048.0,
+        };
+        oil.apply_fog(&mut fog);
+        assert_eq!(fog.color, [0.2, 0.4, 0.6, 0.75]);
+        assert_eq!(
+            (fog.environmental_start, fog.environmental_end),
+            (0.25, 2.0)
+        );
+        assert_eq!(
+            (
+                fog.render_distance_start,
+                fog.render_distance_end,
+                fog.sky_end,
+                fog.cloud_end
+            ),
+            (160.0, 192.0, 192.0, 2048.0)
+        );
     }
 }

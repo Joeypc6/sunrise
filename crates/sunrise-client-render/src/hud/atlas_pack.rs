@@ -89,6 +89,7 @@ impl HudAtlas {
         folders: &[&str],
         full: bool,
         max_atlas_size: u32,
+        fluid_cameras: &[(String, crate::fluid_models::FluidCamera)],
     ) -> Result<Self> {
         let textures = "assets/minecraft/textures";
         let mut files = Vec::new();
@@ -119,15 +120,6 @@ impl HudAtlas {
                         &format!("assets/{namespace}/textures/{folder}"),
                         &mut files,
                     );
-                }
-            }
-        }
-        // The overlays the world fluids' camera looks name, under their texture ids
-        // (`IClientFluidTypeExtensions.getRenderOverlayTexture`), wherever they are.
-        if full {
-            for path in crate::fluid_models::camera_overlay_textures() {
-                if root.contains(&path) && !files.contains(&path) {
-                    files.push(path);
                 }
             }
         }
@@ -378,6 +370,17 @@ impl HudAtlas {
                 images.push(image);
             }
         }
+        // The world fluids' camera overlays (`IClientFluidTypeExtensions.getRenderOverlayTexture`),
+        // read from the load's own resources as `ScreenEffectRenderer.renderFluid` binds the
+        // texture: whole, at any size, with its `.mcmeta` sampling, under a name of their own.
+        if full {
+            for (image, image_flags) in fluid_overlays(root, fluid_cameras) {
+                if let Some(f) = image_flags {
+                    flags.insert(image.0.clone(), f);
+                }
+                images.push(image);
+            }
+        }
         images.push(("sunrise/white".into(), 4, 4, vec![255; 64]));
         images.push((MISSING_GLYPH_SPRITE.into(), 5, 8, missing_glyph_rgba()));
         for image in crate::mark_sprite::image() {
@@ -520,6 +523,11 @@ impl HudAtlas {
                 flags.insert(name.clone(), value);
             }
         }
+        // An overlay the layout left out resolves to none, as one the load lacks.
+        let fluid_cameras = std::sync::Arc::new(crate::fluid_models::FluidCameras::resolve(
+            fluid_cameras,
+            |sprite| sprites.contains_key(sprite),
+        ));
         let skin_origins = (0..SKIN_SLOTS)
             .map_while(|i| placed_sprites.get(&format!("sunrise/skin{i}")))
             .map(|p| [p.x, p.y])
@@ -565,6 +573,7 @@ impl HudAtlas {
             blinks,
             font,
             white,
+            fluid_cameras,
         })
     }
     /// `misc/<name>.png` on its own, or a transparent texel if the resource
@@ -583,6 +592,38 @@ impl HudAtlas {
         decode_resource(source, &relative)
             .map_or((vec![0; 4], 1, 1), |(w, h, pixels)| (pixels, w, h))
     }
+}
+
+/// The overlay textures `cameras` name, each `assets/<namespace>/textures/<path>.png` of `root`
+/// decoded whole under [`crate::fluid_models::overlay_sprite`] with its `.mcmeta` sampling. One
+/// the root lacks or can't decode is left out (and logged), so its look draws no overlay.
+fn fluid_overlays(
+    root: &ResourceSource,
+    cameras: &[(String, crate::fluid_models::FluidCamera)],
+) -> Vec<(PackedImage, Option<TextureFlags>)> {
+    let mut ids: Vec<&str> = cameras
+        .iter()
+        .filter_map(|(_, camera)| camera.overlay.as_deref())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|id| {
+            let (namespace, path) = id.split_once(':')?;
+            let file = format!("assets/{namespace}/textures/{path}.png");
+            let (w, h, pixels) = decode_resource(root, &file)
+                .map_err(|e| log::warn!("skipped fluid overlay {file}: {e}"))
+                .ok()?;
+            let flags = root
+                .read_to_string(&format!("{file}.mcmeta"))
+                .ok()
+                .and_then(|mcmeta| TextureFlags::from_mcmeta(&mcmeta));
+            Some((
+                (crate::fluid_models::overlay_sprite(id), w, h, pixels),
+                flags,
+            ))
+        })
+        .collect()
 }
 
 /// Size of a tightly packed RGBA8 image. Reject a size outside Vec's address space

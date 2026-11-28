@@ -109,6 +109,10 @@ pub struct HudAtlas {
     pub material_maps: std::sync::Arc<[Option<crate::paged_maps::PagedMap>; 2]>,
     /// The white texel flat fills sample (also `hud_kit::shapes`).
     pub(crate) white: Rect,
+    /// The world fluids' camera looks this load read, their overlays packed here
+    /// (`fluid_models::overlay_sprite`): published with the atlas, so a frame never reads a
+    /// look whose overlay another atlas holds.
+    pub fluid_cameras: Arc<crate::fluid_models::FluidCameras>,
 }
 /// The CPU image and animations of one registered atlas, kept across renderer rebuilds.
 #[derive(Clone)]
@@ -400,6 +404,7 @@ impl HudAtlas {
             blinks: self.blinks.clone(),
             material_maps: self.material_maps.clone(),
             white: self.white,
+            fluid_cameras: self.fluid_cameras.clone(),
         }
     }
     /// The sprite of the GUI id `id` (`minecraft:` dropped) that is there, with its scaling: the GUI list's own (a removed or failed entry ends the search); else, where
@@ -559,7 +564,14 @@ impl HudAtlas {
         game: &ResourceSource,
         max_atlas_size: u32,
     ) -> Result<Self> {
-        let mut atlas = Self::pack(root, defaults, WALKED_TEXTURE_FOLDERS, true, max_atlas_size)?;
+        let mut atlas = Self::pack(
+            root,
+            defaults,
+            WALKED_TEXTURE_FOLDERS,
+            true,
+            max_atlas_size,
+            &crate::fluid_models::camera_looks(),
+        )?;
         pack_text::load_shaders(&mut atlas, root, game)?;
         atlas.sprite_modifiers = std::sync::Arc::new(sprite_modifiers::SpriteModifiers::read(
             root,
@@ -657,6 +669,7 @@ impl HudAtlas {
             emissive: Arc::default(),
             blinks: Default::default(),
             white,
+            fluid_cameras: Default::default(),
         })
     }
     /// The boot screen's atlas, before any pack loads: the theme's run-time
@@ -737,6 +750,7 @@ impl HudAtlas {
             glint: (vec![0; 4], 1, 1),
             glint_armor: (vec![0; 4], 1, 1),
             white,
+            fluid_cameras: Default::default(),
             text_shaders: Default::default(),
             lines_shader: None,
             lines_expressions: Vec::new(),

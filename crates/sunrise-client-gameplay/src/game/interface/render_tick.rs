@@ -312,44 +312,39 @@ impl crate::game::ClientGame<'_> {
     /// environmental distances. After Sunrise's fog option, which clears only the air's fog.
     #[inline(always)]
     fn fluid_camera_fog(&self, camera: [f64; 3], fog: &mut FogData) {
-        if !sunrise_client::fluid_models::any_camera_look() {
+        let cameras = &self.client.gui.atlas.fluid_cameras;
+        if cameras.is_empty() {
             return;
         }
-        let facts = self.common.res.facts();
-        let Some(state) = sunrise_client::fog::mod_fluid_at(&self.common.world, facts, camera)
-        else {
-            return;
-        };
-        sunrise_client::fluid_models::with_camera_look(&facts.get(state).name, |look| {
-            if let Some(rgb) = look.fog_color {
-                let [_, r, g, b] = rgb.to_be_bytes();
-                let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
-                fog.color = [r, g, b, fog.color[3]];
-            }
-            if let Some((start, end)) = look.fog() {
-                (fog.environmental_start, fog.environmental_end) = (start, end);
-            }
-        });
+        let (world, behaviours) = (&self.common.world, self.common.res.behaviours());
+        let fluid = |[x, y, z]: [i32; 3]| behaviours.fluid(world.block(x, y, z));
+        if let Some(fluid) = sunrise_client::fog::mod_fluid_at(camera, fluid)
+            && let Some(look) = cameras.get(&fluid.get().block_id)
+        {
+            look.apply_fog(fog);
+        }
     }
-    /// The GUI atlas name of the overlay texture of the mod fluid the first-person eye is in
-    /// (`Entity.getEyeInFluidType`, read `0.11111111` below the eye as `updateFluidOnEyes`
-    /// reads it), which `ScreenEffectRenderer` draws as it draws water's. Never for a spectator.
+    /// The GUI atlas name of the overlay of the mod fluid the first-person eye is in, from the
+    /// player's tick-sampled eye fluid (`EntityFluidInteraction`'s eye test, which water's
+    /// overlay reads too), which `ScreenEffectRenderer` draws as it draws water's. Never for a
+    /// spectator.
     #[inline(always)]
-    fn eye_fluid_overlay(&self, p: &PlayerMotion, eye: [f64; 3]) -> Option<String> {
-        if !sunrise_client::fluid_models::any_camera_look()
+    fn eye_fluid_overlay(&self, p: &PlayerMotion) -> Option<&str> {
+        let cameras = &self.client.gui.atlas.fluid_cameras;
+        if cameras.is_empty()
             || p.spectator
             || !self.client.camera_type.is_first_person()
             || self.own_player_is_spectator()
         {
             return None;
         }
-        let facts = self.common.res.facts();
-        let at = [eye[0], eye[1] - f64::from(0.111_111_11_f32), eye[2]];
-        let state = sunrise_client::fog::mod_fluid_at(&self.common.world, facts, at)?;
-        sunrise_client::fluid_models::with_camera_look(&facts.get(state).name, |look| {
-            let id = look.overlay.as_deref()?;
-            Some(id.strip_prefix("minecraft:").unwrap_or(id).to_owned())
-        })?
+        let fluid = p
+            .fluids
+            .interaction
+            .trackers()
+            .iter()
+            .find_map(|t| t.fluid.mod_fluid().filter(|_| t.eyes_inside))?;
+        cameras.get(&fluid.get().block_id)?.overlay.as_deref()
     }
     fn native_fog_color_now(
         &self,
@@ -466,7 +461,7 @@ impl crate::game::ClientGame<'_> {
         let fluid_overlay = if effects.water {
             None
         } else {
-            self.eye_fluid_overlay(p, eye)
+            self.eye_fluid_overlay(p)
         };
         let water = (effects.water || fluid_overlay.is_some())
             .then(|| (self.eye_brightness(eye), self.common.yaw, self.common.pitch));
@@ -523,7 +518,7 @@ impl crate::game::ClientGame<'_> {
             partial,
             block_overlay,
             water,
-            overlay_texture: fluid_overlay.as_deref(),
+            overlay_texture: fluid_overlay,
             on_fire: effects.on_fire && !effects.fire_suppressed,
             gui_overlays: &gui_overlays,
             custom: [&custom[0], &custom[1], &custom[2]],

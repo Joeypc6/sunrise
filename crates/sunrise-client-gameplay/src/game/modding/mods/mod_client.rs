@@ -716,37 +716,36 @@ mod tests {
             .into(),
             || {
                 mod_platform::__private::with_test_packages(&["reload_fluid"], || {
-                    sunrise_client::fluid_models::set_world_looks([
-                        &sunrise_mod_package::content::FluidLook {
-                            id: "reload_fluid:oil".into(),
-                            sprite: None,
-                            tint: None,
-                            world: Some(Default::default()),
-                            bucket_item: None,
-                            measures: Default::default(),
-                            camera: Default::default(),
-                        },
-                    ]);
-                    super::register_fluid_models(ExecutionRole::Client);
-                    assert_eq!(
-                        sunrise_client::fluid_models::resolved()[0].still,
-                        "reload_fluid:block/oil_0"
-                    );
+                    // A table of the test's own: the game's process-wide one stays untouched.
+                    let mut table = sunrise_client::fluid_models::FluidData::new();
+                    table.set_looks([&sunrise_mod_package::content::FluidLook {
+                        id: "reload_fluid:oil".into(),
+                        sprite: None,
+                        tint: None,
+                        world: Some(Default::default()),
+                        bucket_item: None,
+                        measures: Default::default(),
+                        camera: Default::default(),
+                    }]);
+                    let collect = || super::collect_fluid_models(ExecutionRole::Client).unwrap();
+                    table.set_registered(collect());
+                    assert_eq!(table.resolved()[0].still, "reload_fluid:block/oil_0");
                     generation.store(1, Ordering::SeqCst);
-                    super::register_fluid_models(ExecutionRole::Client);
-                    assert_eq!(
-                        sunrise_client::fluid_models::resolved()[0].still,
-                        "reload_fluid:block/oil_1"
-                    );
+                    table.set_registered(collect());
+                    assert_eq!(table.resolved()[0].still, "reload_fluid:block/oil_1");
                     // An item's fluid layer follows the same reload.
-                    let item_still = || {
-                        sunrise_client::fluid_models::item_appearance("reload_fluid:oil")
+                    let item_still = |table: &sunrise_client::fluid_models::FluidData| {
+                        table
+                            .item_appearance("reload_fluid:oil")
                             .map(|appearance| appearance.still)
                     };
-                    assert_eq!(item_still().as_deref(), Some("reload_fluid:block/oil_1"));
-                    sunrise_client::fluid_models::register(vec![]);
-                    sunrise_client::fluid_models::set_world_looks([]);
-                    assert_eq!(item_still(), None);
+                    assert_eq!(
+                        item_still(&table).as_deref(),
+                        Some("reload_fluid:block/oil_1")
+                    );
+                    table.set_registered(vec![]);
+                    table.set_looks([]);
+                    assert_eq!(item_still(&table), None);
                 });
             },
         );

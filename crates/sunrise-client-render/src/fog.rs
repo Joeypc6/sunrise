@@ -15,7 +15,11 @@ use sunrise_core::{
     jmath,
     random::{LegacyRandom, RandomSource},
 };
-use sunrise_world::{dimension_type::Skybox, registry::BlockStateId};
+use sunrise_world::{
+    dimension_type::Skybox,
+    fluid::{FluidHeightWorld, FluidState},
+    registry::BlockStateId,
+};
 
 /// Per-biome water fog end multipliers (`visual/water_fog_end_distance`).
 #[derive(Default)]
@@ -155,33 +159,33 @@ pub fn fog_type(
         |b| &*facts.get(block(b)).name == "minecraft:powder_snow",
     )
 }
-/// The liquid block of a mod's fluid that `at` is below the surface of: the fluid in `at`'s
-/// block, under `FluidState.getHeight` there (1 below the same fluid, else its amount over 9),
-/// as NeoForge reads the fluid a camera is in for `IClientFluidTypeExtensions.modifyFogColor`
-/// and `modifyFogRender`, and the eye for `Entity.getEyeInFluidType`. Water and lava answer
-/// none: their looks are vanilla's.
-pub fn mod_fluid_at(world: &World, facts: &BlockFacts, at: [f64; 3]) -> Option<BlockStateId> {
-    let b = at.map(|c| c.floor() as i32);
-    let block = move |p: [i32; 3]| {
-        let s = facts.get(world.block(p[0], p[1], p[2]));
-        (s.fluid, &*s.name, s.fluid_level)
-    };
-    under_mod_fluid(at, block).then(|| world.block(b[0], b[1], b[2]))
-}
-/// [`mod_fluid_at`] over a block lookup: each block's fluid, name and fluid amount.
-fn under_mod_fluid<'a>(at: [f64; 3], block: impl Fn([i32; 3]) -> (Fluid, &'a str, u8)) -> bool {
-    let b = at.map(|c| c.floor() as i32);
-    let (fluid, name, amount) = block(b);
-    if fluid != Fluid::Modded {
-        return false;
+/// The mod fluid whose surface `at` is below, as NeoForge reads the fluid a camera is in for
+/// `IClientFluidTypeExtensions.modifyFogColor` and `modifyFogRender`: the fluid in `at`'s block,
+/// with `at`'s Y under the block's Y plus `FluidState.getHeight` there, that sum taken in single
+/// precision as `(float) pos.getY() + getHeight(...)` is. `fluid` answers each block's fluid
+/// state. Water and lava answer none: their looks are vanilla's.
+pub fn mod_fluid_at(
+    at: [f64; 3],
+    fluid: impl Fn([i32; 3]) -> FluidState,
+) -> Option<sunrise_world::fluid::ModFluid> {
+    /// The blocks `FluidState.getHeight` reads: the fluid above decides; sturdiness does not.
+    struct Column<F>(F);
+    impl<F: Fn([i32; 3]) -> FluidState> FluidHeightWorld for Column<F> {
+        type Error = std::convert::Infallible;
+        fn fluid(&mut self, position: [i32; 3]) -> Result<FluidState, Self::Error> {
+            Ok((self.0)(position))
+        }
+        fn sturdy_down(&mut self, _: [i32; 3]) -> Result<bool, Self::Error> {
+            Ok(false)
+        }
     }
-    let (above, above_name, _) = block([b[0], b[1].wrapping_add(1), b[2]]);
-    let height = if above == Fluid::Modded && above_name == name {
-        1.0
-    } else {
-        f64::from(amount) / 9.0
-    };
-    at[1] < f64::from(b[1]) + height
+    let b = at.map(|c| c.floor() as i32);
+    let state = fluid(b);
+    let mod_fluid = state.kind().mod_fluid()?;
+    let height = state
+        .height_at(&mut Column(&fluid), b)
+        .unwrap_or_else(|never| match never {});
+    (at[1] < f64::from(b[1] as f32 + height)).then_some(mod_fluid)
 }
 /// `fog_type` over a block lookup: the fluid and its camera height, and
 /// whether the block is powder snow.
@@ -955,31 +959,65 @@ mod tests {
         assert_eq!(spectator.water_vision_time, 590);
     }
 
-    /// #5433: the camera is in a mod's fluid below its surface, the amount over 9 unless the
-    /// same fluid is above; water, another mod fluid above and the air above the surface are not.
+    /// #5433: the camera is in a mod's fluid below its surface: the block's Y plus the fluid's
+    /// height, 1 under the same fluid and its amount over 9 otherwise, summed in single
+    /// precision. Water, another mod's fluid above and the air above the surface are not.
     #[test]
     fn the_camera_is_in_a_mod_fluid_below_its_surface() {
-        let column = |cells: [(Fluid, &'static str, u8); 2]| {
-            move |p: [i32; 3]| match p[1] {
+        use sunrise_world::fluid::{FluidKind, ModFluid};
+        let (oil, tar) = (ModFluid::for_test(0), ModFluid::for_test(1));
+        let oil_source = FluidState::new(FluidKind::Mod(oil), 8, false);
+        let oil_flowing = FluidState::new(FluidKind::ModFlowing(oil), 4, false);
+        let tar_source = FluidState::new(FluidKind::Mod(tar), 8, false);
+        let water = FluidState::WATER;
+        let column = |y: i32, cells: [FluidState; 2]| {
+            move |p: [i32; 3]| match p[1] - y {
                 0 => cells[0],
                 1 => cells[1],
-                _ => (Fluid::None, "minecraft:air", 0),
+                _ => FluidState::EMPTY,
             }
         };
-        let air = (Fluid::None, "minecraft:air", 0);
-        let oil = |amount| (Fluid::Modded, "a:oil", amount);
+        let empty = FluidState::EMPTY;
         // A source, 8/9 of a block deep with air above.
-        assert!(under_mod_fluid([0.5, 0.88, 0.5], column([oil(8), air])));
-        assert!(!under_mod_fluid([0.5, 0.9, 0.5], column([oil(8), air])));
+        assert_eq!(
+            mod_fluid_at([0.5, 0.88, 0.5], column(0, [oil_source, empty])),
+            Some(oil)
+        );
+        assert_eq!(
+            mod_fluid_at([0.5, 0.9, 0.5], column(0, [oil_source, empty])),
+            None
+        );
         // A flowing amount of 4 is 4/9 deep.
-        assert!(under_mod_fluid([0.5, 0.4, 0.5], column([oil(4), air])));
-        assert!(!under_mod_fluid([0.5, 0.5, 0.5], column([oil(4), air])));
+        assert_eq!(
+            mod_fluid_at([0.5, 0.4, 0.5], column(0, [oil_flowing, empty])),
+            Some(oil)
+        );
+        assert_eq!(
+            mod_fluid_at([0.5, 0.5, 0.5], column(0, [oil_flowing, empty])),
+            None
+        );
         // The same fluid above fills the block; another mod's does not.
-        assert!(under_mod_fluid([0.5, 0.95, 0.5], column([oil(8), oil(8)])));
-        let tar = (Fluid::Modded, "a:tar", 8);
-        assert!(!under_mod_fluid([0.5, 0.95, 0.5], column([oil(8), tar])));
+        let filled = column(0, [oil_source, oil_flowing]);
+        assert_eq!(mod_fluid_at([0.5, 0.95, 0.5], filled), Some(oil));
+        let other = column(0, [oil_source, tar_source]);
+        assert_eq!(mod_fluid_at([0.5, 0.95, 0.5], other), None);
+        assert_eq!(
+            mod_fluid_at([0.5, 0.5, 0.5], column(0, [tar_source, empty])),
+            Some(tar)
+        );
         // Water keeps vanilla's look.
-        let water = (Fluid::Water, "minecraft:water", 8);
-        assert!(!under_mod_fluid([0.5, 0.5, 0.5], column([water, air])));
+        assert_eq!(
+            mod_fluid_at([0.5, 0.5, 0.5], column(0, [water, empty])),
+            None
+        );
+        // At Y 100 the surface is `100f32 + 8f32 / 9f32`, below the double sum: a camera
+        // between the two is above it.
+        let surface = f64::from(100.0_f32 + 8.0_f32 / 9.0_f32);
+        assert!(surface < 100.0 + 8.0 / 9.0);
+        let between = (surface + (100.0 + 8.0 / 9.0)) / 2.0;
+        let at_100 = column(100, [oil_source, empty]);
+        assert_eq!(mod_fluid_at([0.5, between, 0.5], &at_100), None);
+        assert_eq!(mod_fluid_at([0.5, surface, 0.5], &at_100), None);
+        assert_eq!(mod_fluid_at([0.5, surface - 1e-6, 0.5], &at_100), Some(oil));
     }
 }

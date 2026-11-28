@@ -2115,3 +2115,60 @@ fn a_raw_texture_answers_to_its_name_with_or_without_minecraft() {
     );
     assert_eq!(atlas.texture_rect("textures/gui/own"), None);
 }
+
+/// #5433: a fluid's camera overlay is read from the load's own resources, whole: a 1024 x 1024
+/// texture the GUI widget filter drops and a `minecraft:` id the GUI walk renames both pack
+/// under their own names with their `.mcmeta` sampling, and a texture the load lacks resolves
+/// to no overlay.
+#[test]
+fn fluid_camera_overlays_pack_whole_from_the_resource_load() {
+    let root = std::env::temp_dir().join(format!("sunrise-fluid-overlays-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let large = root.join("assets/a/textures/fluid/oil/camera.png");
+    fs::create_dir_all(large.parent().unwrap()).unwrap();
+    write_strip(
+        &large,
+        1024,
+        1024,
+        &[[10, 20, 30, 255]],
+        Some(r#"{"texture":{"blur":true}}"#),
+    );
+    write_pixel(
+        &root.join("assets/minecraft/textures/misc/goo.png"),
+        [40, 50, 60, 255],
+    );
+    let camera = |overlay: &str| crate::fluid_models::FluidCamera {
+        overlay: Some(overlay.into()),
+        ..Default::default()
+    };
+    let looks = [
+        ("a:oil".to_owned(), camera("a:fluid/oil/camera")),
+        ("minecraft:goo".to_owned(), camera("minecraft:misc/goo")),
+        ("a:tar".to_owned(), camera("a:fluid/tar/camera")),
+    ];
+    let source = ResourceSource::directory(root.clone());
+    let atlas = HudAtlas::pack(
+        &source,
+        &source,
+        WALKED_TEXTURE_FOLDERS,
+        true,
+        MAX_ATLAS_SIZE,
+        &looks,
+    )
+    .unwrap();
+    let overlay = |block: &str| atlas.fluid_cameras.get(block).unwrap().overlay.clone();
+    let oil = overlay("a:oil").unwrap();
+    assert_eq!(oil, "sunrise/fluid_overlay/a:fluid/oil/camera");
+    let rect = atlas.sprites[&oil];
+    assert_eq!(rect.texels((atlas.width, atlas.height)), (1024, 1024));
+    assert_eq!(texel_at(&atlas, rect, 1023, 1023), [10, 20, 30, 255]);
+    assert_eq!(atlas.flags.get(&oil).map(|flags| flags.blur), Some(true));
+    let goo = overlay("minecraft:goo").unwrap();
+    assert_eq!(goo, "sunrise/fluid_overlay/minecraft:misc/goo");
+    assert_eq!(
+        texel_at(&atlas, atlas.sprites[&goo], 0, 0),
+        [40, 50, 60, 255]
+    );
+    assert_eq!(overlay("a:tar"), None);
+    fs::remove_dir_all(&root).unwrap();
+}
