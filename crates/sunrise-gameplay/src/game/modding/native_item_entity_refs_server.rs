@@ -1340,4 +1340,211 @@ mod tests {
             });
         });
     }
+
+    /// The packets a guest's channel got, decoded.
+    fn received(
+        rx: &std::sync::mpsc::Receiver<sunrise_sim::lan::Out>,
+    ) -> Vec<sunrise_protocol::packets::play::Clientbound> {
+        rx.try_iter()
+            .flat_map(|out| match out {
+                sunrise_sim::lan::Out::Packet(body) => vec![body],
+                sunrise_sim::lan::Out::Packets(bodies) => bodies,
+                _ => Vec::new(),
+            })
+            .filter_map(|body| {
+                let mut reader = sunrise_protocol::buf::Reader::new(&body);
+                let id = reader.varint().unwrap();
+                sunrise_protocol::packets::play::Clientbound::decode(id, reader.rest()).ok()
+            })
+            .collect()
+    }
+
+    /// The takes among `packets`, as (item, collector, amount), and how many sound packets.
+    fn takes_and_sounds(
+        packets: &[sunrise_protocol::packets::play::Clientbound],
+    ) -> (Vec<(i32, i32, i32)>, usize) {
+        use sunrise_protocol::packets::play::Clientbound as C;
+        let takes = packets
+            .iter()
+            .filter_map(|p| match p {
+                C::TakeItemEntity(t) => Some((t.item, t.player, t.amount)),
+                _ => None,
+            })
+            .collect();
+        let sounds = packets
+            .iter()
+            .filter(|p| matches!(p, C::Sound(_) | C::SoundEntity(_)))
+            .count();
+        (takes, sounds)
+    }
+
+    /// What the receiving clients get (#6305 follow-up): guest 12 collects and guest 13, 200
+    /// blocks away (past the 64 of a near broadcast) but tracking the entities, observes. A
+    /// `touch_item` of 5 stone, a `touch_orb` and the guests' own orb pass each send one take to
+    /// both, with the collector's id and the amount (`Entity.take` through
+    /// `ServerChunkCache.broadcast`), and no sound packet, also after the tick's sounds are
+    /// flushed: the take is the sound (`ClientPacketListener.handleTakeItemEntity`).
+    #[test]
+    #[ignore = "daily"]
+    fn every_take_reaches_the_collector_and_a_far_tracking_observer_without_a_second_sound() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            fixture_resident_column(&mut game.world, (0, 0));
+            let collector = game.player(12).unwrap();
+            let (tx12, rx12) = std::sync::mpsc::channel();
+            let (tx13, rx13) = std::sync::mpsc::channel();
+            game.spawn_item(
+                ItemStack::new("minecraft:stone", 5),
+                [3.0, 64.0, 5.0],
+                [0.0; 3],
+                0,
+            );
+            let item_id = game.dropped[0].id;
+            game.add_orb([3.0, 64.0, 5.0], 7);
+            game.add_orb([3.0, 64.0, 5.0], 3);
+            let (first_orb, second_orb) = (game.orbs[0].id, game.orbs[1].id);
+            let track = |g: &mut sunrise_sim::lan::guest::Guest| {
+                g.placed = true;
+                g.tracker.track_for_test(item_id as i32, "minecraft:item");
+                for orb in [first_orb, second_orb] {
+                    g.tracker
+                        .track_for_test(orb as i32, "minecraft:experience_orb");
+                }
+            };
+            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+            hub.update_guest(12, |g| {
+                track(g);
+                g.position = [3.0, 64.0, 5.0];
+                g.sender = sunrise_sim::lan::PlayerSender::new(tx12, Default::default());
+            })
+            .unwrap();
+            hub.update_guest(13, |g| {
+                track(g);
+                g.position = [200.0, 64.0, 5.0];
+                g.sender = sunrise_sim::lan::PlayerSender::new(tx13, Default::default());
+            })
+            .unwrap();
+            let id12 = game
+                .server
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guest(12)
+                .unwrap()
+                .entity_id;
+            let both = |game: &mut crate::game::ServerGame<'_>| {
+                game.lan_broadcast_effects();
+                (
+                    takes_and_sounds(&received(&rx12)),
+                    takes_and_sounds(&received(&rx13)),
+                )
+            };
+
+            let item = game.item_entity(game.entity(item_id).unwrap()).unwrap();
+            assert_eq!(collector.touch_item(game, item), Ok(5));
+            let seen = (vec![(item_id as i32, id12, 5)], 0);
+            assert_eq!(both(game), (seen.clone(), seen), "touch_item");
+
+            let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
+                game,
+                game.entity(first_orb).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(collector.touch_orb(game, orb), Ok(true));
+            let seen = (vec![(first_orb as i32, id12, 1)], 0);
+            assert_eq!(both(game), (seen.clone(), seen), "touch_orb");
+
+            // The guests' pass, its delay run out: the other orb, the one left in reach.
+            game.server
+                .lan
+                .as_mut()
+                .unwrap()
+                .play
+                .entry(12)
+                .or_default()
+                .xp_delay = 0;
+            let gi = game
+                .server
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guests
+                .connection_index(12)
+                .unwrap();
+            game.guest_orbs(gi);
+            let seen = (vec![(second_orb as i32, id12, 1)], 0);
+            assert_eq!(both(game), (seen.clone(), seen), "the guests' orb pass");
+        });
+    }
+
+    /// From `player_exp_cooldown_change`, touches the stored orb with the stored player, once,
+    /// recording the answer.
+    #[derive(Clone, Default)]
+    struct TouchOnCooldown {
+        next: std::sync::Arc<
+            std::sync::Mutex<Option<(mod_api::PlayerRef, mod_api::ExperienceOrbRef)>>,
+        >,
+        heard: std::sync::Arc<std::sync::Mutex<Vec<Result<bool, mod_api::PickupError>>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for TouchOnCooldown {
+        fn player_exp_cooldown_change(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            _: &mut mod_api::PlayerExpCooldownChangeEvent<'_>,
+        ) {
+            let next = self.next.lock().unwrap().take();
+            if let Some((player, orb)) = next {
+                let answer = player.touch_orb(host, orb);
+                self.heard.lock().unwrap().push(answer);
+            }
+        }
+    }
+
+    /// One orb count gives its value once (#6305 follow-up): guest 12's `touch_orb` of a
+    /// one-count 7-point orb fires `player_exp_cooldown_change`, whose listener has guest 13
+    /// touch the same orb while the first pickup commits. That touch is `Ok(false)`: guest 13
+    /// gets nothing, guest 12 the 7 points, and the orb is gone.
+    #[test]
+    #[ignore = "daily"]
+    fn an_orb_being_taken_cannot_be_taken_again_from_its_cooldown_notice() {
+        let nested = TouchOnCooldown::default();
+        let mods = vec![mod_api::ModEntry::new(
+            "touch-on-cooldown",
+            Box::new(nested.clone()),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                fixture_resident_column(&mut game.world, (0, 0));
+                let (first, second) = (game.player(12).unwrap(), game.player(13).unwrap());
+                let xp = |game: &crate::game::ServerGame<'_>, conn: u32| {
+                    game.server
+                        .lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .guest(conn)
+                        .unwrap()
+                        .xp_total
+                };
+                let (first_before, second_before) = (xp(game, 12), xp(game, 13));
+                game.add_orb([3.0, 64.0, 5.0], 7);
+                let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
+                    game,
+                    game.entity(game.orbs[0].id).unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+                *nested.next.lock().unwrap() = Some((second, orb));
+                assert_eq!(first.touch_orb(game, orb), Ok(true));
+                assert_eq!(*nested.heard.lock().unwrap(), vec![Ok(false)]);
+                assert_eq!(xp(game, 12), first_before + 7);
+                assert_eq!(xp(game, 13), second_before);
+                assert!(game.orbs.is_empty());
+            });
+        });
+    }
 }

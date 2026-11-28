@@ -12,8 +12,10 @@ sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::a_pos
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::a_touch_from_the_items_own_pickup_listener_takes_nothing lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::a_touch_of_a_parked_levels_orb_is_stale lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::a_touch_shows_no_take_for_a_kept_replacement_or_a_post_discard lib daily resources
+sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::an_orb_being_taken_cannot_be_taken_again_from_its_cooldown_notice lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::an_orb_removed_after_its_points_were_given_still_counts_as_taken lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::an_orb_taken_from_a_pickup_xp_listener_refuses_the_outer_pickup lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::an_orb_touch_tells_the_cooldown_and_leaves_the_sound_to_the_take lib daily resources
+sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::every_take_reaches_the_collector_and_a_far_tracking_observer_without_a_second_sound lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::the_host_player_touches_an_item_and_an_orb_through_the_game_pickup lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::touch_item_answers_what_the_inventory_took_whatever_a_post_listener_does lib daily resources

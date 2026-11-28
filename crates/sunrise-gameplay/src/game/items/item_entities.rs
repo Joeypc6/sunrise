@@ -955,22 +955,34 @@ impl crate::game::ServerGame<'_> {
         }
         // ExperienceOrb.playerTouch: takeXpDelay = 2, the take, Mending with the orb's signed
         // value and the rest as points, then one off the count, discarding it at 0.
-        let (join, value, position) = {
+        let (join, id, value) = {
             let o = &self.common.entities.orbs[index];
-            (o.join, o.value, o.position)
+            (o.join, o.id, o.value)
         };
         self.server.xp_delay = 2;
-        // ClientPacketListener.handleTakeItemEntity: every orb taken sounds at the orb, whether
-        // Mending took its points or not.
-        let mut r = random_source::create();
-        let pitch = (r.next_float() - r.next_float()) * 0.35 + 0.9;
-        let at = [position.x, position.y, position.z];
-        self.server_play_sound("minecraft:entity.experience_orb.pickup", at, 0.1, pitch);
+        // Player.take: the tracking guests' handleTakeItemEntity plays the sound and the
+        // animation, wherever the player stands.
+        if let Some(host) = self.server.lan.as_ref() {
+            host.hub
+                .take_item_tracked(id as i32, self.own_entity_id(), 1);
+        }
         let rest = self.mending(value);
         if rest > 0 {
             self.give_experience_points(rest);
         }
-        if let Some(index) = self.common.entities.orbs.locate(join) {
+        // The row is where it was unless a Mending callback moved the list: no search then.
+        let index = if self
+            .common
+            .entities
+            .orbs
+            .get(index)
+            .is_some_and(|o| o.join == join)
+        {
+            Some(index)
+        } else {
+            self.common.entities.orbs.locate(join)
+        };
+        if let Some(index) = index {
             if self.common.entities.orbs[index].count <= 1 {
                 self.remove_orb(index);
             } else {
@@ -1046,7 +1058,6 @@ impl crate::game::ServerGame<'_> {
             crate::game::server_side::lan_actions_server::pickups::OrbTaker::Guest {
                 conn,
                 id: guest.entity_id,
-                at: guest.position,
                 player: guest.uuid,
                 name: guest.name.clone(),
             }
@@ -1412,3 +1423,5 @@ use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_ticks::NativeTicksGameExt1 as _;
+
+use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
