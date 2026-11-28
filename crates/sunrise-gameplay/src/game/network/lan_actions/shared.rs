@@ -1597,6 +1597,66 @@ pub(in crate::game) mod pickup_xp_tests {
         out
     }
 
+    /// Counts `entity_leave_level` of the test orb (id 40).
+    struct Leaves(Arc<AtomicUsize>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Leaves {
+        fn entity_leave_level(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut mod_api::EntityLeaveLevelEvent<'_>,
+        ) {
+            if event.entity == 40 {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Only an eligible `pickup_xp` listener selects the host's hooked pass (#6305 follow-up):
+    /// with the listener's mod disabled, the used-up orb goes through the pass without one,
+    /// which drops it from the batch unheard by `entity_leave_level`; enabled, the hooked pass
+    /// discards it through `remove_orb`, which `entity_leave_level` hears. Both give the orb's
+    /// 7 points and delay 2.
+    #[test]
+    #[ignore = "daily"]
+    fn a_disabled_pickup_xp_listener_keeps_the_host_pass_without_the_hook() {
+        for enabled in [false, true] {
+            let leaves = Arc::new(AtomicUsize::new(0));
+            let mods = vec![
+                ModEntry::new("xp-listener", Box::new(Listen(false))),
+                ModEntry::new("leaves", Box::new(Leaves(Arc::clone(&leaves)))),
+            ];
+            let mut out = (None, 0, 0);
+            mod_platform::testing::with_mods(mods.into(), || {
+                let _ = mod_api::__private::set_mod_enabled("xp-listener", enabled);
+                with_game(|game| {
+                    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                        game.motion,
+                        Vec3::new(0.5, 70.0, 0.5),
+                    ));
+                    crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                    game.server.xp_delay = 0;
+                    game.experience = Default::default();
+                    game.orbs.push(make_orb(7, 1));
+                    game.tick_experience();
+                    let surviving = game.orbs.iter().find(|o| o.id == 40);
+                    out = (
+                        surviving.map(|o| (o.value, o.count)),
+                        game.experience.total,
+                        game.server.xp_delay,
+                    );
+                });
+                let _ = mod_api::__private::set_mod_enabled("xp-listener", true);
+            });
+            assert_eq!(out, (None, 7, 2), "enabled {enabled}");
+            assert_eq!(
+                leaves.load(Ordering::Relaxed),
+                usize::from(enabled),
+                "enabled {enabled}"
+            );
+        }
+    }
+
     /// `PlayerXpEvent.PickupXp` on the host's (integrated server, LAN host) own pass, as on a
     /// guest's: the same pickup with no listener and with one that changes nothing, a cancel
     /// keeps the orb and leaves `takeXpDelay` at 0, and a listener's live edit is what the

@@ -979,6 +979,8 @@ impl crate::game::ServerGame<'_> {
     /// same) and only when a mod hears it.
     fn host_hears_pickup_xp(&self) -> bool {
         mod_api::__private::listened(mod_api::HookId::PickupXp)
+            // A disabled or poisoned subscriber hears nothing: only an eligible one selects it.
+            && mod_api::__private::enabled_listened(mod_api::HookId::PickupXp)
             && (self.common.is_logical_server()
                 || self.server.serving.is_some()
                 || self.common.options.dedicated.is_some())

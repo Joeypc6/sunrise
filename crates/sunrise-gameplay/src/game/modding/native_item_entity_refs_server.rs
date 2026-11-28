@@ -23,7 +23,7 @@ impl crate::game::ServerGame<'_> {
             return Ok(0);
         }
         let mut taken = 0;
-        turn.run(self, |game| taken = game.native_touch_item_now(id))
+        turn.run(self, |game| taken = game.native_touch_item_now(id).accepted)
             .ok_or(PickupError::Stale)?;
         Ok(taken)
     }
@@ -43,6 +43,11 @@ impl crate::game::ServerGame<'_> {
         // the level in place is touched, and another level's is stale.
         if !self.common.entities.orbs.iter().any(|o| o.id == id) {
             return Err(PickupError::Stale);
+        }
+        // A listener of this orb's own `pickup_xp`: the outer pickup decides it, so this takes
+        // none rather than firing the listener again.
+        if self.server.touching_orbs.contains(&id) {
+            return Ok(false);
         }
         let mut taken = false;
         turn.run(self, |game| taken = game.native_touch_orb_now(id))
@@ -1074,6 +1079,264 @@ mod tests {
                     .as_ref()
                     .map(|s| s.count);
                 assert_eq!(first, Some(64));
+            });
+        });
+    }
+
+    /// Records each `player_exp_cooldown_change` as (player, ticks).
+    #[derive(Clone, Default)]
+    struct CooldownProbe(std::sync::Arc<std::sync::Mutex<Vec<(u128, u32)>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for CooldownProbe {
+        fn player_exp_cooldown_change(
+            &self,
+            _: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::PlayerExpCooldownChangeEvent<'_>,
+        ) {
+            self.0.lock().unwrap().push((event.player, event.ticks));
+        }
+    }
+
+    /// `touch_orb` (#6305 follow-up) tells `player_exp_cooldown_change` of the delay it sets,
+    /// for the host's own player as for a guest, and queues no positional pickup sound: the take
+    /// packet is the sound (`ClientPacketListener.handleTakeItemEntity` plays it).
+    #[test]
+    #[ignore = "daily"]
+    fn an_orb_touch_tells_the_cooldown_and_leaves_the_sound_to_the_take() {
+        let probe = CooldownProbe::default();
+        let mods = vec![mod_api::ModEntry::new(
+            "cooldown-probe",
+            Box::new(probe.clone()),
+        )]
+        .into();
+        let sound = "minecraft:entity.experience_orb.pickup";
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                fixture_resident_column(&mut game.world, (0, 0));
+                game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(3.0, 64.0, 5.0),
+                ));
+                crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                let player = game.player(123).unwrap();
+                game.server.xp_delay = 0;
+                game.add_orb([8.0, 64.0, 8.0], 7);
+                let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
+                    game,
+                    game.entity(game.orbs[0].id).unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(player.touch_orb(game, orb), Ok(true));
+                assert_eq!(*probe.0.lock().unwrap(), vec![(123, 2)]);
+                assert_eq!(game.test_positional_sound_count(sound), None);
+            });
+            probe.0.lock().unwrap().clear();
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                fixture_resident_column(&mut game.world, (0, 0));
+                let guest = game.player(12).unwrap();
+                game.add_orb([3.0, 64.0, 5.0], 7);
+                let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
+                    game,
+                    game.entity(game.orbs[0].id).unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(guest.touch_orb(game, orb), Ok(true));
+                assert_eq!(*probe.0.lock().unwrap(), vec![(12, 2)]);
+                assert_eq!(game.test_positional_sound_count(sound), None);
+            });
+        });
+    }
+
+    /// `touch_orb` (#6305 follow-up) of an orb of a parked level, by a guest in the level in
+    /// place: `Err(Stale)`, and neither the orb nor the guest's experience or delay changes.
+    #[test]
+    #[ignore = "daily"]
+    fn a_touch_of_a_parked_levels_orb_is_stale() {
+        use sunrise_gameplay_common::game::Dim;
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            fixture_resident_column(&mut game.world, (0, 0));
+            let guest = game.player(12).unwrap();
+            game.enter_level(Dim::Nether).unwrap();
+            fixture_resident_column(&mut game.world, (0, 0));
+            game.add_orb([3.0, 64.0, 5.0], 7);
+            let id = game.orbs[0].id;
+            let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
+                game,
+                game.entity(id).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            game.enter_level(Dim::Overworld).unwrap();
+            let state = |game: &crate::game::ServerGame<'_>| {
+                let g = game.server.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                (
+                    g.xp_total,
+                    game.server
+                        .lan
+                        .as_ref()
+                        .unwrap()
+                        .play
+                        .get(&12)
+                        .map(|p| p.xp_delay),
+                )
+            };
+            let before = state(game);
+            assert_eq!(guest.touch_orb(game, orb), Err(mod_api::PickupError::Stale));
+            assert_eq!(state(game), before);
+            assert!(game.orbs.iter().all(|o| o.id != id));
+            let parked = |game: &crate::game::ServerGame<'_>| {
+                game.server
+                    .levels
+                    .0
+                    .parked
+                    .values()
+                    .flat_map(|level| level.orbs.iter())
+                    .find(|o| o.id == id)
+                    .map(|o| (o.value, o.count))
+            };
+            assert_eq!(parked(game), Some((7, 1)), "the parked orb is whole");
+        });
+    }
+
+    /// From `pickup_xp`, touches the orb heard with the stored player, every time, counting the
+    /// calls and recording the answers.
+    #[derive(Clone, Default)]
+    struct SameOrbTouch {
+        player: std::sync::Arc<std::sync::Mutex<Option<mod_api::PlayerRef>>>,
+        heard: std::sync::Arc<std::sync::Mutex<Vec<Result<bool, mod_api::PickupError>>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for SameOrbTouch {
+        fn pickup_xp(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::PickupXpEvent<'_>,
+        ) -> mod_api::Flow {
+            let player = *self.player.lock().unwrap();
+            if let Some(player) = player {
+                let answer = player.touch_orb(host, event.orb);
+                self.heard.lock().unwrap().push(answer);
+            }
+            mod_api::Flow::Continue
+        }
+    }
+
+    /// A `pickup_xp` listener that touches the same orb for the same player (#6305 follow-up)
+    /// does not call itself again: the inner touch is `Ok(false)` without firing `pickup_xp`,
+    /// and the outer pickup takes the orb once (7 points, delay 2).
+    #[test]
+    #[ignore = "daily"]
+    fn a_pickup_xp_listener_touching_the_same_orb_does_not_recurse() {
+        let same = SameOrbTouch::default();
+        let mods = vec![mod_api::ModEntry::new(
+            "same-orb-touch",
+            Box::new(same.clone()),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                fixture_resident_column(&mut game.world, (0, 0));
+                game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(3.0, 64.0, 5.0),
+                ));
+                crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                let player = game.player(123).unwrap();
+                game.server.xp_delay = 0;
+                game.experience = Default::default();
+                game.add_orb([8.0, 64.0, 8.0], 7);
+                let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
+                    game,
+                    game.entity(game.orbs[0].id).unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+                *same.player.lock().unwrap() = Some(player);
+                assert_eq!(player.touch_orb(game, orb), Ok(true));
+                assert_eq!(*same.heard.lock().unwrap(), vec![Ok(false)]);
+                assert_eq!(game.experience.total, 7);
+                assert!(game.orbs.is_empty());
+                assert_eq!(player.exp_cooldown(game), Some(2));
+            });
+        });
+    }
+
+    /// `1` replaces the stack in `item_picked_up` with 3 stone; `2` discards the item in
+    /// `item_picked_up_post`.
+    #[derive(Clone, Default)]
+    struct ShownEdit(std::sync::Arc<std::sync::Mutex<u8>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for ShownEdit {
+        fn item_picked_up(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::ItemPickedUpEvent<'_>,
+        ) {
+            let mode = *self.0.lock().unwrap();
+            if mode == 1 {
+                let stone = sunrise_gameplay_common::game::api_values::test_snapshot(
+                    &ItemStack::new("minecraft:stone", 3),
+                );
+                assert_eq!(event.item.set_stack(host, Some(stone)), Ok(true));
+            }
+        }
+        fn item_picked_up_post(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::ItemPickedUpPostEvent<'_>,
+        ) {
+            let mode = *self.0.lock().unwrap();
+            if mode == 2 {
+                assert_eq!(event.item.entity().kill(host), Ok(true));
+            }
+        }
+    }
+
+    /// The take a `touch_item` shows (#6305 follow-up), apart from what it answers: 8 apples
+    /// that all fit show a take of 8; a Pre replacement the ground keeps (3 stone) shows none,
+    /// so the client keeps the replacement it tracks, though the inventory took the 8 apples; a
+    /// Post discard shows none, as `item_picked_up_post` documents.
+    #[test]
+    #[ignore = "daily"]
+    fn a_touch_shows_no_take_for_a_kept_replacement_or_a_post_discard() {
+        let edit = ShownEdit::default();
+        let mods = vec![mod_api::ModEntry::new("shown-edit", Box::new(edit.clone()))].into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                fixture_resident_column(&mut game.world, (0, 0));
+                game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(3.0, 64.0, 5.0),
+                ));
+                crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                for (mode, shown) in [(0, 8), (1, 0), (2, 0)] {
+                    *edit.0.lock().unwrap() = mode;
+                    game.inventory.fill(None);
+                    game.spawn_item(
+                        ItemStack::new("minecraft:apple", 8),
+                        [8.0, 64.0, 8.0],
+                        [0.0; 3],
+                        0,
+                    );
+                    let id = game
+                        .dropped
+                        .iter()
+                        .find(|d| &*d.stack.item == "minecraft:apple")
+                        .unwrap()
+                        .id;
+                    let touched = game.native_touch_item_now(id);
+                    assert_eq!((touched.accepted, touched.shown), (8, shown), "mode {mode}");
+                    if mode == 1 {
+                        let kept = game
+                            .dropped
+                            .iter()
+                            .find(|d| d.id == id)
+                            .map(|d| (String::from(&*d.stack.item), d.stack.count));
+                        assert_eq!(kept, Some(("minecraft:stone".to_owned(), 3)));
+                    }
+                }
             });
         });
     }

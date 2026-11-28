@@ -1156,6 +1156,8 @@ pub struct ServerState {
     /// Item entities whose `ItemEntity.playerTouch` runs with a mod hearing it: a `touch_item`
     /// of one of them from its own listener takes nothing.
     pub(in crate::game) touching_items: Vec<u32>,
+    /// Orbs whose `pickup_xp` runs: a `touch_orb` of one of them from the listener is refused.
+    pub(in crate::game) touching_orbs: Vec<u32>,
     /// What the boats' and minecarts' ticks know about the mobs: their box reach
     /// (`vehicle_mob_reach`) and a grid of their boxes (`mobs_meeting`).
     pub vehicle_mobs: boat_passengers::VehicleMobs,
@@ -1491,6 +1493,7 @@ impl ServerState {
             pass_mobs: None,
             held_out: Vec::with_capacity(4),
             touching_items: Vec::new(),
+            touching_orbs: Vec::new(),
             vehicle_mobs: Default::default(),
             missing_professions: Default::default(),
             collider_changes: Vec::new(),

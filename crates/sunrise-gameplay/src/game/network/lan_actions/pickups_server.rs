@@ -213,9 +213,14 @@ impl crate::game::ServerGame<'_> {
     /// later listener does to the orb. False when a mod vetoed, a delay started meanwhile or the
     /// orb is gone.
     ///
+    /// While `pickup_xp` runs, the orb is in `touching_orbs`, so a `touch_orb` of it from the
+    /// listener is refused (`player_touch_orb`) rather than calling the listener again.
+    ///
     /// The take: for `touch_orb`, to every guest tracking the orb (`Entity.take` through
-    /// `ServerChunkCache.broadcast`), wherever the collector stands; for the guests' pass, to the
-    /// guests near the collector; the host's own pass sends none.
+    /// `ServerChunkCache.broadcast`), wherever the collector stands, and that packet is the
+    /// pickup sound (`ClientPacketListener.handleTakeItemEntity` plays it), so no positional
+    /// sound is queued besides; for the guests' pass, to the guests near the collector, with the
+    /// pass's positional sound; the host's own pass sends none.
     pub(in crate::game) fn take_orb(&mut self, taker: OrbTaker, index: usize, api: bool) -> bool {
         let join = self.common.entities.orbs[index].join;
         let orb_id = self.common.entities.orbs[index].id;
@@ -228,10 +233,12 @@ impl crate::game::ServerGame<'_> {
             let orb = mod_api::ExperienceOrbRef::new(mod_api::EntityRef::new(epoch, orb_id));
             let mut canceled = false;
             let dimension = self.common.dim.id();
+            self.server.touching_orbs.push(orb_id);
             let called = self.as_orb_taker(&taker, |game| {
                 let player = game.native_acting_id();
                 game.native_pickup_xp(player, dimension, orb, &mut canceled);
             });
+            self.server.touching_orbs.pop();
             // A listener that took an orb for this player started its delay: this one waits.
             if called.is_none() || canceled || self.orb_taker_delay(&taker) > 0 {
                 return false;
@@ -266,33 +273,44 @@ impl crate::game::ServerGame<'_> {
             // In the guest's own turn its `takeXpDelay` is in place; the turn's end saves it.
             _ => self.server.xp_delay = 2,
         }
-        // `player_exp_cooldown_change` is the guests' hook: their pass also fires it each tick
-        // the delay counts down, which the host's own `tick_experience` does not.
-        if let OrbTaker::Guest {
-            id,
-            at,
-            player,
-            name,
-            ..
-        } = &taker
-        {
-            self.native_player_exp_cooldown_change(*player, name, 2);
-            if !api && let Some(host) = self.server.lan.as_ref() {
-                host.hub.take_item(orb_id as i32, *id, 1, *at);
+        // `player_exp_cooldown_change` for a guest, and for the host's own player on
+        // `touch_orb`. The host's own pass keeps its behaviour: its `tick_experience` never fires
+        // the hook, not on the countdown either.
+        match &taker {
+            OrbTaker::Guest {
+                id,
+                at,
+                player,
+                name,
+                ..
+            } => {
+                self.native_player_exp_cooldown_change(*player, name, 2);
+                if !api && let Some(host) = self.server.lan.as_ref() {
+                    host.hub.take_item(orb_id as i32, *id, 1, *at);
+                }
             }
+            OrbTaker::Host if api => {
+                let player = self.native_acting_id();
+                let name = self.common.options.player_name();
+                self.native_player_exp_cooldown_change(player, &name, 2);
+            }
+            OrbTaker::Host => {}
         }
-        if api && let Some(host) = self.server.lan.as_ref() {
-            host.hub
-                .take_item_tracked(orb_id as i32, self.own_entity_id(), 1);
+        if api {
+            if let Some(host) = self.server.lan.as_ref() {
+                host.hub
+                    .take_item_tracked(orb_id as i32, self.own_entity_id(), 1);
+            }
+        } else {
+            let mut random = sunrise_level::random_source::create();
+            let pitch = (random.next_float() - random.next_float()) * 0.35 + 0.9;
+            self.server_play_sound(
+                "minecraft:entity.experience_orb.pickup",
+                [orb_pos.x, orb_pos.y, orb_pos.z],
+                0.1,
+                pitch,
+            );
         }
-        let mut random = sunrise_level::random_source::create();
-        let pitch = (random.next_float() - random.next_float()) * 0.35 + 0.9;
-        self.server_play_sound(
-            "minecraft:entity.experience_orb.pickup",
-            [orb_pos.x, orb_pos.y, orb_pos.z],
-            0.1,
-            pitch,
-        );
         self.as_orb_taker(&taker, |game| {
             let rest = game.mending(orb_value);
             if rest > 0 {

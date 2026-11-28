@@ -19,6 +19,21 @@ enum PickupSlot<'a> {
     },
 }
 
+/// What one `ItemEntity.playerTouch` did: `accepted`, the count `Inventory.add` took, and
+/// `shown`, the take animation's count (0 for none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) struct ItemTouch {
+    pub(in crate::game) accepted: u32,
+    pub(in crate::game) shown: u32,
+}
+
+impl ItemTouch {
+    const NONE: Self = Self {
+        accepted: 0,
+        shown: 0,
+    };
+}
+
 impl crate::game::ServerGame<'_> {
     /// `item_picked_up` for the acting player touching the item entity
     /// `item`: the mods' answer, `Default` when no mod listens.
@@ -134,7 +149,7 @@ impl crate::game::ServerGame<'_> {
         item_id: u32,
         player: [i32; 4],
         taken: &mut Vec<(u32, u32)>,
-    ) -> u32 {
+    ) -> ItemTouch {
         self.native_touch_item_entity(
             PickupSlot::Resident {
                 conn,
@@ -147,14 +162,16 @@ impl crate::game::ServerGame<'_> {
 
     /// `ItemEntity.playerTouch` now, for the player in place (the host's own, or the guest whose
     /// turn it is), on the resident item `id`: the pickup the pass runs, with its hooks and its
-    /// statistic. The count `Inventory.add` took, whatever a `Post` listener then does with the
-    /// rest; one take of that count goes to every guest tracking the item (`Entity.take` through
-    /// `ServerChunkCache.broadcast`), wherever the collector stands.
-    pub(in crate::game) fn native_touch_item_now(&mut self, id: u32) -> u32 {
+    /// statistic: `accepted` is the count `Inventory.add` took, whatever a `Post` listener then
+    /// does with the rest. One take of the `shown` count goes to every guest tracking the item
+    /// (`Entity.take` through `ServerChunkCache.broadcast`), wherever the collector stands, unless
+    /// it is 0 (a Post discard, or a Pre replacement the ground keeps). The take goes out before
+    /// the item's removal, which the tracking pass sends at the tick's end.
+    pub(in crate::game) fn native_touch_item_now(&mut self, id: u32) -> ItemTouch {
         if !self.common.entities.dropped.iter().any(|d| d.id == id) {
-            return 0;
+            return ItemTouch::NONE;
         }
-        let accepted = if let Some(conn) = self.server.lan_acting {
+        let touched = if let Some(conn) = self.server.lan_acting {
             let Some(uuid) = self
                 .server
                 .lan
@@ -162,19 +179,19 @@ impl crate::game::ServerGame<'_> {
                 .and_then(|host| host.hub.guest(conn))
                 .map(|guest| sunrise_sim::lan::playerdata::uuid_ints(guest.uuid))
             else {
-                return 0;
+                return ItemTouch::NONE;
             };
             // The pass's near-collector takes are left unsent: the tracked one below replaces them.
             let mut taken = Vec::new();
             self.native_guest_pickup(conn, id, uuid, &mut taken)
         } else {
             if self.common.player.is_none() {
-                return 0;
+                return ItemTouch::NONE;
             }
             let own = self.common.level.ensure_player_uuid();
             let mut items = self.common.entities.dropped.lift();
             let found = (0..items.len()).find(|&i| items[i].id == id);
-            let accepted = match found {
+            let touched = match found {
                 Some(mut index) => self.native_touch_item_entity(
                     PickupSlot::Lifted {
                         items: &mut items,
@@ -182,18 +199,18 @@ impl crate::game::ServerGame<'_> {
                     },
                     own,
                 ),
-                None => 0,
+                None => ItemTouch::NONE,
             };
             self.common.put_back_dropped(items);
-            accepted
+            touched
         };
-        if accepted > 0
+        if touched.shown > 0
             && let Some(host) = self.server.lan.as_ref()
         {
             host.hub
-                .take_item_tracked(id as i32, self.own_entity_id(), accepted as i32);
+                .take_item_tracked(id as i32, self.own_entity_id(), touched.shown as i32);
         }
-        accepted
+        touched
     }
 
     /// Unified `ItemEntity.playerTouch` sequence shared by host-player and guest
@@ -201,7 +218,7 @@ impl crate::game::ServerGame<'_> {
     /// `Inventory.add` took, before any `item_picked_up_post` edit. While a mod hears either
     /// notice, the item is in `touching_items` for the sequence, so a `touch_item` from its own
     /// listener takes nothing (`player_touch_item`).
-    fn native_touch_item_entity(&mut self, slot: PickupSlot<'_>, player: [i32; 4]) -> u32 {
+    fn native_touch_item_entity(&mut self, slot: PickupSlot<'_>, player: [i32; 4]) -> ItemTouch {
         if !mod_api::__private::listened(mod_api::HookId::ItemPickedUp)
             && !mod_api::__private::listened(mod_api::HookId::ItemPickedUpPost)
         {
@@ -212,13 +229,17 @@ impl crate::game::ServerGame<'_> {
             PickupSlot::Resident { item_id, .. } => *item_id,
         };
         self.server.touching_items.push(id);
-        let accepted = self.native_touch_item_sequence(slot, player);
+        let touched = self.native_touch_item_sequence(slot, player);
         self.server.touching_items.pop();
-        accepted
+        touched
     }
 
     /// `native_touch_item_entity`'s sequence.
-    fn native_touch_item_sequence(&mut self, mut slot: PickupSlot<'_>, player: [i32; 4]) -> u32 {
+    fn native_touch_item_sequence(
+        &mut self,
+        mut slot: PickupSlot<'_>,
+        player: [i32; 4],
+    ) -> ItemTouch {
         let listens_pre = mod_api::__private::listened(mod_api::HookId::ItemPickedUp);
         let (id, captured, stack_revision) = match &mut slot {
             PickupSlot::Lifted { items, index } => {
@@ -234,17 +255,17 @@ impl crate::game::ServerGame<'_> {
                         ))
                 {
                     **index += 1;
-                    return 0;
+                    return ItemTouch::NONE;
                 }
                 (id, item.stack.clone(), item.stack_revision)
             }
             PickupSlot::Resident { item_id, .. } => {
                 let id = *item_id;
                 if self.common.persist.removals.contains(&Target::Item(id)) {
-                    return 0;
+                    return ItemTouch::NONE;
                 }
                 let Some(at) = self.common.entities.dropped.iter().position(|d| d.id == id) else {
-                    return 0;
+                    return ItemTouch::NONE;
                 };
                 let item = &self.common.entities.dropped[at];
                 if !listens_pre
@@ -255,7 +276,7 @@ impl crate::game::ServerGame<'_> {
                         TriState::Default,
                     )
                 {
-                    return 0;
+                    return ItemTouch::NONE;
                 }
                 (id, item.stack.clone(), item.stack_revision)
             }
@@ -270,7 +291,7 @@ impl crate::game::ServerGame<'_> {
                     let Some(answer) =
                         self.as_guest_here(*conn, |game| game.native_pickup_answer(id))
                     else {
-                        return 0;
+                        return ItemTouch::NONE;
                     };
                     let present = self.common.entities.dropped.iter().any(|d| d.id == id);
                     let removed =
@@ -284,7 +305,7 @@ impl crate::game::ServerGame<'_> {
                 {
                     **index += 1;
                 }
-                return 0;
+                return ItemTouch::NONE;
             }
             answer
         } else {
@@ -301,7 +322,7 @@ impl crate::game::ServerGame<'_> {
                     .iter()
                     .find(|item| item.id == id)
                 else {
-                    return 0;
+                    return ItemTouch::NONE;
                 };
                 live
             }
@@ -310,7 +331,7 @@ impl crate::game::ServerGame<'_> {
             if let PickupSlot::Lifted { index, .. } = &mut slot {
                 **index += 1;
             }
-            return 0;
+            return ItemTouch::NONE;
         }
 
         let stack_replaced =
@@ -324,7 +345,7 @@ impl crate::game::ServerGame<'_> {
                 let Some(rest) =
                     self.as_guest_here(*conn, |game| game.native_pickup_insert(&captured))
                 else {
-                    return 0;
+                    return ItemTouch::NONE;
                 };
                 rest
             }
@@ -333,7 +354,7 @@ impl crate::game::ServerGame<'_> {
             if let PickupSlot::Lifted { index, .. } = &mut slot {
                 **index += 1;
             }
-            return 0;
+            return ItemTouch::NONE;
         }
         // What went in, before a `Post` listener's edit or discard of the remainder.
         let accepted = before.saturating_sub(rest.as_ref().map_or(0, |r| r.count));
@@ -395,7 +416,8 @@ impl crate::game::ServerGame<'_> {
                 {
                     **index += 1;
                 }
-                return accepted;
+                // A Post discard shows no take: the item goes without the animation.
+                return ItemTouch { accepted, shown: 0 };
             }
             post_changed = told != rest_before;
             told
@@ -412,10 +434,13 @@ impl crate::game::ServerGame<'_> {
                     && item.stack.count > 0
                     && &*item.stack.item != "minecraft:air"
             };
-            match slot {
+            // A surviving replacement shows no take: the client would count it off the
+            // replacement it tracks under the same entity.
+            let shown = match slot {
                 PickupSlot::Lifted { items, index } => {
                     if keeps_replacement(&items[*index]) {
                         *index += 1;
+                        0
                     } else {
                         items.remove(*index);
                         crate::game::record_departure!(
@@ -424,6 +449,7 @@ impl crate::game::ServerGame<'_> {
                             "minecraft:item",
                             Some("discarded")
                         );
+                        before
                     }
                 }
                 PickupSlot::Resident { taken, .. } => {
@@ -436,9 +462,10 @@ impl crate::game::ServerGame<'_> {
                         }
                     }
                     taken.push((id, amount));
+                    amount
                 }
-            }
-            return accepted;
+            };
+            return ItemTouch { accepted, shown };
         };
 
         if (!stack_replaced && !listens_post) || post_changed {
@@ -461,7 +488,13 @@ impl crate::game::ServerGame<'_> {
         if let PickupSlot::Lifted { index, .. } = &mut slot {
             **index += 1;
         }
-        accepted
+        // The ground keeps a Pre replacement no Post listener changed: no take shows for it.
+        let shown = if stack_replaced && !post_changed {
+            0
+        } else {
+            taken_count
+        };
+        ItemTouch { accepted, shown }
     }
 
     fn record_item_pickup(
