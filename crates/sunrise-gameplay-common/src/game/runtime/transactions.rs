@@ -475,9 +475,9 @@ pub struct Level {
     /// Each block's original state and the combined update flags of its writes.
     pub blocks: HashMap<Pos, KeptBlock>,
     pub capture_placement: bool,
-    /// Each cell's original connection group before this transaction first changed it, used for
-    /// silent rollback on abort and pre-replay restoration on root commit.
-    pub connection_groups: HashMap<Pos, Option<u64>>,
+    /// Each cell's original connection group and appearance before this transaction first
+    /// changed it, used for silent rollback on abort and pre-replay restoration on root commit.
+    pub connection_groups: HashMap<Pos, Option<sunrise_level::chunk::Link>>,
     /// Level.random in this frame's own dimension before its first draw.
     pub level_random: Option<LegacyRandom>,
     /// Other levels drawn from at this depth. Only those draws allocate a map entry.
@@ -889,9 +889,10 @@ pub enum After {
         Vec<[i32; 3]>,
         StrictBlockSteps,
     ),
-    /// An explicit `LevelRef::set_connection_group` write, replayed in order with block writes at
-    /// the root commit so cross-position cascades (e.g. popping a supported block) clear it.
-    ConnectionGroup(Pos, Option<u64>),
+    /// An explicit `LevelRef::set_connection_group` or `LevelRef::set_appearance` write (the
+    /// cell's resulting entry), replayed in order with block writes at the root commit so
+    /// cross-position cascades (e.g. popping a supported block) clear it.
+    ConnectionGroup(Pos, Option<sunrise_level::chunk::Link>),
     /// A validated level write host effect; never published on abort.
     LevelWrite(Box<super::journal_level_effects::PendingWrite>),
     PlacementEffect(Box<sunrise_world::level::ticks::PlacementEffect>),
@@ -1063,8 +1064,8 @@ impl Level {
             });
     }
 
-    pub fn keep_connection_group(&mut self, pos: Pos, group: Option<u64>) {
-        self.connection_groups.entry(pos).or_insert(group);
+    pub fn keep_connection_group(&mut self, pos: Pos, link: Option<sunrise_level::chunk::Link>) {
+        self.connection_groups.entry(pos).or_insert(link);
     }
 
     pub fn merge_level_writes(&mut self, child: &mut Self) {
@@ -1644,26 +1645,47 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             }
         }
     }
-    /// Set or clear a connection group at `pos`. Inside an open Host transaction, writes
-    /// storage quietly, records the prior group so abort restores it silently, and defers
+    /// Set or clear a connection group at `pos`, keeping its appearance.
+    fn journal_set_connection_group(&mut self, pos: [i32; 3], group: Option<u64>) -> bool {
+        let old = self.common().world.cell_link(pos[0], pos[1], pos[2]);
+        self.journal_set_cell_link(pos, sunrise_level::chunk::Link::with_group(old, group))
+    }
+    /// Set or clear an appearance at `pos`, keeping its connection group.
+    fn journal_set_appearance(
+        &mut self,
+        pos: [i32; 3],
+        appearance: Option<sunrise_level::chunk::Appearance>,
+    ) -> bool {
+        let old = self.common().world.cell_link(pos[0], pos[1], pos[2]);
+        self.journal_set_cell_link(
+            pos,
+            sunrise_level::chunk::Link::with_appearance(old, appearance),
+        )
+    }
+    /// Set or clear the cell's whole entry at `pos`. Inside an open Host transaction, writes
+    /// storage quietly, records the prior entry so abort restores it silently, and defers
     /// remesh + client sync to root commit. Returns `false` if unloaded, out of height, or
     /// unchanged.
-    fn journal_set_connection_group(&mut self, pos: [i32; 3], group: Option<u64>) -> bool {
+    fn journal_set_cell_link(
+        &mut self,
+        pos: [i32; 3],
+        link: Option<sunrise_level::chunk::Link>,
+    ) -> bool {
         let common = self.common_mut();
         let dim = common.dim;
         let Some(level) = entities::open_in(&mut common.transactions, dim) else {
             return common
                 .world
-                .set_connection_group(pos[0], pos[1], pos[2], group, true);
+                .set_cell_link(pos[0], pos[1], pos[2], link, true);
         };
         let key = (pos[0], pos[1], pos[2]);
-        let old = common.world.connection_group(pos[0], pos[1], pos[2]);
+        let old = common.world.cell_link(pos[0], pos[1], pos[2]);
         let changed = common
             .world
-            .set_connection_group_stored(pos[0], pos[1], pos[2], group);
+            .set_cell_link_stored(pos[0], pos[1], pos[2], link);
         if changed {
             level.keep_connection_group(key, old);
-            level.after.push(After::ConnectionGroup(key, group));
+            level.after.push(After::ConnectionGroup(key, link));
         }
         changed
     }
@@ -1696,12 +1718,12 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
         // connection groups clears any tentative group at `pos`, while compatible state changes
         // preserve it.
         let old_group = clears_group
-            .then(|| common.world.connection_group(pos[0], pos[1], pos[2]))
+            .then(|| common.world.cell_link(pos[0], pos[1], pos[2]))
             .flatten();
         if old_group.is_some() {
             let _ = common
                 .world
-                .set_connection_group_stored(pos[0], pos[1], pos[2], None);
+                .set_cell_link_stored(pos[0], pos[1], pos[2], None);
         }
         let block = level.blocks.entry(key).or_insert(KeptBlock {
             state: old,

@@ -649,6 +649,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_registry_ids::NativeRegistryIdsGameExt1<'_>"
 
+[host.client."LevelBlocksBackend::level_appearance"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.client."LevelBlocksBackend::level_block"]
 borrow = "shared"
 kind = "shared_trait"
@@ -1838,6 +1843,11 @@ owner = "::sunrise_gameplay_common::game::CommonGame"
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_registry_ids::NativeRegistryIdsGameExt1<'_>"
+
+[host.server."LevelBlocksBackend::level_appearance"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
 [host.server."LevelBlocksBackend::level_block"]
 borrow = "shared"

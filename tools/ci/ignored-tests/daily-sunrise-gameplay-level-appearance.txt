@@ -1,0 +1,2 @@
+# A published appearance (IBlockExtension.getAppearance as data) on a real server game (#5081).
+sunrise-gameplay game::server_side::native_entity_refs::appearance_tests::a_painted_block_presents_grass_to_its_neighbours_until_it_is_replaced lib daily resources

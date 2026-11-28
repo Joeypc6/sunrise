@@ -5,12 +5,13 @@ use sunrise_protocol::{
     Error, Result, connection_groups::Section, packets::play::Clientbound as C,
 };
 
+/// A cell's received group and appearance; `None` clears both.
 #[derive(Clone, Copy)]
-pub struct ReceivedGroup(pub Option<u64>);
+pub struct ReceivedGroup(pub Option<sunrise_level::chunk::Link>);
 
 impl ReceivedGroup {
     pub(in crate::game) fn apply(self, world: &mut World, [x, y, z]: [i32; 3]) {
-        world.set_connection_group(x, y, z, self.0, false);
+        world.set_cell_link(x, y, z, self.0, false);
     }
 }
 
@@ -23,7 +24,7 @@ pub(in crate::game) fn check_group_updates(
 ) -> Result<()> {
     let (mut old, mut new) = (0, 0);
     for ([x, y, z], group) in updates {
-        old += usize::from(world.connection_group(x, y, z).is_some());
+        old += usize::from(world.cell_link(x, y, z).is_some());
         new += usize::from(group.0.is_some());
     }
     check_group_capacity(world, old, new, limit)
@@ -63,11 +64,11 @@ pub(in crate::game) fn column_groups(
             return Err(Error::new("connection groups: unexpected column section"));
         }
         for entry in &section.entries {
-            let Some(group) = entry.group else {
+            let Some(link) = entry.link() else {
                 return Err(Error::new("connection groups: clear in full column"));
             };
             let [x, y, z] = entry.cell.at(section.pos);
-            chunk.set_connection_group(x & 15, y, z & 15, Some(group));
+            chunk.set_cell_link(x & 15, y, z & 15, Some(link));
         }
     }
     Ok(())
@@ -96,7 +97,7 @@ pub(in crate::game) fn block_groups(
                     "connection groups: group cell not in block update",
                 ));
             }
-            updates.insert(block.pos, ReceivedGroup(entry.group));
+            updates.insert(block.pos, ReceivedGroup(entry.link()));
         }
         C::SectionBlocksUpdate(blocks) if blocks.section == section.pos => {
             let mut positions = [0_u64; 4096 / 64];
@@ -111,7 +112,7 @@ pub(in crate::game) fn block_groups(
                         "connection groups: group cell not in section update",
                     ));
                 }
-                updates.insert(entry.cell.at(section.pos), ReceivedGroup(entry.group));
+                updates.insert(entry.cell.at(section.pos), ReceivedGroup(entry.link()));
             }
         }
         _ => {
@@ -153,6 +154,7 @@ mod tests {
             entries: vec![Entry {
                 cell: Cell::of([0, 0, 0]),
                 group: Some(40),
+                appearance: None,
             }],
         };
         let mut replacement = Chunk::empty(0, 0);

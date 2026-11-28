@@ -138,6 +138,31 @@ with `LevelRef::connection_group(host, pos)`):
   aborting restores the previous group quietly, and committing publishes the final block and group per position
   (including a clear caused by an intermediate replacement).
 
+## Presenting another block's look (an appearance)
+
+A painted block, a cable with a facade on one side, or a copycat looks like another block, and its neighbours' connected
+textures should join it as that block (NeoForge's `IBlockExtension.getAppearance`). Publish what it presents from the
+server, where the paint or material already lives in its block entity, with
+`LevelRef::set_appearance(host, pos, Some(Appearance::new(state, faces)))` (`None` clears; read on either side with
+`LevelRef::appearance(host, pos)`):
+
+```rust
+{{#include ../../../examples/src/client_misc.rs:appearance}}
+```
+
+- **Per side.** `faces` is the set of sides it is presented on, as `getAppearance`'s `side`: a connected texture
+  drawing a face asks the blocks beside it on that face's plane for that face's side, and the block in front of the
+  plane (`cover`) for the opposite side. A fully painted block presents on every side (`Appearance::all`); a facade
+  on a cable's north side presents only on `north`.
+- **Only to its neighbours.** The block itself still draws its own model and its own faces join as its own state. A
+  block with no appearance, every vanilla block among them, presents itself.
+- **Connected textures only.** It does not change face culling, light, collision, sounds or the block's own model and
+  tint.
+- **Same rules as a connection group.** An appearance shares the cell's entry with its connection group (setting one
+  keeps the other) and follows every rule above: never saved, republished from `block_entity_on_load`, cleared when
+  the block is replaced by a different block, synced with the cell's authoritative state, counted in the same client
+  cell limit, and tentative inside a Host transaction. No mod code runs while a client meshes.
+
 ## What it joins, and what it does not
 
 - Only faces that are drawn are looked at: a face vanilla culls has no connection to work out.
@@ -148,8 +173,9 @@ with `LevelRef::connection_group(host, pos)`):
   marks the section below for remeshing if that section exists.
 - A rule that also names a block the pack formats (OptiFine's connected textures) name is ordered with them:
   by weight, then by path. Tile rules (a rule with `sprites`) come before block rules.
-- There is no hook that decides a connection with code, and a block cannot present another block's look to its
-  neighbours (a facade). Blocks that must look like what they cover are outside this form.
+- There is no hook that decides a connection with code. A block presents another block's look to its neighbours
+  only as a published appearance (above), a fixed set of sides: a look that depends on the asking block (Create's
+  copycat step, which presents only to another step) is outside this form.
 
 The rules, the table and the neighbour geometry live in `sunrise-connected`; OptiFine's `.properties` files are
 turned into the same rules by `sunrise-optifine`, so the two formats render through one path.

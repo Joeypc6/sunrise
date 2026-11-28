@@ -144,6 +144,19 @@ pub trait LevelBlocksBackend {
         level: LevelRef,
         pos: [i32; 3],
     ) -> Result<Option<u64>, LevelReadError>;
+    /// Side: both.
+    /// The mod-published appearance at `pos` (`LevelRef::set_appearance`), or `Ok(None)` when
+    /// unset, unloaded, or out of height: a block without one, every vanilla block among them,
+    /// presents itself (`IBlockExtension.getAppearance`'s default). It answers for every side;
+    /// `Appearance::on` says whether a given `side` sees it. On a client it is the server's
+    /// published value, synced with the chunk, so a reader (a tooltip's "painted with" line)
+    /// sees the same answer on both sides. Errors as for `level_connection_group`.
+    #[forward_api_output]
+    fn level_appearance(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<Option<Appearance>, LevelReadError>;
 }
 /// The handles' writes of the `level_blocks` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -408,5 +421,30 @@ pub trait LevelBlocksBackendMut {
         level: LevelRef,
         pos: [i32; 3],
         group: Option<u64>,
+    ) -> Result<bool, LevelWriteError>;
+    /// Side: server.
+    /// Publish or clear (`None`) what the block at `pos` presents to its neighbours' connected
+    /// textures in place of its own state: NeoForge's `IBlockExtension.getAppearance`, answered
+    /// as data. A mod publishes it from the server, where the paint, facade or copycat material
+    /// already lives in its block entity, and no mod code runs while a client meshes. A
+    /// neighbour's connected-texture rule reads `appearance.state` for the sides in
+    /// `appearance.faces` (`getAppearance`'s `side`); the block at `pos` itself still draws and
+    /// connects as its own state, and a block with none presents itself. An appearance on no
+    /// side clears. It affects connected textures only: not face culling, light, collision or
+    /// the block's own model.
+    ///
+    /// It follows the connection group's rules exactly, sharing its cell entry and budget:
+    /// derived visual state, never saved to disk; synced to negotiated clients with chunk loads
+    /// and block updates, including viewed levels; cleared when the block is replaced by a
+    /// different block (same-block state changes preserve it); republished from
+    /// `block_entity_on_load` to survive reloads. The cell's connection group is kept. Returns
+    /// and refuses as `level_set_connection_group`, and participates in open `Host`
+    /// transactions the same way.
+    #[forward_api_inputs]
+    fn level_set_appearance(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        appearance: Option<Appearance>,
     ) -> Result<bool, LevelWriteError>;
 }

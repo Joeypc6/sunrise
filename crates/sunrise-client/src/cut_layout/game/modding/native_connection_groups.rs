@@ -946,6 +946,7 @@ mod tests {
                 entries: vec![Entry {
                     cell: Cell::of(pos),
                     group,
+                    appearance: None,
                 }],
             }
             .encode()

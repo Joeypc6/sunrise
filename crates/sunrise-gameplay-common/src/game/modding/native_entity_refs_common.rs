@@ -213,6 +213,30 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         Ok(world.connection_group(pos[0], pos[1], pos[2]))
     }
 
+    /// Read the mod-published appearance at `pos`. A state this side cannot name refuses as an
+    /// unavailable read, as other level reads of a state do.
+    fn level_appearance(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<Option<mod_api::Appearance>, mod_api::LevelReadError> {
+        use crate::game::api_values::TryIntoApi as _;
+        let world = self.native_level_view_world(level).ok_or_else(|| {
+            if self.side_level_handle_current(level) {
+                mod_api::LevelReadError::Unavailable
+            } else {
+                mod_api::LevelReadError::Stale
+            }
+        })?;
+        let Some(look) = world.appearance(pos[0], pos[1], pos[2]) else {
+            return Ok(None);
+        };
+        let state = sunrise_world::registry::BlockStateId(look.state)
+            .try_into_api()
+            .map_err(|_| mod_api::LevelReadError::Unavailable)?;
+        Ok(Some(mod_api::Appearance::new(state, look.faces)))
+    }
+
     fn level_get_enchant_power_bonus(
         &self,
         level: LevelRef,

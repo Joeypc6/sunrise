@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicI16, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use sunrise_core::nbt::{Compound, Tag};
 use sunrise_core::paletted::{PalettedContainer, Strategy};
+pub use sunrise_protocol::connection_groups::{Appearance, Link};
 use sunrise_world::{heightmap::Heightmap, registry::BlockStateId};
 
 pub mod block_entity;
@@ -809,11 +810,12 @@ pub struct Chunk {
     /// The chunk came in holding a `dynamic_light` state and its cells are not asked yet: no light
     /// job reads it until they are (`streaming::light_region_ready`).
     pub dynamic_pending: bool,
-    /// Mod-published per-position connection groups (`LevelRef::set_connection_group`), by
-    /// [`Self::dynamic_cell`]. Read by the mesher when evaluating rules with `connect_group`;
-    /// synced to Sunrise clients over `sunrise:connection_groups`; dropped with the chunk and
-    /// never saved to disk.
-    pub connection_groups: crate::fast_hash::FxHashMap<u32, u64>,
+    /// Mod-published per-position connection groups and appearances
+    /// (`LevelRef::set_connection_group`, `LevelRef::set_appearance`), by
+    /// [`Self::dynamic_cell`]; a cell has an entry while either is set. Read by the mesher when
+    /// evaluating connected-texture rules; synced to Sunrise clients over
+    /// `sunrise:connection_groups`; dropped with the chunk and never saved to disk.
+    pub connection_groups: crate::fast_hash::FxHashMap<u32, Link>,
     /// The standalone models a client mod draws as part of a cell's block
     /// (`ClientRenderClientHost::set_block_extra_models`), by [`Self::dynamic_cell`]: the mesher
     /// draws them after the block's own models. A change of the cell's state drops its list;
@@ -878,14 +880,24 @@ impl Chunk {
     /// Read the mod-published connection group at chunk-local `(x, z)` and world `y`.
     #[inline]
     pub fn connection_group(&self, x: i32, y: i32, z: i32) -> Option<u64> {
+        self.cell_link(x, y, z)?.group
+    }
+    /// Read the mod-published appearance at chunk-local `(x, z)` and world `y`.
+    #[inline]
+    pub fn appearance(&self, x: i32, y: i32, z: i32) -> Option<Appearance> {
+        self.cell_link(x, y, z)?.appearance
+    }
+    /// Read the cell's whole mod-published entry at chunk-local `(x, z)` and world `y`.
+    #[inline]
+    pub fn cell_link(&self, x: i32, y: i32, z: i32) -> Option<Link> {
         if self.connection_groups.is_empty() {
             return None;
         }
         let cell = self.dynamic_cell(x, y, z)?;
         self.connection_groups.get(&cell).copied()
     }
-    /// Set or clear the connection group at chunk-local `(x, z)` and world `y`.
-    /// Returns `None` if `y` is outside the column, else `Some(changed)`.
+    /// Set or clear the connection group at chunk-local `(x, z)` and world `y`, keeping the
+    /// cell's appearance. Returns `None` if `y` is outside the column, else `Some(changed)`.
     pub fn set_connection_group(
         &mut self,
         x: i32,
@@ -893,13 +905,19 @@ impl Chunk {
         z: i32,
         group: Option<u64>,
     ) -> Option<bool> {
+        let link = Link::with_group(self.cell_link(x, y, z), group);
+        self.set_cell_link(x, y, z, link)
+    }
+    /// Set or clear the cell's whole entry at chunk-local `(x, z)` and world `y`.
+    /// Returns `None` if `y` is outside the column, else `Some(changed)`.
+    pub fn set_cell_link(&mut self, x: i32, y: i32, z: i32, link: Option<Link>) -> Option<bool> {
         let cell = self.dynamic_cell(x, y, z)?;
-        Some(self.write_group(cell, group))
+        Some(self.write_link(cell, link))
     }
 
-    pub(crate) fn write_group(&mut self, cell: u32, group: Option<u64>) -> bool {
-        if let Some(group) = group {
-            self.connection_groups.insert(cell, group) != Some(group)
+    pub(crate) fn write_link(&mut self, cell: u32, link: Option<Link>) -> bool {
+        if let Some(link) = link {
+            self.connection_groups.insert(cell, link) != Some(link)
         } else if self.connection_groups.remove(&cell).is_some() {
             if self.connection_groups.is_empty() {
                 self.connection_groups = Default::default();

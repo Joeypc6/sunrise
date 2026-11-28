@@ -590,3 +590,44 @@ impl NoteInstrument {
         }
     }
 }
+
+/// What a block presents to its neighbours in place of its own state (NeoForge's
+/// `IBlockExtension.getAppearance(state, level, pos, side, queryState, queryPos)`), published per
+/// position with `LevelRef::set_appearance`: a painted block's paint, a facade on one side of a
+/// cable, a copycat's material. A neighbour's connected textures read it for the sides in
+/// [`Self::faces`]; the block itself still draws and reads its own state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub struct Appearance {
+    /// The state presented.
+    pub state: BlockState,
+    /// The sides it is presented on, as `getAppearance`'s `side`: bit 0 down, 1 up, 2 north,
+    /// 3 south, 4 west, 5 east ([`Self::ALL_FACES`] for all). A connected texture drawing a face
+    /// asks the blocks beside it on that face's plane for that face's side, and the block in
+    /// front of the plane for the opposite side.
+    pub faces: u8,
+}
+
+impl Appearance {
+    /// Every side.
+    pub const ALL_FACES: u8 = 0b11_1111;
+
+    /// `state` presented on the sides in `faces` (bits above [`Self::ALL_FACES`] are dropped).
+    pub const fn new(state: BlockState, faces: u8) -> Self {
+        Self {
+            state,
+            faces: faces & Self::ALL_FACES,
+        }
+    }
+
+    /// `state` presented on every side, as a fully painted block does.
+    pub const fn all(state: BlockState) -> Self {
+        Self::new(state, Self::ALL_FACES)
+    }
+
+    /// Whether it is presented on `side`.
+    pub const fn on(self, side: Direction) -> bool {
+        self.faces & (1 << side as u8) != 0
+    }
+}

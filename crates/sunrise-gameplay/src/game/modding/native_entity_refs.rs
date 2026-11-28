@@ -472,6 +472,33 @@ impl crate::game::ServerGame<'_> {
         }
         Ok(self.journal_set_connection_group(pos, group))
     }
+    /// Publish or clear the mod-published appearance at `pos`, keeping its connection group:
+    /// `IBlockExtension.getAppearance` as data. Returns and refuses as
+    /// [`Self::level_set_connection_group`]; an appearance on no side clears, and a state the
+    /// level cannot name refuses as unavailable.
+    pub(in crate::game) fn level_set_appearance(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        appearance: Option<mod_api::Appearance>,
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
+        if !self.native_level_write_position(level, pos)? {
+            return Ok(false);
+        }
+        let look = match appearance.filter(|look| look.faces != 0) {
+            Some(look) => Some(sunrise_level::chunk::Appearance {
+                state: look
+                    .state
+                    .try_into_engine(&())
+                    .map_err(|_| mod_api::LevelWriteError::Unavailable)?
+                    .0,
+                faces: look.faces,
+            }),
+            None => None,
+        };
+        Ok(self.journal_set_appearance(pos, look))
+    }
 
     pub(in crate::game) fn level_set_block_property(
         &mut self,
@@ -984,6 +1011,9 @@ use sunrise_gameplay_common::game::native_hooks::ModGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1 as _;
 
+#[cfg(test)]
+#[path = "native_entity_refs/appearance_tests.rs"]
+mod appearance_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "native_entity_refs/tests.rs"]
 pub mod tests;

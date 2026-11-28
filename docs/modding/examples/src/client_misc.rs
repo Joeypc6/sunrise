@@ -61,7 +61,7 @@ pub mod break_progress {
 }
 
 pub mod connected {
-    use mod_api::{LevelRef, LevelWriteError, ServerHost};
+    use mod_api::{Appearance, BlockState, LevelRef, LevelWriteError, ServerHost};
 
     pub fn assign_group(
         level: LevelRef,
@@ -72,6 +72,19 @@ pub mod connected {
         // ANCHOR: connection_group
         let changed = level.set_connection_group(host, pos, Some(tank_controller_id))?;
         // ANCHOR_END: connection_group
+        Ok(changed)
+    }
+
+    pub fn paint(
+        level: LevelRef,
+        host: &mut dyn ServerHost,
+        pos: [i32; 3],
+        paint: Option<BlockState>,
+    ) -> Result<bool, LevelWriteError> {
+        // ANCHOR: appearance
+        // A painted block presents its paint on every side; `None` clears it.
+        let changed = level.set_appearance(host, pos, paint.map(Appearance::all))?;
+        // ANCHOR_END: appearance
         Ok(changed)
     }
 }

@@ -1022,7 +1022,7 @@ impl crate::game::ServerGame<'_> {
 
         let mut clean_groups = Vec::new();
         for (pos @ (x, y, z), was) in level.connection_groups {
-            self.common.world.set_connection_group_stored(x, y, z, was);
+            self.common.world.set_cell_link_stored(x, y, z, was);
             if self
                 .common
                 .world
@@ -1120,8 +1120,8 @@ impl crate::game::ServerGame<'_> {
                 After::ChangedWithoutHook(pos) if !told_silent.insert(pos) => {}
                 After::ChangedHolder { holder, silent }
                     if !told_holders.insert((holder, silent)) => {}
-                After::ConnectionGroup(pos @ (x, y, z), group) => {
-                    self.common.world.set_connection_group(x, y, z, group, true);
+                After::ConnectionGroup(pos @ (x, y, z), link) => {
+                    self.common.world.set_cell_link(x, y, z, link, true);
                     explicit_group_since_block.insert(pos);
                 }
                 After::Block(step) if ordered.contains_key(&step.pos) => {
@@ -1224,7 +1224,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         for (pos @ (x, y, z), was) in clean_groups {
-            if self.common.world.connection_group(x, y, z) == was
+            if self.common.world.cell_link(x, y, z) == was
                 && let Some(log) = self.common.world.connection_group_log.as_mut()
             {
                 log.remove(&pos);
@@ -1482,10 +1482,8 @@ impl crate::game::ServerGame<'_> {
                 .world
                 .set_stored(pos.0, pos.1, pos.2, block.state);
         }
-        for ((x, y, z), group) in level.connection_groups {
-            self.common
-                .world
-                .set_connection_group_stored(x, y, z, group);
+        for ((x, y, z), link) in level.connection_groups {
+            self.common.world.set_cell_link_stored(x, y, z, link);
         }
         if let Some(random) = level.level_random {
             *self.common.world.random = random;

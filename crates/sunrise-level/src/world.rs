@@ -652,13 +652,24 @@ impl World {
     /// out of height.
     #[inline]
     pub fn connection_group(&self, x: i32, y: i32, z: i32) -> Option<u64> {
+        self.cell_link(x, y, z)?.group
+    }
+    /// Read the mod-published appearance at `(x, y, z)`, or `None` if unset / unloaded / out
+    /// of height.
+    #[inline]
+    pub fn appearance(&self, x: i32, y: i32, z: i32) -> Option<crate::chunk::Appearance> {
+        self.cell_link(x, y, z)?.appearance
+    }
+    /// Read the cell's whole mod-published entry (group and appearance) at `(x, y, z)`.
+    #[inline]
+    pub fn cell_link(&self, x: i32, y: i32, z: i32) -> Option<crate::chunk::Link> {
         self.chunks
             .get(&(x >> 4, z >> 4))?
-            .connection_group(x & 15, y, z & 15)
+            .cell_link(x & 15, y, z & 15)
     }
-    /// Write or clear the connection group in resident storage only: no log or remesh
-    /// for speculative writes. Returns `false` if the chunk is unloaded, `y` is out of
-    /// height, or the group was unchanged.
+    /// Write or clear the connection group in resident storage only, keeping the cell's
+    /// appearance: no log or remesh for speculative writes. Returns `false` if the chunk is
+    /// unloaded, `y` is out of height, or the group was unchanged.
     pub fn set_connection_group_stored(
         &mut self,
         x: i32,
@@ -666,10 +677,12 @@ impl World {
         z: i32,
         group: Option<u64>,
     ) -> bool {
-        self.write_connection_group((x, y, z), group, false)
+        let link = crate::chunk::Link::with_group(self.cell_link(x, y, z), group);
+        self.set_cell_link_stored(x, y, z, link)
     }
 
-    /// Publish a server-side group without changing save or lighting state.
+    /// Publish a server-side group without changing save or lighting state, keeping the cell's
+    /// appearance.
     pub fn set_connection_group(
         &mut self,
         x: i32,
@@ -678,7 +691,32 @@ impl World {
         group: Option<u64>,
         notify: bool,
     ) -> bool {
-        if !self.write_connection_group((x, y, z), group, true) {
+        let link = crate::chunk::Link::with_group(self.cell_link(x, y, z), group);
+        self.set_cell_link(x, y, z, link, notify)
+    }
+
+    /// Write or clear the cell's whole entry in resident storage only, as
+    /// [`Self::set_connection_group_stored`].
+    pub fn set_cell_link_stored(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        link: Option<crate::chunk::Link>,
+    ) -> bool {
+        self.write_cell_link((x, y, z), link, false)
+    }
+
+    /// Publish the cell's whole entry, as [`Self::set_connection_group`].
+    pub fn set_cell_link(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        link: Option<crate::chunk::Link>,
+        notify: bool,
+    ) -> bool {
+        if !self.write_cell_link((x, y, z), link, true) {
             return false;
         }
         if notify && let Some(log) = &mut self.connection_group_log {
@@ -687,10 +725,10 @@ impl World {
         true
     }
 
-    fn write_connection_group(
+    fn write_cell_link(
         &mut self,
         (x, y, z): (i32, i32, i32),
-        group: Option<u64>,
+        link: Option<crate::chunk::Link>,
         publish: bool,
     ) -> bool {
         let Some(chunk) = self.chunks.get_mut(&(x >> 4, z >> 4)) else {
@@ -700,15 +738,15 @@ impl World {
             return false;
         };
         let previous = chunk.connection_groups.get(&cell).copied();
-        if previous == group {
+        if previous == link {
             return false;
         }
         let chunk = Arc::make_mut(chunk);
-        chunk.write_group(cell, group);
+        chunk.write_link(cell, link);
         let (min_y, sections) = (chunk.min_y(), chunk.sections.len() as i32);
-        if previous.is_some() != group.is_some() {
+        if previous.is_some() != link.is_some() {
             self.chunks
-                .connection_group_changed(previous.is_some(), group.is_some());
+                .connection_group_changed(previous.is_some(), link.is_some());
         }
         if publish {
             self.mark_remesh_at(x, y, z, min_y, sections, false);
@@ -733,7 +771,7 @@ impl World {
     /// A committed replacement (including a fresh block entity of the same state)
     /// clears this cell and publishes the clear with the current block state.
     pub fn invalidate_replaced_group(&mut self, (x, y, z): (i32, i32, i32)) -> bool {
-        self.set_connection_group(x, y, z, None, true)
+        self.set_cell_link(x, y, z, None, true)
     }
 
     /// Attach a fresh instance, even over a block of the same state. Payload updates to an

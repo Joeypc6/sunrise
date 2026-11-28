@@ -31,7 +31,7 @@ use crate::{
     assets::{Assets, RenderAssets},
     biome::{Biomes, GrassModifier},
     blocks::{BlockFacts, RenderShape},
-    chunk::{Chunk, MIN_Y},
+    chunk::{Appearance, Chunk, Link, MIN_Y},
     graphics::LeafCullingMode,
     models::catalog::BakedFace,
 };
@@ -2380,11 +2380,14 @@ pub struct Mesher<'a> {
     /// no part subscribes.
     pub part_tables: &'a part_tables::PartTables,
 }
-/// A direct-indexed view using the same padded strides as states. The mask is
-/// independent of the ID, so both zero and every other u64 remain usable.
+/// A direct-indexed view of the published groups and appearances, using the same padded strides
+/// as states. The masks are independent of the values, so both zero and every other u64 remain
+/// usable.
 struct GroupCells {
     values: Box<[u64; P * P * P]>,
     present: [u32; P * P],
+    looks: Box<[Appearance; P * P * P]>,
+    looking: [u32; P * P],
 }
 
 impl GroupCells {
@@ -2392,11 +2395,14 @@ impl GroupCells {
         Self {
             values: Box::new([0; P * P * P]),
             present: [0; P * P],
+            looks: Box::new([Appearance::default(); P * P * P]),
+            looking: [0; P * P],
         }
     }
 
     fn fill(&mut self, region: &[[Option<&Chunk>; 3]; 3], base_y: i32) {
         self.present.fill(0);
+        self.looking.fill(0);
         let span = -B..16 + B;
         for (dz, row) in region.iter().enumerate() {
             for (dx, chunk) in row.iter().enumerate() {
@@ -2411,27 +2417,35 @@ impl GroupCells {
                 // Sparse columns cost one visit per group; dense tall columns cost at
                 // most one hash lookup per padded cell, never one per face or rule.
                 if chunk.connection_groups.len() <= x.len() * y.len() * z.len() {
-                    for (&cell, &group) in &chunk.connection_groups {
+                    for (&cell, &link) in &chunk.connection_groups {
                         let (lx, wy, lz) = chunk.dynamic_cell_coords(cell);
                         let (xx, yy, zz) = (ox + i32::from(lx), wy - base_y, oz + i32::from(lz));
                         if x.contains(&xx) && y.contains(&yy) && z.contains(&zz) {
-                            self.put(pi(xx, yy, zz), group);
+                            self.put_link(pi(xx, yy, zz), link);
                         }
                     }
                 } else {
                     for yy in y {
                         for zz in z.clone() {
                             for xx in x.clone() {
-                                if let Some(group) =
-                                    chunk.connection_group(xx - ox, yy + base_y, zz - oz)
-                                {
-                                    self.put(pi(xx, yy, zz), group);
+                                if let Some(link) = chunk.cell_link(xx - ox, yy + base_y, zz - oz) {
+                                    self.put_link(pi(xx, yy, zz), link);
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    fn put_link(&mut self, cell: usize, link: Link) {
+        if let Some(group) = link.group {
+            self.put(cell, group);
+        }
+        if let Some(look) = link.appearance {
+            self.looks[cell] = look;
+            self.looking[cell / P] |= 1 << (cell % P);
         }
     }
 
@@ -2443,6 +2457,43 @@ impl GroupCells {
     #[inline]
     fn at(&self, cell: usize) -> Option<u64> {
         (self.present[cell / P] & (1 << (cell % P)) != 0).then(|| self.values[cell])
+    }
+
+    /// The appearance published at `cell`, if any.
+    #[inline]
+    fn look_at(&self, cell: usize) -> Option<Appearance> {
+        (self.looking[cell / P] & (1 << (cell % P)) != 0).then(|| self.looks[cell])
+    }
+}
+
+/// The state a connected texture drawing `face` reads at `offset` from the drawn block, `own`
+/// being the state there: `IBlockExtension.getAppearance(level, otherPos, side, state, pos)` of
+/// that block, as Create's `ConnectedTextureBehaviour.getCTBlockState` asks it, with `look` its
+/// published appearance. The blocks on the face's plane are asked for `face` itself
+/// (`testConnection`); one in front of the plane for the opposite side (`isBeingBlocked`). The
+/// drawn block reads its own state: a cell presents its appearance only to its neighbours. An
+/// appearance not presented on that side, or naming no state of these tables (`states`), reads
+/// the block's own state.
+#[inline]
+fn presented_state(
+    own: u32,
+    look: Option<Appearance>,
+    face: CtmFace,
+    offset: [i32; 3],
+    states: usize,
+) -> u32 {
+    let Some(look) = look else {
+        return own;
+    };
+    if offset == [0, 0, 0] {
+        return own;
+    }
+    let normal = face.normal();
+    let ahead = offset[0] * normal[0] + offset[1] * normal[1] + offset[2] * normal[2] > 0;
+    let side = if ahead { face.opposite() } else { face };
+    match look.on(side as u8) {
+        Some(state) if (state as usize) < states => state,
+        _ => own,
     }
 }
 
@@ -2755,7 +2806,8 @@ impl Mesher<'_> {
         base_y: i32,
         cache: &'a mut Option<GroupCells>,
     ) -> Option<&'a GroupCells> {
-        if self.render.connected.has_group_rules()
+        // Group rules read the groups; every connected-texture rule reads the appearances.
+        if !self.render.connected.is_empty()
             && region
                 .iter()
                 .flatten()
@@ -2889,13 +2941,19 @@ impl Mesher<'_> {
         } else {
             let ctm_face = CtmFace::from_direction_index(q.facing as u8)
                 .expect("a model quad faces one of the six directions");
+            let states = self.tables.info.len().min(self.tables.full_faces.len());
             connected.pick(
                 id,
                 face.layer as u16,
                 ctm_face,
                 [world.x, world.y, world.z],
                 FaceNeighbours {
-                    state: neighbour,
+                    // A neighbour's published appearance in place of its state.
+                    state: |n: [i32; 3]| {
+                        let index = (cell as isize + step_index(n)) as usize;
+                        let look = groups.and_then(|groups| groups.look_at(index));
+                        presented_state(pad.blocks[index], look, ctm_face, n, states)
+                    },
                     group: |n| {
                         groups
                             .and_then(|groups| groups.at((cell as isize + step_index(n)) as usize))
@@ -3548,5 +3606,87 @@ mod quarter_tests {
         region[1][2] = None;
         cells.fill(&region, 64);
         assert_eq!(cells.at(pi(16, 0, 0)), None);
+    }
+
+    #[test]
+    fn group_cells_hold_appearances_apart_from_groups() {
+        let grass = Appearance {
+            state: 9,
+            faces: 1 << CtmFace::Up as u8,
+        };
+        let mut centre = Chunk::empty(0, 0);
+        centre.set_cell_link(3, 64, 3, Link::some(None, Some(grass)));
+        centre.set_connection_group(4, 64, 3, Some(7));
+        let mut region = [[None; 3]; 3];
+        region[1][1] = Some(&centre);
+        let mut cells = GroupCells::new();
+        cells.fill(&region, 64);
+        assert_eq!(cells.look_at(pi(3, 0, 3)), Some(grass));
+        assert_eq!(cells.at(pi(3, 0, 3)), None);
+        assert_eq!(cells.at(pi(4, 0, 3)), Some(7));
+        assert_eq!(cells.look_at(pi(4, 0, 3)), None);
+        // Reused for a region without the appearance, the cell forgets it.
+        let mut plain = Chunk::empty(0, 0);
+        plain.set_connection_group(4, 64, 3, Some(7));
+        region[1][1] = Some(&plain);
+        cells.fill(&region, 64);
+        assert_eq!(cells.look_at(pi(3, 0, 3)), None);
+        assert_eq!(cells.at(pi(4, 0, 3)), Some(7));
+    }
+
+    #[test]
+    fn a_painted_neighbour_presents_its_appearance_per_side_but_never_to_itself() {
+        const STONE: u32 = 1;
+        const GRASS: u32 = 9;
+        const STATES: usize = 16;
+        let on_top = Some(Appearance {
+            state: GRASS,
+            faces: 1 << CtmFace::Up as u8,
+        });
+        // Drawing a top face, the block beside it on the plane is asked for its up side.
+        assert_eq!(
+            presented_state(STONE, on_top, CtmFace::Up, [1, 0, 0], STATES),
+            GRASS
+        );
+        assert_eq!(
+            presented_state(STONE, on_top, CtmFace::Up, [-1, 0, 1], STATES),
+            GRASS
+        );
+        // The drawn block is never asked about itself.
+        assert_eq!(
+            presented_state(STONE, on_top, CtmFace::Up, [0, 0, 0], STATES),
+            STONE
+        );
+        // Another face asks another side; the block in front of the plane is asked for the
+        // opposite side, so a top-only paint is not seen from there.
+        assert_eq!(
+            presented_state(STONE, on_top, CtmFace::North, [1, 0, 0], STATES),
+            STONE
+        );
+        assert_eq!(
+            presented_state(STONE, on_top, CtmFace::Up, [1, 1, 0], STATES),
+            STONE
+        );
+        let on_bottom = Some(Appearance {
+            state: GRASS,
+            faces: 1 << CtmFace::Down as u8,
+        });
+        assert_eq!(
+            presented_state(STONE, on_bottom, CtmFace::Up, [1, 1, 0], STATES),
+            GRASS
+        );
+        // An unpainted block, and a paint naming no known state, read the block itself.
+        assert_eq!(
+            presented_state(STONE, None, CtmFace::Up, [1, 0, 0], STATES),
+            STONE
+        );
+        let unknown = Some(Appearance {
+            state: STATES as u32,
+            faces: Appearance::ALL_FACES,
+        });
+        assert_eq!(
+            presented_state(STONE, unknown, CtmFace::Up, [1, 0, 0], STATES),
+            STONE
+        );
     }
 }
