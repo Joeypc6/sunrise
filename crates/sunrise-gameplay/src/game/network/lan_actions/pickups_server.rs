@@ -216,11 +216,11 @@ impl crate::game::ServerGame<'_> {
     /// While `pickup_xp` runs, the orb is in `touching_orbs`, so a `touch_orb` of it from the
     /// listener is refused (`player_touch_orb`) rather than calling the listener again.
     ///
-    /// The take: for `touch_orb`, to every guest tracking the orb (`Entity.take` through
-    /// `ServerChunkCache.broadcast`), wherever the collector stands, and that packet is the
-    /// pickup sound (`ClientPacketListener.handleTakeItemEntity` plays it), so no positional
-    /// sound is queued besides; for the guests' pass, to the guests near the collector, with the
-    /// pass's positional sound; the host's own pass sends none.
+    /// The take: for `touch_orb` and the host's own hooked pass, to every guest tracking the orb
+    /// (`Entity.take` through `ServerChunkCache.broadcast`), wherever the collector stands, and
+    /// that packet is the pickup sound (`ClientPacketListener.handleTakeItemEntity` plays it), so
+    /// no positional sound is queued besides; for the guests' pass, to the guests near the
+    /// collector, with the pass's positional sound.
     pub(in crate::game) fn take_orb(&mut self, taker: OrbTaker, index: usize, api: bool) -> bool {
         let join = self.common.entities.orbs[index].join;
         let orb_id = self.common.entities.orbs[index].id;
@@ -296,7 +296,9 @@ impl crate::game::ServerGame<'_> {
             }
             OrbTaker::Host => {}
         }
-        if api {
+        // The host's own player takes as vanilla's `Entity.take` broadcasts, on its hooked pass
+        // too; the guests' pass keeps its near-collector take and positional sound.
+        if api || matches!(taker, OrbTaker::Host) {
             if let Some(host) = self.server.lan.as_ref() {
                 host.hub
                     .take_item_tracked(orb_id as i32, self.own_entity_id(), 1);

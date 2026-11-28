@@ -924,55 +924,90 @@ impl crate::game::ServerGame<'_> {
                 ],
             )
         });
-        // A `pickup_xp` listener takes the hooked pass below; with none, the pass is unchanged.
-        if self.host_hears_pickup_xp() {
-            self.host_hooked_orb_pass(bounds);
-            return;
-        }
-        let mut orbs = self.common.entities.orbs.lift();
+        let orbs = self.common.entities.orbs.lift();
         #[cfg(any(test, feature = "test-support"))]
         crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let mut gained = 0i32;
-        let mut taken = Vec::new();
-        if let Some((min, max)) = bounds {
-            orbs.retain_mut(|o| {
-                let touching = o.position.x + 0.25 > min[0]
-                    && o.position.x - 0.25 < max[0]
-                    && o.position.y + 0.5 > min[1]
-                    && o.position.y < max[1]
-                    && o.position.z + 0.25 > min[2]
-                    && o.position.z - 0.25 < max[2];
-                if touching && self.server.xp_delay == 0 {
-                    // ExperienceOrb.playerTouch: one orb every 2 ticks; a
-                    // merged orb gives its value once per count.
-                    self.server.xp_delay = 2;
-                    gained = gained.saturating_add(o.value);
-                    taken.push(o.clone());
-                    o.count -= 1;
-                    return o.count > 0;
-                }
-                true
-            });
-        }
+        // Player.aiStep touches one of the orbs in reach, `Util.getRandom(orbs, this.random)`,
+        // whether or not takeXpDelay runs; ExperienceOrb.playerTouch then takes nothing while
+        // it does.
+        let touched = bounds
+            .and_then(|reach| self.pick_touching_orb(&orbs, reach))
+            .map(|i| orbs[i].join);
         self.common
             .entities
             .orbs
             .restore(orbs, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
-        // ExperienceOrb.playerTouch repairs with the signed value, whatever it is.
-        if !taken.is_empty() {
-            gained = self.mending(gained);
+        if self.server.xp_delay > 0 {
+            return;
         }
-        for o in taken {
-            // ClientPacketListener.handleTakeItemEntity: every orb taken sounds
-            // at the orb, whether mending took its points or not.
-            let mut r = random_source::create();
-            let pitch = (r.next_float() - r.next_float()) * 0.35 + 0.9;
-            let at = [o.position.x, o.position.y, o.position.z];
-            self.server_play_sound("minecraft:entity.experience_orb.pickup", at, 0.1, pitch);
+        let Some(index) = touched.and_then(|join| self.common.entities.orbs.locate(join)) else {
+            return;
+        };
+        // A `pickup_xp` listener takes the hook's sequence, with its checks after the listener
+        // and the take to the orb's tracking guests.
+        if self.host_hears_pickup_xp() {
+            self.take_orb(
+                crate::game::server_side::lan_actions_server::pickups::OrbTaker::Host,
+                index,
+                false,
+            );
+            return;
         }
-        if gained > 0 {
-            self.give_experience_points(gained);
+        // ExperienceOrb.playerTouch: takeXpDelay = 2, the take, Mending with the orb's signed
+        // value and the rest as points, then one off the count, discarding it at 0.
+        let (join, value, position) = {
+            let o = &self.common.entities.orbs[index];
+            (o.join, o.value, o.position)
+        };
+        self.server.xp_delay = 2;
+        // ClientPacketListener.handleTakeItemEntity: every orb taken sounds at the orb, whether
+        // Mending took its points or not.
+        let mut r = random_source::create();
+        let pitch = (r.next_float() - r.next_float()) * 0.35 + 0.9;
+        let at = [position.x, position.y, position.z];
+        self.server_play_sound("minecraft:entity.experience_orb.pickup", at, 0.1, pitch);
+        let rest = self.mending(value);
+        if rest > 0 {
+            self.give_experience_points(rest);
         }
+        if let Some(index) = self.common.entities.orbs.locate(join) {
+            if self.common.entities.orbs[index].count <= 1 {
+                self.remove_orb(index);
+            } else {
+                self.common.entities.orbs[index].count -= 1;
+            }
+        }
+    }
+
+    /// `Player.aiStep`'s `Util.getRandom(orbs, this.random)` over the orbs of `orbs` whose box
+    /// meets the pickup area `(min, max)`: the index of the one at `random.nextInt(count)` in
+    /// the list's order, drawn from the player's own random. The orbs are counted, then the
+    /// chosen one is found again, so no list is made.
+    fn pick_touching_orb(
+        &mut self,
+        orbs: &JoinList<sunrise_sim::entities::ExperienceOrb>,
+        (min, max): ([f64; 3], [f64; 3]),
+    ) -> Option<usize> {
+        let touching = |o: &sunrise_sim::entities::ExperienceOrb| {
+            o.position.x + 0.25 > min[0]
+                && o.position.x - 0.25 < max[0]
+                && o.position.y + 0.5 > min[1]
+                && o.position.y < max[1]
+                && o.position.z + 0.25 > min[2]
+                && o.position.z - 0.25 < max[2]
+        };
+        let count = orbs.iter().filter(|o| touching(o)).count();
+        if count == 0 {
+            return None;
+        }
+        let random = &mut self.common.player.as_mut()?.random;
+        let pick = sunrise_core::random::RandomSource::next_int_bound(random, count as i32)
+            .unwrap_or(0) as usize;
+        orbs.iter()
+            .enumerate()
+            .filter(|(_, o)| touching(o))
+            .nth(pick)
+            .map(|(i, _)| i)
     }
 
     /// Whether the host's own pickup asks `pickup_xp`: on a server (the guests' pass asks the
@@ -985,42 +1020,6 @@ impl crate::game::ServerGame<'_> {
                 || self.server.serving.is_some()
                 || self.common.options.dedicated.is_some())
             && self.common.native_lifecycle.epoch().is_some()
-    }
-
-    /// The orbs' pickup for the host's own player while a mod hears `pickup_xp`: the first orb
-    /// in reach goes through `take_orb`, so the listener reaches it in the restored list and the
-    /// take runs in `ExperienceOrb.playerTouch`'s order.
-    fn host_hooked_orb_pass(&mut self, bounds: Option<([f64; 3], [f64; 3])>) {
-        let orbs = self.common.entities.orbs.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        // ExperienceOrb.playerTouch takes nothing while takeXpDelay runs, and sets it to 2 when
-        // it takes one: at most one orb a tick.
-        let touched = bounds
-            .filter(|_| self.server.xp_delay == 0)
-            .and_then(|(min, max)| {
-                orbs.iter()
-                    .find(|o| {
-                        o.position.x + 0.25 > min[0]
-                            && o.position.x - 0.25 < max[0]
-                            && o.position.y + 0.5 > min[1]
-                            && o.position.y < max[1]
-                            && o.position.z + 0.25 > min[2]
-                            && o.position.z - 0.25 < max[2]
-                    })
-                    .map(|o| o.join)
-            });
-        self.common
-            .entities
-            .orbs
-            .restore(orbs, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
-        if let Some(index) = touched.and_then(|join| self.common.entities.orbs.locate(join)) {
-            self.take_orb(
-                crate::game::server_side::lan_actions_server::pickups::OrbTaker::Host,
-                index,
-                false,
-            );
-        }
     }
 
     /// `ExperienceOrb.playerTouch` now, for the player in place (the host's own, or the guest

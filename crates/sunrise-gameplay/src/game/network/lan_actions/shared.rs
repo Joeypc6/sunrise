@@ -1597,35 +1597,29 @@ pub(in crate::game) mod pickup_xp_tests {
         out
     }
 
-    /// Counts `entity_leave_level` of the test orb (id 40).
-    struct Leaves(Arc<AtomicUsize>);
+    /// Hears `pickup_xp`, counting the calls, and changes nothing.
+    struct CountXp(Arc<AtomicUsize>);
     #[mod_api::__subscriptions]
-    impl Hooks for Leaves {
-        fn entity_leave_level(
-            &self,
-            _: &mut dyn ServerHost,
-            event: &mut mod_api::EntityLeaveLevelEvent<'_>,
-        ) {
-            if event.entity == 40 {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
+    impl Hooks for CountXp {
+        fn pickup_xp(&self, _: &mut dyn ServerHost, _: &mut PickupXpEvent<'_>) -> Flow {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Flow::Continue
         }
     }
 
     /// Only an eligible `pickup_xp` listener selects the host's hooked pass (#6305 follow-up):
-    /// with the listener's mod disabled, the used-up orb goes through the pass without one,
-    /// which drops it from the batch unheard by `entity_leave_level`; enabled, the hooked pass
-    /// discards it through `remove_orb`, which `entity_leave_level` hears. Both give the orb's
-    /// 7 points and delay 2.
+    /// with the listener's mod disabled it is never called and the pickup is the one with no
+    /// listener; enabled, it is called once. Both give the orb's 7 points and delay 2 and
+    /// discard it.
     #[test]
     #[ignore = "daily"]
     fn a_disabled_pickup_xp_listener_keeps_the_host_pass_without_the_hook() {
         for enabled in [false, true] {
-            let leaves = Arc::new(AtomicUsize::new(0));
-            let mods = vec![
-                ModEntry::new("xp-listener", Box::new(Listen(false))),
-                ModEntry::new("leaves", Box::new(Leaves(Arc::clone(&leaves)))),
-            ];
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mods = vec![ModEntry::new(
+                "xp-listener",
+                Box::new(CountXp(Arc::clone(&calls))),
+            )];
             let mut out = (None, 0, 0);
             mod_platform::testing::with_mods(mods.into(), || {
                 let _ = mod_api::__private::set_mod_enabled("xp-listener", enabled);
@@ -1650,11 +1644,92 @@ pub(in crate::game) mod pickup_xp_tests {
             });
             assert_eq!(out, (None, 7, 2), "enabled {enabled}");
             assert_eq!(
-                leaves.load(Ordering::Relaxed),
+                calls.load(Ordering::Relaxed),
                 usize::from(enabled),
                 "enabled {enabled}"
             );
         }
+    }
+
+    /// The host's own orb pass, with no `pickup_xp` listener and with one that changes nothing
+    /// (#6305 follow-up), as vanilla 26.3: three orbs (3, 5 and 7 points) in reach, the player
+    /// holding a Mending pickaxe with 100 damage. `Player.aiStep` touches the orb at
+    /// `player.random.nextInt(3)` in the list's order (`Util.getRandom`); `ExperienceOrb.playerTouch`
+    /// sets takeXpDelay to 2, Mending repairs twice the orb's value and leaves no points, and
+    /// the orb is discarded after; the other two stay. The next tick takes nothing (delay 1).
+    /// The same for both passes.
+    #[test]
+    #[ignore = "daily"]
+    fn both_host_orb_passes_take_a_random_touching_orb_after_mending_as_vanilla() {
+        let mut runs = Vec::new();
+        for listener in [false, true] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mods = if listener {
+                vec![ModEntry::new(
+                    "xp-listener",
+                    Box::new(CountXp(Arc::clone(&calls))),
+                )]
+            } else {
+                Vec::new()
+            };
+            let mut run = None;
+            mod_platform::testing::with_mods(mods.into(), || {
+                with_game(|game| {
+                    game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                        game.motion,
+                        Vec3::new(0.5, 70.0, 0.5),
+                    ));
+                    crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                    game.selected = 0;
+                    let mut pickaxe =
+                        sunrise_items::items::ItemStack::new("minecraft:diamond_pickaxe", 1);
+                    pickaxe.damage = 100;
+                    pickaxe.enchant("minecraft:mending", 1);
+                    game.inventory[0] = Some(pickaxe);
+                    game.offhand = None;
+                    game.armor = [None, None, None, None];
+                    game.server.xp_delay = 0;
+                    game.experience = Default::default();
+                    for value in [3, 5, 7] {
+                        game.add_orb([0.5, 70.0, 0.5], value);
+                    }
+                    let values: Vec<i32> = game.orbs.iter().map(|o| o.value).collect();
+                    // Util.getRandom: the player's random, drawn once over the three.
+                    let mut random = game.player.as_ref().unwrap().random.clone();
+                    let pick = sunrise_core::random::RandomSource::next_int_bound(&mut random, 3)
+                        .unwrap() as usize;
+                    let chosen = values[pick];
+
+                    game.tick_experience();
+                    let mut left: Vec<i32> = game.orbs.iter().map(|o| o.value).collect();
+                    left.sort_unstable();
+                    let mut expected: Vec<i32> =
+                        values.iter().copied().filter(|&v| v != chosen).collect();
+                    expected.sort_unstable();
+                    assert_eq!(left, expected, "the chosen orb ({chosen}) is gone");
+                    let damage = game.inventory[0].as_ref().unwrap().damage;
+                    assert_eq!(damage, 100 - 2 * chosen as u32, "Mending repairs 2 a point");
+                    assert_eq!(game.experience.total, 0, "Mending used every point");
+                    assert_eq!(game.server.xp_delay, 2);
+
+                    // takeXpDelay runs: the next tick takes nothing.
+                    game.tick_experience();
+                    assert_eq!(game.orbs.len(), 2);
+                    assert_eq!(game.server.xp_delay, 1);
+                    run = Some((chosen, damage, left));
+                });
+            });
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                usize::from(listener),
+                "the listener hears the one orb taken"
+            );
+            runs.push(run.unwrap());
+        }
+        assert_eq!(
+            runs[0], runs[1],
+            "both passes take the same orb the same way"
+        );
     }
 
     /// `PlayerXpEvent.PickupXp` on the host's (integrated server, LAN host) own pass, as on a

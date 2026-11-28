@@ -1,6 +1,7 @@
 # PlayerRef::touch_item and touch_orb run the game's own pickup for a player (#6126).
 # pickup_xp fires on the host's own orb pass too (#6126).
 sunrise-gameplay game::lan_actions::pickup_xp_tests::a_disabled_pickup_xp_listener_keeps_the_host_pass_without_the_hook lib daily resources
+sunrise-gameplay game::lan_actions::pickup_xp_tests::both_host_orb_passes_take_a_random_touching_orb_after_mending_as_vanilla lib daily resources
 sunrise-gameplay game::lan_actions::pickup_xp_tests::pickup_xp_hears_and_can_veto_the_host_players_own_pickup lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::a_dead_player_or_an_open_transaction_refuses_a_touch lib daily resources
 sunrise-gameplay game::server_side::native_item_entity_refs_server::tests::a_guest_touches_an_item_and_an_orb_through_the_game_pickup lib daily resources
