@@ -532,6 +532,37 @@ draw.pop();
   dispatched returns `BlockEntityDrawRefusal::Nested`, because input a mod controls must never
   recurse without end.
 
+## Living entities in a block or a hand
+
+A mob shown inside a block (vanilla's spawner), in a jar or a cage, carried in a player's arms or
+standing in a data center as a ghost is drawn with `draw.entity(&entity)`, vanilla's
+`SpawnerRenderer.submitEntityInSpawner`: `EntityRenderDispatcher.submit` of an entity that stands
+nowhere. `entity` is a `GuiEntity`, as a screen's `DrawContext::entity` takes.
+
+```rust,ignore
+draw.push();
+draw.translate([0.5, 0.4, 0.5]);
+draw.rotate_about([0.0, 1.0, 0.0], spin_degrees, [0.0; 3]);
+draw.scale([0.53125; 3]);
+draw.entity(&GuiEntity::kind("minecraft:zombie"))?;
+draw.pop();
+```
+
+- The entity's feet are at the pose's origin and it faces `+z`; it is lit by `draw.light()` (set
+  it with `set_light`; `level_light` and `unlit` don't cover it), at the frame's partial tick, with
+  no hurt flash.
+- `GuiEntity::Kind { kind, data }` makes the entity from its type and saved fields, never adding
+  it to a level; the game keeps the few it made last, so the same one drawn every frame is made
+  once. `GuiEntity::Existing(handle)` draws a client entity as it is this frame, with its
+  position, rotations and hurt flash taken as zero.
+- It draws as in the world: a mod's `register_entity_renderers` renderer in place of its model,
+  else the vanilla model and layers, then the `register_entity_layers` layers. Its name tag, score,
+  leash, shadow and flames are not drawn, and `render_living_pre` and `render_living_post` are not
+  called for it. The ender dragon is not drawn.
+- An unknown or non-living type (or the dragon) is `GuiEntityError::UnknownType`, data naming
+  another type `BadData`, a gone handle `NoEntity`. A call from inside a renderer or layer that an
+  entity draw dispatched is `GuiEntityError::Nested`: one level is allowed.
+
 ## Before and after a living entity draws
 
 Each mob and player in view gets the render hook pair once a frame, NeoForge's

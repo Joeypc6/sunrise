@@ -731,6 +731,37 @@ pub trait BlockEntityDrawContext {
     fn block_entity(&mut self, entity: &SceneBlockEntity) -> Result<(), BlockEntityDrawRefusal> {
         unimplemented!("BlockEntityDrawContext::block_entity")
     }
+    /// Draws living entity `entity` through its type's renderer under `draw`'s current pose, as
+    /// vanilla's `SpawnerRenderer.submitEntityInSpawner` submits the spawner's display entity
+    /// through `EntityRenderDispatcher` after its own transforms: a mob shown inside a block, in
+    /// a jar or a cage, carried in a player's arms (Carry On's `CarriedObjectRender.drawEntity`).
+    /// The entity's feet are at the pose's origin and it faces `+z`, a block to a block unless
+    /// the pose scales it. It is lit by [`Self::light`], the fixed light setting
+    /// ([`Self::set_light`]; [`Self::level_light`] and [`Self::unlit`] do not cover it), at
+    /// the frame's [`Self::partial`] tick, with no overlay: no hurt flash.
+    ///
+    /// - [`GuiEntity::Kind`] makes the entity as [`DrawContext::entity`] does: never added to a
+    ///   level, loaded from `data`, and kept by `kind` and `data`, so drawing the same one every
+    ///   frame makes it once.
+    /// - [`GuiEntity::Existing`] draws a client-level entity as it is this frame (its equipment,
+    ///   its walk), with its position, rotations and hurt flash taken as zero, as the spawner's
+    ///   display entity and a carried entity are.
+    ///
+    /// It is drawn as in the world, by a mod's `register_entity_renderers` renderer for its type
+    /// in place of its model, else its vanilla model and layers, then the `register_entity_layers`
+    /// layers. Its name tag, score text, leash, shadow and flames are not drawn, and no
+    /// `render_living_pre` or `render_living_post` hook is called for it. The ender dragon, which
+    /// has its own renderer outside the living ones, is not drawn.
+    ///
+    /// Returns [`GuiEntityError::UnknownType`] for a type that is unknown or not living, or the
+    /// dragon's, [`GuiEntityError::BadData`] for `data` naming another type or not loading as
+    /// this one, [`GuiEntityError::NoEntity`] for a stale or non-living handle, or the dragon's, and
+    /// [`GuiEntityError::Nested`] when called from inside a renderer or layer this draw itself
+    /// dispatched (one level is allowed); a refused call draws nothing. A client's call: nothing
+    /// is made or drawn unless a mod calls it.
+    fn entity(&mut self, entity: &GuiEntity) -> Result<(), GuiEntityError> {
+        Err(GuiEntityError::Unavailable)
+    }
 }
 /// What a [`BlockScreenEffectRenderer`](crate::BlockScreenEffectRenderer) draws with: quads in
 /// camera space, in blocks, with `+x` right, `+y` up and the camera at the origin looking down `-z`. It is the

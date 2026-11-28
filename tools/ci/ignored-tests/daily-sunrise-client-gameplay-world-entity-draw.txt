@@ -1,0 +1,2 @@
+# BlockEntityDrawContext::entity: a zombie and a cow drawn through their renderers under a block entity draw's pose (#5275).
+sunrise-client-gameplay game::client_side::gui_entity::tests::a_world_draw_draws_mobs_through_their_renderers_under_the_pose lib daily resources
