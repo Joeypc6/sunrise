@@ -583,12 +583,17 @@ impl crate::game::ServerGame<'_> {
                     .iter()
                     .position(|p| p.id == id)
                     .ok_or_else(stale)?;
-                if let Some(spectral) = self.common.entities.projectiles[index]
-                    .arrow
-                    .as_ref()
-                    .map(|a| a.spectral)
+                if let Some(kind) =
+                    self.common.entities.projectiles[index]
+                        .arrow
+                        .as_ref()
+                        .map(|a| match a.mod_type {
+                            Some(t) => t.id,
+                            None if a.spectral => "minecraft:spectral_arrow",
+                            None => "minecraft:arrow",
+                        })
                 {
-                    self.load_resident_arrow(index, spectral, &tag)
+                    self.load_resident_arrow(index, kind, &tag)
                         .ok_or_else(stale)?;
                     self.common.entities.projectiles.update(index, |p| {
                         p.fire_ticks = entity_nbt::fire_ticks_from_nbt(&tag);

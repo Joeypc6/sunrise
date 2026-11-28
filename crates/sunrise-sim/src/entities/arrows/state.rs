@@ -147,6 +147,10 @@ pub struct ArrowState {
     pub pickup: Pickup,
     /// Its entity type is `SpectralArrow` (the type is its own, not the pickup item's).
     pub spectral: bool,
+    /// A content mod's arrow type, its entity type (`ArrowItem.createArrow`
+    /// of the mod's item, or a type loaded or summoned by its id); none for
+    /// vanilla's arrows.
+    pub mod_type: Option<&'static crate::projectiles::ArrowType>,
     /// `SpectralArrow` saved duration; its constructor default is 200.
     pub spectral_duration: i32,
     /// `pickupItemStack`: what picking the arrow up gives.
@@ -259,6 +263,7 @@ impl ArrowState {
             last_state: None,
             pickup: Pickup::Disallowed,
             spectral: false,
+            mod_type: None,
             spectral_duration: 200,
             pickup_item: crate::items::ItemStack::new("minecraft:arrow", 1),
             fired_from_weapon: None,

@@ -1161,10 +1161,11 @@ pub const DYE_COLORS: [&str; 16] = [
 ];
 
 /// the vanilla entity types a mod's type may copy: thrown item
-/// projectiles (`ThrowableItemProjectile`), then living mobs
-/// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 9] = [
+/// projectiles (`ThrowableItemProjectile`), arrows ([`ARROW_TEMPLATE`]),
+/// then living mobs ([`LIVING_TEMPLATES`]).
+pub const ENTITY_TEMPLATES: [&str; 10] = [
     "minecraft:snowball",
+    ARROW_TEMPLATE,
     "minecraft:cat",
     "minecraft:drowned",
     "minecraft:parrot",
@@ -1174,6 +1175,11 @@ pub const ENTITY_TEMPLATES: [&str; 9] = [
     "minecraft:wolf",
     "minecraft:zombie",
 ];
+
+/// the arrow template (`Arrow`, an `AbstractArrow`): a type copying it is
+/// a mod's arrow, the ammo its `item` is (`ArrowItem.createArrow`), with its
+/// own `base_damage`.
+pub const ARROW_TEMPLATE: &str = "minecraft:arrow";
 
 /// the [`ENTITY_TEMPLATES`] that are living mobs: a type copying one is a mob
 /// of its template's class (NeoForge's `EntityType.Builder.of(Zombie::new,
@@ -2115,7 +2121,7 @@ impl Content {
             if file.is_living() {
                 // a mob is spawned, not thrown: nothing throws it, and its
                 // attack is its `minecraft:attack_damage`.
-                if file.item.is_some() || file.damage != 0.0 {
+                if file.item.is_some() || file.damage != 0.0 || file.base_damage.is_some() {
                     return Err(format!(
                         "{name}: a living type has no item or damage (its template is {})",
                         file.template
@@ -2144,10 +2150,32 @@ impl Content {
             }
             file.validate_thrown_overrides(&name)?;
             let Some(item) = &file.item else {
-                return Err(format!(
-                    "{name}: a thrown type names the item that throws it"
-                ));
+                return Err(if file.is_arrow() {
+                    format!("{name}: an arrow names the item that is its ammo")
+                } else {
+                    format!("{name}: a thrown type names the item that throws it")
+                });
             };
+            if file.is_arrow() {
+                // an arrow's damage is its speed times `base_damage`.
+                if file.damage != 0.0 {
+                    return Err(format!(
+                        "{name}: an arrow's damage is its base_damage (its template is {})",
+                        file.template
+                    ));
+                }
+                if file
+                    .base_damage
+                    .is_some_and(|d| !(d.is_finite() && d >= 0.0))
+                {
+                    return Err(format!("{name}: base_damage is 0 or more"));
+                }
+            } else if file.base_damage.is_some() {
+                return Err(format!(
+                    "{name}: only an arrow has base_damage (its template is {})",
+                    file.template
+                ));
+            }
             // its own item, so no vanilla item loses its use to it.
             if !ids.contains(item) {
                 return Err(format!(
@@ -4010,6 +4038,88 @@ capabilities = ["registries"]
         ];
         let e = smod("type-shared", MANIFEST_TEXT, files).unwrap_err();
         assert!(e.contains("already throws another entity type"), "{e}");
+    }
+
+    #[test]
+    fn arrow_types_name_their_ammo_and_may_set_their_base_damage() {
+        let files: &[(&str, &[u8])] = &[
+            ("data/ruby/sunrise/item/shaft.json", ITEM),
+            (
+                "data/ruby/sunrise/entity_type/dart.json",
+                br#"{"template": "minecraft:arrow", "item": "ruby:shaft", "base_damage": 3.5}"#,
+            ),
+            ("data/ruby/sunrise/item/twig.json", ITEM),
+            (
+                "data/ruby/sunrise/entity_type/twig_arrow.json",
+                br#"{"template": "minecraft:arrow", "item": "ruby:twig"}"#,
+            ),
+        ];
+        let content = smod("arrows", MANIFEST_TEXT, files).unwrap();
+        let types: Vec<_> = content
+            .entity_types
+            .iter()
+            .map(|t| {
+                (
+                    t.id.as_str(),
+                    t.is_arrow(),
+                    t.item.as_deref(),
+                    t.base_damage,
+                )
+            })
+            .collect();
+        assert_eq!(
+            types,
+            [
+                ("ruby:dart", true, Some("ruby:shaft"), Some(3.5)),
+                ("ruby:twig_arrow", true, Some("ruby:twig"), None)
+            ]
+        );
+        let arrow = |rest: &str| format!(r#"{{"template": "minecraft:arrow"{rest}}}"#);
+        for (case, file, why) in [
+            (
+                "arrow-no-item",
+                arrow(""),
+                "names the item that is its ammo",
+            ),
+            (
+                "arrow-vanilla-item",
+                arrow(r#", "item": "minecraft:arrow""#),
+                "is not one of this mod's items",
+            ),
+            (
+                "arrow-damage",
+                arrow(r#", "item": "ruby:shaft", "damage": 2.0"#),
+                "an arrow's damage is its base_damage",
+            ),
+            (
+                "arrow-negative-base-damage",
+                arrow(r#", "item": "ruby:shaft", "base_damage": -1.0"#),
+                "base_damage is 0 or more",
+            ),
+            (
+                "thrown-base-damage",
+                r#"{"template": "minecraft:snowball", "item": "ruby:shaft", "base_damage": 2.0}"#
+                    .to_owned(),
+                "only an arrow has base_damage",
+            ),
+            (
+                "living-base-damage",
+                r#"{"template": "minecraft:zombie", "base_damage": 2.0}"#.to_owned(),
+                "a living type has no item or damage",
+            ),
+            (
+                "arrow-attributes",
+                arrow(r#", "item": "ruby:shaft", "attributes": {"minecraft:max_health": 4}"#),
+                "only a living type has attributes",
+            ),
+        ] {
+            let files: &[(&str, &[u8])] = &[
+                ("data/ruby/sunrise/item/shaft.json", ITEM),
+                ("data/ruby/sunrise/entity_type/a.json", file.as_bytes()),
+            ];
+            let e = smod(case, MANIFEST_TEXT, files).unwrap_err();
+            assert!(e.contains(why), "{case}: {e}");
+        }
     }
 
     #[test]

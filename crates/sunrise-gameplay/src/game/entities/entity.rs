@@ -2335,6 +2335,18 @@ impl ServerEntity for Projectile {
                     player_uuid
                 )
             }
+            // A content mod's arrow type loads as the arrow it copies.
+            id if sunrise_sim::projectiles::arrow_type(id).is_some() => {
+                load_with_transfer!(
+                    game,
+                    transferred,
+                    load_arrow,
+                    load_arrow_transferred,
+                    tag,
+                    uuid,
+                    player_uuid
+                )
+            }
             "minecraft:llama_spit" | "minecraft:shulker_bullet" => {
                 load_with_transfer!(
                     game,

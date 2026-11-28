@@ -155,15 +155,18 @@ pub fn register_thrown_types(types: impl IntoIterator<Item = (String, String, f3
 pub fn thrown_types() -> &'static [ThrownType] {
     THROWN_TYPES.get().map_or(&[], Vec::as_slice)
 }
-/// the lib's tests' mod types, `ruby:bolt` thrown from `ruby:gem` and the
+/// the lib's tests' mod types, `ruby:bolt` thrown from `ruby:gem`, the arrow
+/// `ruby:dart` shot as `ruby:shaft`, and the
 /// tameable `ruby:hound`, `ruby:tabby` and `ruby:macaw` (a wolf, a cat and a
 /// parrot): the registries are set once per process, so every test registers
 /// the same.
 #[cfg(test)]
 pub(crate) fn register_test_types() {
     let _ = register_thrown_types([("ruby:bolt".into(), "ruby:gem".into(), 2.0)]);
+    let _ = register_arrow_types([("ruby:dart".into(), "ruby:shaft".into(), 3.5)]);
     let _ = crate::lan::tracking::register_templates([
         ("ruby:bolt".into(), "minecraft:snowball".into()),
+        ("ruby:dart".into(), "minecraft:arrow".into()),
         ("ruby:hound".into(), "minecraft:wolf".into()),
         ("ruby:macaw".into(), "minecraft:parrot".into()),
         ("ruby:tabby".into(), "minecraft:cat".into()),
@@ -180,6 +183,63 @@ pub fn thrown_type(id: &str) -> Option<&'static ThrownType> {
 #[inline(never)]
 pub fn thrown_by_item(item: &str) -> Option<&'static ThrownType> {
     thrown_types().iter().find(|t| t.item == item)
+}
+
+/// a content mod's arrow type, a copy of vanilla's `Arrow` (`AbstractArrow`)
+/// with its own entity type, ammo item and base damage: what a mod's
+/// `ArrowItem` subclass makes in `createArrow`.
+#[derive(Debug, PartialEq)]
+pub struct ArrowType {
+    /// `<mod id>:<path>`.
+    pub id: &'static str,
+    /// the mod's own item that is this arrow as ammo (`ArrowItem.createArrow`)
+    /// and its default pickup item (`getDefaultPickupItem`).
+    pub item: &'static str,
+    /// `AbstractArrow.baseDamage` it starts with (vanilla's 2.0 by default).
+    pub base_damage: f64,
+    /// its `ArrowRenderer.getTextureLocation`, as an entity atlas sprite:
+    /// `<mod id>:entity/projectiles/<path>`.
+    pub texture: &'static str,
+}
+/// the arrow types content mods declare, in registry order.
+static ARROW_TYPES: std::sync::OnceLock<Vec<ArrowType>> = std::sync::OnceLock::new();
+/// registers the content mods' arrow types, `(id, item, base damage)`, a
+/// list set once per process (false when it already was).
+pub fn register_arrow_types(types: impl IntoIterator<Item = (String, String, f64)>) -> bool {
+    if ARROW_TYPES.get().is_some() {
+        return false;
+    }
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let types = types.into_iter().map(|(id, item, base_damage)| {
+        let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id.as_str()));
+        let texture = leak(format!("{namespace}:entity/projectiles/{path}"));
+        ArrowType {
+            id: leak(id),
+            item: leak(item),
+            base_damage,
+            texture,
+        }
+    });
+    ARROW_TYPES.set(types.collect()).is_ok()
+}
+/// the content mods' arrow types, in registry order.
+pub fn arrow_types() -> &'static [ArrowType] {
+    ARROW_TYPES.get().map_or(&[], Vec::as_slice)
+}
+/// the mod arrow type with entity type `id`; out of line, as vanilla's never are.
+#[cold]
+#[inline(never)]
+pub fn arrow_type(id: &str) -> Option<&'static ArrowType> {
+    arrow_types().iter().find(|t| t.id == id)
+}
+/// the mod arrow type `item` is the ammo of; none for vanilla's arrows.
+#[inline]
+pub fn arrow_by_item(item: &str) -> Option<&'static ArrowType> {
+    let types = arrow_types();
+    if types.is_empty() {
+        return None;
+    }
+    types.iter().find(|t| t.item == item)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1134,10 +1194,14 @@ impl Projectile {
     }
     /// Whether it is a `SpectralArrow` (its own entity type): a spectral
     /// arrow's pickup item, or the glowing effect a dispenser shoots with.
+    /// A content mod's arrow type is never one: its entity type is its own.
     pub fn is_spectral_arrow(&self) -> bool {
         let ProjectileKind::Arrow { effect, .. } = &self.kind else {
             return false;
         };
+        if self.arrow.as_ref().is_some_and(|a| a.mod_type.is_some()) {
+            return false;
+        }
         effect.is_some_and(|(id, _)| id == "minecraft:glowing")
             || self
                 .arrow
@@ -1145,12 +1209,34 @@ impl Projectile {
                 .is_some_and(|a| a.spectral || &*a.pickup_item.item == "minecraft:spectral_arrow")
     }
     /// Its entity type id (`minecraft:spectral_arrow` for a spectral arrow,
-    /// else its kind's id).
+    /// a content mod's arrow type's id, else its kind's id).
     pub fn entity_type(&self) -> &'static str {
-        if self.is_spectral_arrow() {
+        if let Some(t) = self.arrow.as_ref().and_then(|a| a.mod_type) {
+            t.id
+        } else if self.is_spectral_arrow() {
             "minecraft:spectral_arrow"
         } else {
             self.kind.id()
+        }
+    }
+    /// `ArrowItem.createArrow` for `item`: the arrow carries it as its pickup
+    /// item (`AbstractArrow`'s constructor, [`ArrowState::set_item`]), and a
+    /// content mod's arrow item makes that mod's type ([`arrow_by_item`]),
+    /// starting from its base damage. Nothing changes for a kind that is not
+    /// an arrow.
+    ///
+    /// [`ArrowState::set_item`]: crate::entities::arrows::ArrowState::set_item
+    pub fn set_arrow_item(&mut self, item: &crate::items::ItemStack) {
+        let Some(a) = self.arrow.as_mut() else {
+            return;
+        };
+        a.set_item(item);
+        let Some(t) = arrow_by_item(&item.item) else {
+            return;
+        };
+        a.mod_type = Some(t);
+        if let ProjectileKind::Arrow { base_damage, .. } = &mut self.kind {
+            *base_damage = t.base_damage;
         }
     }
     /// `Arrow.ID_EFFECT_COLOR` (`updateColor`): `PotionContents.getColor` of
@@ -3970,6 +4056,54 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// the registry is set once per process: every test registers the same.
+    /// `ArrowItem.createArrow` of a mod's arrow item makes its own type, with
+    /// its base damage and texture; vanilla's arrow item keeps vanilla's.
+    #[test]
+    fn a_mod_arrow_item_makes_its_own_arrow_type_with_its_base_damage() {
+        register_test_types();
+        assert!(!register_arrow_types([(
+            "ruby:late".into(),
+            "ruby:x".into(),
+            1.0
+        )]));
+        let dart = arrow_type("ruby:dart").unwrap();
+        assert_eq!(
+            (dart.item, dart.base_damage, dart.texture),
+            ("ruby:shaft", 3.5, "ruby:entity/projectiles/dart")
+        );
+        assert_eq!(arrow_by_item("ruby:shaft"), Some(dart));
+        assert!(arrow_by_item("minecraft:arrow").is_none() && arrow_type("ruby:late").is_none());
+        let arrow = || {
+            Projectile::new(
+                ProjectileKind::Arrow {
+                    base_damage: 2.0,
+                    critical: true,
+                    effect: None,
+                },
+                Vec3::new(0.0, 100.0, 0.0),
+                Some(Who::Player),
+            )
+        };
+        let base_damage = |p: &Projectile| match p.kind {
+            ProjectileKind::Arrow { base_damage, .. } => base_damage,
+            _ => f64::NAN,
+        };
+        let mut shot = arrow();
+        shot.set_arrow_item(&crate::items::ItemStack::new("ruby:shaft", 1));
+        assert_eq!(shot.entity_type(), "ruby:dart");
+        assert!(!shot.is_spectral_arrow());
+        assert_eq!(base_damage(&shot), 3.5);
+        let state = shot.arrow.as_ref().unwrap();
+        assert_eq!(state.pickup_item.item.as_ref(), "ruby:shaft");
+        assert_eq!(state.mod_type, Some(dart));
+        let mut plain = arrow();
+        plain.set_arrow_item(&crate::items::ItemStack::new("minecraft:arrow", 1));
+        assert_eq!(plain.entity_type(), "minecraft:arrow");
+        assert_eq!(base_damage(&plain), 2.0);
+        assert!(plain.arrow.as_ref().unwrap().mod_type.is_none());
     }
 
     /// the registry is set once per process: every test registers the same.

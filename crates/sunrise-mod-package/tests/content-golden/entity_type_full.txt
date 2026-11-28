@@ -48,17 +48,29 @@ Content {
         "data/entity_type_full/sunrise/entity_type/chalk_pebble.json",
         "data/entity_type_full/sunrise/entity_type/drowned.json",
         "data/entity_type_full/sunrise/entity_type/parrot.json",
+        "data/entity_type_full/sunrise/entity_type/shaft.json",
         "data/entity_type_full/sunrise/entity_type/skeleton.json",
         "data/entity_type_full/sunrise/entity_type/villager.json",
         "data/entity_type_full/sunrise/entity_type/wandering_trader.json",
         "data/entity_type_full/sunrise/entity_type/watcher.json",
         "data/entity_type_full/sunrise/entity_type/wolf.json",
         "data/entity_type_full/sunrise/item/chalk.json",
+        "data/entity_type_full/sunrise/item/shaft_tip.json",
     ],
     blocks: [],
     items: [
         Item {
             id: "entity_type_full:chalk",
+            template: "minecraft:stick",
+            max_stack_size: None,
+            rarity: None,
+            components: {},
+            crafting_remainder: None,
+            block: None,
+            arm_pose: None,
+        },
+        Item {
+            id: "entity_type_full:shaft_tip",
             template: "minecraft:stick",
             max_stack_size: None,
             rarity: None,
@@ -81,6 +93,7 @@ Content {
             shadow_strength: None,
             item: None,
             damage: 0.0,
+            base_damage: None,
             attributes: {},
             passenger_attachments: [
                 [
@@ -109,6 +122,7 @@ Content {
                 "entity_type_full:chalk",
             ),
             damage: 1.25,
+            base_damage: None,
             attributes: {},
             passenger_attachments: [],
             sounds: EntitySounds {
@@ -129,6 +143,7 @@ Content {
             shadow_strength: None,
             item: None,
             damage: 0.0,
+            base_damage: None,
             attributes: {},
             passenger_attachments: [
                 [
@@ -155,6 +170,32 @@ Content {
             shadow_strength: None,
             item: None,
             damage: 0.0,
+            base_damage: None,
+            attributes: {},
+            passenger_attachments: [],
+            sounds: EntitySounds {
+                ambient: None,
+                hurt: None,
+                death: None,
+                step: None,
+                volume: None,
+                voice_pitch: None,
+                ambient_interval: None,
+            },
+        },
+        EntityType {
+            id: "entity_type_full:shaft",
+            template: "minecraft:arrow",
+            allowed_in_peaceful: None,
+            shadow_radius: None,
+            shadow_strength: None,
+            item: Some(
+                "entity_type_full:shaft_tip",
+            ),
+            damage: 0.0,
+            base_damage: Some(
+                3.5,
+            ),
             attributes: {},
             passenger_attachments: [],
             sounds: EntitySounds {
@@ -175,6 +216,7 @@ Content {
             shadow_strength: None,
             item: None,
             damage: 0.0,
+            base_damage: None,
             attributes: {},
             passenger_attachments: [],
             sounds: EntitySounds {
@@ -195,6 +237,7 @@ Content {
             shadow_strength: None,
             item: None,
             damage: 0.0,
+            base_damage: None,
             attributes: {},
             passenger_attachments: [],
             sounds: EntitySounds {
@@ -215,6 +258,7 @@ Content {
             shadow_strength: None,
             item: None,
             damage: 0.0,
+            base_damage: None,
             attributes: {},
             passenger_attachments: [],
             sounds: EntitySounds {
@@ -241,6 +285,7 @@ Content {
             ),
             item: None,
             damage: 0.0,
+            base_damage: None,
             attributes: {
                 "minecraft:max_health": 32.0,
                 "minecraft:movement_speed": 0.26,
@@ -291,6 +336,7 @@ Content {
             shadow_strength: None,
             item: None,
             damage: 0.0,
+            base_damage: None,
             attributes: {},
             passenger_attachments: [],
             sounds: EntitySounds {

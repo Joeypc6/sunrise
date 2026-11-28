@@ -317,12 +317,13 @@ impl Extend<EntityState> for States {
     }
 }
 
-/// `AbstractArrow`: every update sends its position and rotation.
+/// `AbstractArrow`: every update sends its position and rotation. A content
+/// mod's arrow type is one.
 fn is_arrow(kind: &str) -> bool {
     matches!(
         kind,
         "minecraft:arrow" | "minecraft:spectral_arrow" | "minecraft:trident"
-    )
+    ) || crate::projectiles::arrow_type(kind).is_some()
 }
 
 /// `AbstractHurtingProjectile.accelerationPower` (0.1, none for wind
@@ -2825,6 +2826,24 @@ mod tests {
         let mut e = state(0.0);
         e.kind = "minecraft:arrow".into();
         let mut s = added(&e);
+        assert!(matches!(
+            changes(&mut s, &e)[..],
+            [play::Clientbound::MoveEntityPosRot(_)]
+        ));
+    }
+
+    /// A content mod's arrow type is an `AbstractArrow` to its tracker: every
+    /// update sends its position and rotation, as vanilla's arrow does, and it
+    /// has the arrow's tracking range and interval (`EntityType.ARROW`:
+    /// `clientTrackingRange(4)`, `updateInterval(20)`).
+    #[test]
+    fn a_mod_arrow_type_sends_position_and_rotation_every_update() {
+        crate::projectiles::register_test_types();
+        assert_eq!(tracking::settings("ruby:dart"), (4, 20, true));
+        let mut e = state(0.0);
+        e.kind = "ruby:dart".into();
+        let mut s = added(&e);
+        assert!(s.arrow);
         assert!(matches!(
             changes(&mut s, &e)[..],
             [play::Clientbound::MoveEntityPosRot(_)]

@@ -93,12 +93,13 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// `AbstractArrow.isAttackable` for an entity of type `kind`, None for a type that is no
-    /// arrow (an arrow, a spectral arrow or a trident).
+    /// arrow (an arrow, a spectral arrow, a trident or a content mod's arrow type).
     fn arrow_attackable(&self, kind: &str) -> Option<bool> {
         if !matches!(
             kind,
             "minecraft:arrow" | "minecraft:spectral_arrow" | "minecraft:trident"
-        ) {
+        ) && sunrise_sim::projectiles::arrow_type(kind).is_none()
+        {
             return None;
         }
         let sync = self.server.lan.as_ref()?.hub.lan.shared.sync();

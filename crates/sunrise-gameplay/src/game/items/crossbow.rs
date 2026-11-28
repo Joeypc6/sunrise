@@ -95,7 +95,25 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        Self::arrow_from_ammo(&ammo, arrow);
+        Self::mob_arrow_from_ammo(&ammo, arrow);
+    }
+    /// `ProjectileUtil.getMobArrow`: [`Self::arrow_from_ammo`], then
+    /// `setBaseDamageFromMob`, so the bow-shooting mob's base damage (already
+    /// on `arrow`) stays over the one `ammo`'s arrow type starts with.
+    pub(in crate::game::server_side) fn mob_arrow_from_ammo(
+        ammo: &ItemStack,
+        arrow: &mut Projectile,
+    ) {
+        let mob_damage = match arrow.kind {
+            ProjectileKind::Arrow { base_damage, .. } => Some(base_damage),
+            _ => None,
+        };
+        Self::arrow_from_ammo(ammo, arrow);
+        if let (Some(mob_damage), ProjectileKind::Arrow { base_damage, .. }) =
+            (mob_damage, &mut arrow.kind)
+        {
+            *base_damage = mob_damage;
+        }
     }
     /// `Monster.getProjectile`: the projectile `weapon` supports in the off
     /// hand, then the main hand (`getHeldProjectile`), else a new arrow.
@@ -115,7 +133,9 @@ impl crate::game::ServerGame<'_> {
             .find(supported)
             .unwrap_or_else(|| ItemStack::new(ARROW, 1))
     }
-    /// `ProjectileUtil.getMobArrow`: `arrow` carries `ammo`'s item and effect.
+    /// `ArrowItem.createArrow` for a mob's `ammo`: `arrow` carries `ammo`'s item
+    /// and effect, and is `ammo`'s own arrow type with that type's base damage
+    /// (a mob's crossbow shot, `ProjectileWeaponItem.createProjectile`).
     pub(in crate::game::server_side) fn arrow_from_ammo(ammo: &ItemStack, arrow: &mut Projectile) {
         if let ProjectileKind::Arrow { effect, .. } = &mut arrow.kind {
             if &*ammo.item == "minecraft:spectral_arrow" {
@@ -127,9 +147,7 @@ impl crate::game::ServerGame<'_> {
                 *effect = Some(tipped);
             }
         }
-        if let Some(a) = arrow.arrow.as_mut() {
-            a.set_item(&sunrise_sim::entities::arrows::drawn_ammo(ammo, false));
-        }
+        arrow.set_arrow_item(&sunrise_sim::entities::arrows::drawn_ammo(ammo, false));
     }
     /// `CrossbowItem.onUseTick`'s `getProjectile` for a mob that finished
     /// charging `weapon` (pillagers and piglins: `Monster.getProjectile`). The
@@ -343,9 +361,10 @@ impl crate::game::ServerGame<'_> {
                     Vec3::new(eye[0], eye[1] - 0.1, eye[2]),
                     Some(Who::Player),
                 );
+                // ArrowItem.createArrow: the ammo's own arrow type, carrying it.
+                arrow.set_arrow_item(ammo);
                 let pierce = self.projectile_pierce(&weapon, ammo);
                 if let Some(a) = arrow.arrow.as_mut() {
-                    a.set_item(ammo);
                     a.set_owner(Some(Who::Player));
                     a.fired_from_weapon = Some(weapon.clone());
                     a.crossbow_hit_sound = true;
@@ -488,5 +507,55 @@ pub(in crate::game) mod tests {
         );
         inventory[7] = None;
         assert_eq!(slot("minecraft:bow", &None, &inventory), None);
+    }
+    /// `ProjectileWeaponItem.createProjectile` (a pillager's crossbow) makes a
+    /// content mod's arrow item its own arrow type with the type's base damage;
+    /// `ProjectileUtil.getMobArrow` (a skeleton's bow) makes the same type but
+    /// keeps the mob's base damage, which `setBaseDamageFromMob` sets after
+    /// `createArrow`. Vanilla's arrow item keeps vanilla's arrow. Its own
+    /// process: the arrow types are registered once per process.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mobs_mod_arrow_ammo_makes_its_type_and_only_a_bow_keeps_the_mobs_damage() {
+        sunrise_gameplay_common::game::in_own_process(
+            "game::server_side::crossbow::tests::a_mobs_mod_arrow_ammo_makes_its_type_and_only_a_bow_keeps_the_mobs_damage",
+            || {
+                assert!(sunrise_sim::projectiles::register_arrow_types([(
+                    "ruby:dart".into(),
+                    "ruby:shaft".into(),
+                    3.5
+                )]));
+                let arrow = |base_damage: f64| {
+                    Projectile::new(
+                        ProjectileKind::Arrow {
+                            base_damage,
+                            critical: false,
+                            effect: None,
+                        },
+                        Vec3::new(0.5, 70.0, 0.5),
+                        None,
+                    )
+                };
+                let base_damage = |p: &Projectile| match p.kind {
+                    ProjectileKind::Arrow { base_damage, .. } => base_damage,
+                    _ => f64::NAN,
+                };
+                let shaft = ItemStack::new("ruby:shaft", 1);
+                let mut crossbow = arrow(2.0);
+                crate::game::ServerGame::arrow_from_ammo(&shaft, &mut crossbow);
+                assert_eq!(crossbow.entity_type(), "ruby:dart");
+                assert_eq!(base_damage(&crossbow), 3.5);
+                let carried = &crossbow.arrow.as_ref().unwrap().pickup_item;
+                assert_eq!((&*carried.item, carried.count), ("ruby:shaft", 1));
+                let mut bow = arrow(4.25);
+                crate::game::ServerGame::mob_arrow_from_ammo(&shaft, &mut bow);
+                assert_eq!(bow.entity_type(), "ruby:dart");
+                assert_eq!(base_damage(&bow), 4.25);
+                let mut plain = arrow(2.0);
+                crate::game::ServerGame::arrow_from_ammo(&ItemStack::new(ARROW, 1), &mut plain);
+                assert_eq!(plain.entity_type(), "minecraft:arrow");
+                assert_eq!(base_damage(&plain), 2.0);
+            },
+        );
     }
 }
