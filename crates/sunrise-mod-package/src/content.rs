@@ -1225,7 +1225,12 @@ pub struct MenuType {
     /// Append the opening player's armour and off hand after the inventory slots
     /// (default: false): four `ArmorSlot`s from head to feet over `Inventory` 39 to 36,
     /// then the off hand (40), as `InventoryMenu` adds them. Needs `player_inventory`.
-    /// Only a block's menu shows them; a blockless open is refused.
+    /// Only a block's menu shows them; a blockless open is refused. A shift-click from the
+    /// inventory tries the container slots first, as without them; only a stack the
+    /// container takes none of goes on as `InventoryMenu.quickMoveStack`'s does, to its
+    /// empty armour slot, else an empty off hand. This container-first order goes beyond
+    /// vanilla, which has no menu with both. A shift-click from an armour or off-hand slot
+    /// goes to the inventory.
     #[serde(default)]
     pub player_equipment: bool,
     /// Number of integer data slots synced by the menu (`ContainerData`), 0 by default.
@@ -3825,16 +3830,6 @@ capabilities = ["registries"]
                 &["rows"],
             ),
             ("menu-missing", r#"{"data_slots": 1}"#, &["slots"]),
-            (
-                "equipment-no-inv",
-                r#"{"slots": 1, "player_inventory": false, "player_equipment": true}"#,
-                &["player_equipment needs player_inventory"],
-            ),
-            (
-                "equipment-large",
-                r#"{"slots": 32728, "player_equipment": true}"#,
-                &["32769"],
-            ),
         ] {
             let files: &[(&str, &[u8])] = &[("data/ruby/sunrise/menu/a.json", file.as_bytes())];
             let error = smod(case, MANIFEST_TEXT, files).unwrap_err();
@@ -3864,6 +3859,20 @@ capabilities = ["registries"]
         assert_eq!(
             menus,
             [("ruby:bag", true, false), ("ruby:charger", true, true)]
+        );
+        let refusal = |json: &[u8]| {
+            let file: MenuType = serde_json::from_slice(json).unwrap();
+            validate_menu_type(&file)
+        };
+        assert_eq!(
+            refusal(br#"{"slots": 1, "player_inventory": false, "player_equipment": true}"#),
+            Err(MenuTypeRefusal::EquipmentWithoutInventory)
+        );
+        assert_eq!(
+            refusal(br#"{"slots": 32728, "player_equipment": true}"#),
+            Err(MenuTypeRefusal::TotalSlotsExceeded {
+                total_slots: 32_769
+            })
         );
     }
 

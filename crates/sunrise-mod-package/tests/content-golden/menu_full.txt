@@ -42,6 +42,7 @@ Content {
     ),
     files: [
         "data/menu_full/sunrise/menu/carried_case.json",
+        "data/menu_full/sunrise/menu/charger.json",
         "data/menu_full/sunrise/menu/workbench.json",
     ],
     blocks: [],
@@ -57,6 +58,7 @@ Content {
             id: "menu_full:carried_case",
             slots: 3,
             player_inventory: true,
+            player_equipment: false,
             data_slots: 0,
             owned_slots: Some(
                 [
@@ -71,9 +73,22 @@ Content {
             links: None,
         },
         MenuType {
+            id: "menu_full:charger",
+            slots: 2,
+            player_inventory: true,
+            player_equipment: true,
+            data_slots: 0,
+            owned_slots: None,
+            results: [],
+            inputs: [],
+            crafting: None,
+            links: None,
+        },
+        MenuType {
             id: "menu_full:workbench",
             slots: 12,
             player_inventory: false,
+            player_equipment: false,
             data_slots: 3,
             owned_slots: None,
             results: [

@@ -1,5 +1,4 @@
 ids = [
-    "behaviour:menu_player_equipment",
     "type:MenuScreenLayout.armor_x",
     "type:MenuScreenLayout.armor_y",
     "type:MenuScreenLayout.offhand_x",

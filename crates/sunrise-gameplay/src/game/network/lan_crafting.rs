@@ -1166,11 +1166,14 @@ impl crate::game::ServerGame<'_> {
             if let Some(host) = self.server.lan.as_mut()
                 && let Some(guest) = host.hub.guest(conn)
             {
-                // A menu showing the off hand (`player_equipment`) answers for it itself.
-                let offhand = guest.offhand != offhand_before
-                    && !(p.input == sunrise_sim::lan::menu::input::SWAP && p.button == 40)
-                    && !mod_type.is_some_and(|t| t.player_equipment);
+                let mut offhand = guest.offhand != offhand_before
+                    && !(p.input == sunrise_sim::lan::menu::input::SWAP && p.button == 40);
                 if live(guest) {
+                    // A menu still open that shows the off hand (`player_equipment`) sends
+                    // that slot in its own reply; a closing one doesn't.
+                    let closes =
+                        applied && generation != self.common.world.block_entities.generation(&pos);
+                    offhand &= closes || !mod_type.is_some_and(|t| t.player_equipment);
                     let reply = if !applied {
                         ClickReply::Resend(p.container)
                     } else if generation != self.common.world.block_entities.generation(&pos) {
