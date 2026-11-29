@@ -970,6 +970,7 @@ impl LevelAccess for GameLevel<'_> {
         state: BlockStateId,
         ground: BlockStateId,
         ground_pos: BlockPos,
+        facing: Direction,
         sustains: &mut Option<bool>,
     ) -> bool {
         let mut inert = false;
@@ -979,6 +980,7 @@ impl LevelAccess for GameLevel<'_> {
             state,
             ground,
             ground_pos,
+            facing,
             sustains,
             &mut inert,
         );

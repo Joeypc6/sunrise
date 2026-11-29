@@ -351,9 +351,17 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     self.schedule_tick(pos, block, 1);
                     sup!()
                 } else {
-                    let connect = b.is_block(nstate, block)
+                    let mut connect = b.is_block(nstate, block)
                         || b.is_block(nstate, n.chorus_flower)
                         || (dir == Direction::Down && b.in_set(nstate, &t.supports_chorus_plant));
+                    // NeoForge's `ChorusPlantBlock.updateShape`: the soil's answer decides
+                    // the down connection either way.
+                    if dir == Direction::Down
+                        && let Some(sustains) =
+                            self.soil_decision(state, nstate, npos, Direction::Up)
+                    {
+                        connect = sustains;
+                    }
                     table.set_bool(state, self.direction_prop(dir), connect)
                 }
             }

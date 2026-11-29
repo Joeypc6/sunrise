@@ -364,6 +364,7 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
         state: BlockStateId,
         ground: BlockStateId,
         ground_pos: BlockPos,
+        facing: sunrise_core::geometry::Direction,
         sustains: &mut Option<bool>,
     ) -> bool {
         let mut inert = false;
@@ -372,6 +373,7 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
             state,
             ground,
             ground_pos,
+            facing,
             sustains,
             &mut inert,
         );

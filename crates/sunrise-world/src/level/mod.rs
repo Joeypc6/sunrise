@@ -944,10 +944,12 @@ pub trait LevelAccess: BlockEntityNeighbors {
         None
     }
     /// `IBlockExtension.canSustainPlant` for the soil `ground` at `ground_pos`
-    /// and the plant `state` above it, before the plant answers `mayPlaceOn`.
+    /// and the plant `state` on its `facing` side (`Up` for a plant standing on
+    /// it), before the plant's own rule reads its ground.
     /// An answer put in `sustains` is the result. `ticks` and `preview` are as for
     /// `before_state_for_placement`. Returns the same inert signal as
     /// `before_can_survive` (false by default).
+    #[allow(clippy::too_many_arguments)]
     fn before_can_sustain_plant(
         &self,
         _ticks: &Ticks,
@@ -955,6 +957,7 @@ pub trait LevelAccess: BlockEntityNeighbors {
         _state: BlockStateId,
         _ground: BlockStateId,
         _ground_pos: BlockPos,
+        _facing: Direction,
         _sustains: &mut Option<bool>,
     ) -> bool {
         false

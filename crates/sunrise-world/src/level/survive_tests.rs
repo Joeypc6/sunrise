@@ -46,6 +46,7 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
             state: BlockStateId,
             ground: BlockStateId,
             ground_pos: BlockPos,
+            _: Direction,
             sustains: &mut Option<bool>,
         ) -> bool {
             self.asked
@@ -206,6 +207,7 @@ fn piston_settlement_keeps_a_plant_with_an_inert_support_part() {
             state: BlockStateId,
             ground: BlockStateId,
             _: BlockPos,
+            _: Direction,
             _: &mut Option<bool>,
         ) -> bool {
             self.on_soil && state == self.plant && ground == self.soil
@@ -263,4 +265,365 @@ fn piston_settlement_keeps_a_plant_with_an_inert_support_part() {
             "inert Part on soil: {on_soil}"
         );
     }
+}
+
+/// A level whose soils answer `canSustainPlant` by block, recording every question: the
+/// plant, the soil, the soil's position and its face towards the plant.
+struct Soils {
+    inner: TestLevel,
+    b: &'static Behaviours,
+    answers: Vec<(BlockId, bool)>,
+    asked: std::cell::RefCell<Vec<(BlockId, BlockId, BlockPos, Direction)>>,
+}
+impl BlockEntityNeighbors for Soils {}
+impl LevelAccess for Soils {
+    fn block_state(&self, pos: BlockPos) -> BlockStateId {
+        self.inner.block_state(pos)
+    }
+    fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
+        self.inner.set_raw(pos, state)
+    }
+    fn is_loaded(&self, pos: BlockPos) -> bool {
+        self.inner.is_loaded(pos)
+    }
+    fn random(&mut self) -> &mut LegacyRandom {
+        self.inner.random()
+    }
+    fn game_time(&self) -> i64 {
+        self.inner.game_time()
+    }
+    fn emit(&mut self, event: LevelEvent) {
+        self.inner.emit(event);
+    }
+    fn block_light(&self, pos: BlockPos) -> i32 {
+        self.inner.block_light(pos)
+    }
+    fn sky_light(&self, pos: BlockPos) -> i32 {
+        self.inner.sky_light(pos)
+    }
+    fn before_can_sustain_plant(
+        &self,
+        _: &Ticks,
+        _: Option<&PreviewBlocks>,
+        state: BlockStateId,
+        ground: BlockStateId,
+        ground_pos: BlockPos,
+        facing: Direction,
+        sustains: &mut Option<bool>,
+    ) -> bool {
+        let soil = self.b.block(ground);
+        self.asked
+            .borrow_mut()
+            .push((self.b.block(state), soil, ground_pos, facing));
+        if let Some(&(_, answer)) = self.answers.iter().find(|(block, _)| *block == soil) {
+            *sustains = Some(answer);
+        }
+        false
+    }
+}
+
+/// The block data the soil tests read, from the prepared client resources.
+fn prepared() -> &'static super::tests::Fixture {
+    static FIXTURE: std::sync::OnceLock<super::tests::Fixture> = std::sync::OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let root = crate::prepared_test_root::prepared_root(&[&[
+            "facts.json",
+            "block-behaviours.json",
+            "gameplay-facts.json",
+            "block-tags.json",
+            "cached-collision.nbt",
+            "data/minecraft/tags/fluid",
+        ]]);
+        let registry = data::load_registry(&root).expect("registry");
+        let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
+        super::tests::Fixture {
+            registry,
+            behaviours,
+        }
+    })
+}
+
+fn soils(f: &'static super::tests::Fixture) -> (Soils, Ticks) {
+    let mut ticks = Ticks::new(0);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            ticks.add_empty_chunk(ChunkPos::new(x, z)).unwrap();
+        }
+    }
+    let level = Soils {
+        inner: TestLevel::new(&f.behaviours),
+        b: &f.behaviours,
+        answers: Vec::new(),
+        asked: std::cell::RefCell::new(Vec::new()),
+    };
+    (level, ticks)
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_soils_answer_decides_sugar_cane_cactus_bamboo_and_chorus_before_their_own_rules() {
+    let f = prepared();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, sand, grass, end_stone, water) = (
+        state("minecraft:stone"),
+        state("minecraft:sand"),
+        state("minecraft:grass_block"),
+        state("minecraft:end_stone"),
+        state("minecraft:water"),
+    );
+    let (mut level, mut ticks) = soils(f);
+    let ground = BlockPos::new(1, 1, 1);
+    let pos = BlockPos::new(1, 2, 1);
+    // Each plant with a soil vanilla allows it on.
+    for (plant, allowed) in [
+        ("minecraft:cactus", sand),
+        ("minecraft:bamboo", grass),
+        ("minecraft:bamboo_sapling", grass),
+        ("minecraft:chorus_plant", end_stone),
+        ("minecraft:chorus_flower", end_stone),
+    ] {
+        let plant = state(plant);
+        level.answers.clear();
+        // Default: no soil answers, so vanilla's rule runs.
+        level.set_raw(ground, allowed);
+        assert!(b.can_survive(&mut level, &mut ticks, pos, plant));
+        level.set_raw(ground, stone);
+        assert!(!b.can_survive(&mut level, &mut ticks, pos, plant));
+        // The soil is asked for the plant above it, at its own position, for its top face.
+        assert_eq!(
+            level.asked.borrow().last().copied(),
+            Some((b.block(plant), b.block(stone), ground, Direction::Up))
+        );
+        // Allow: stone holds the plant, where vanilla refuses it.
+        level.answers.push((b.block(stone), true));
+        assert!(b.can_survive(&mut level, &mut ticks, pos, plant));
+        // Deny: the soil vanilla allows refuses it.
+        level.answers.push((b.block(allowed), false));
+        level.set_raw(ground, allowed);
+        assert!(!b.can_survive(&mut level, &mut ticks, pos, plant));
+    }
+
+    let cane = state("minecraft:sugar_cane");
+    level.answers.clear();
+    level.set_raw(ground, sand);
+    assert!(
+        !b.can_survive(&mut level, &mut ticks, pos, cane),
+        "no water beside"
+    );
+    // Allow: the soil holds sugar cane with no water beside it.
+    level.answers.push((b.block(sand), true));
+    assert!(b.can_survive(&mut level, &mut ticks, pos, cane));
+    // Deny: the soil refuses it with water beside it, where vanilla allows it.
+    level.set_raw(BlockPos::new(2, 1, 1), water);
+    level.answers = vec![(b.block(sand), false)];
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, cane));
+    level.answers.clear();
+    assert!(b.can_survive(&mut level, &mut ticks, pos, cane));
+    // Sugar cane on sugar cane stands before the soil is asked.
+    level.set_raw(ground, cane);
+    level.answers.push((b.block(cane), false));
+    assert!(b.can_survive(&mut level, &mut ticks, pos, cane));
+
+    // A cactus beside a solid block falls before its soil is asked.
+    let cactus = state("minecraft:cactus");
+    level.answers = vec![(b.block(stone), true)];
+    level.set_raw(ground, stone);
+    level.set_raw(BlockPos::new(1, 2, 2), stone);
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, cactus));
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_cocoa_pod_asks_the_log_it_hangs_on_for_its_face() {
+    let f = prepared();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, log) = (state("minecraft:stone"), state("minecraft:jungle_log"));
+    let cocoa = b
+        .table
+        .set_dir(state("minecraft:cocoa"), b.props.facing, Direction::East);
+    let (mut level, mut ticks) = soils(f);
+    let pos = BlockPos::new(1, 2, 1);
+    let log_pos = BlockPos::new(2, 2, 1);
+    level.set_raw(log_pos, log);
+    assert!(b.can_survive(&mut level, &mut ticks, pos, cocoa));
+    // The log east of the pod is asked for its west face, the one the pod hangs on.
+    assert_eq!(
+        level.asked.borrow().last().copied(),
+        Some((b.block(cocoa), b.block(log), log_pos, Direction::West))
+    );
+    level.answers.push((b.block(log), false));
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, cocoa));
+    level.set_raw(log_pos, stone);
+    level.answers.clear();
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, cocoa));
+    level.answers.push((b.block(stone), true));
+    assert!(b.can_survive(&mut level, &mut ticks, pos, cocoa));
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_soil_that_says_yes_keeps_wheat_and_a_pitcher_crop_in_the_dark() {
+    let f = prepared();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let farmland = state("minecraft:farmland");
+    let (mut level, mut ticks) = soils(f);
+    let ground = BlockPos::new(1, 1, 1);
+    let pos = BlockPos::new(1, 2, 1);
+    level.set_raw(ground, farmland);
+    for crop in ["minecraft:wheat", "minecraft:pitcher_crop"] {
+        let crop = state(crop);
+        level.answers.clear();
+        level.inner.sky_light = None;
+        assert!(b.can_survive(&mut level, &mut ticks, pos, crop));
+        // Too dark for vanilla: the crop falls unless its soil says yes.
+        level.inner.sky_light = Some(0);
+        assert!(!b.can_survive(&mut level, &mut ticks, pos, crop));
+        level.answers.push((b.block(farmland), true));
+        assert!(b.can_survive(&mut level, &mut ticks, pos, crop));
+        // A soil that refuses it removes it in full light too.
+        level.answers = vec![(b.block(farmland), false)];
+        assert!(!b.can_survive(&mut level, &mut ticks, pos, crop));
+        level.inner.sky_light = None;
+        assert!(!b.can_survive(&mut level, &mut ticks, pos, crop));
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn bamboo_placed_on_a_soil_that_says_yes_starts_as_a_sapling() {
+    let f = prepared();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, grass) = (state("minecraft:stone"), state("minecraft:grass_block"));
+    let (mut level, mut ticks) = soils(f);
+    let ground = BlockPos::new(1, 1, 1);
+    let pos = BlockPos::new(1, 2, 1);
+    let place = |level: &mut Soils, ticks: &mut Ticks| {
+        let ctx = PlaceContext {
+            clicked_pos: ground,
+            face: Direction::Up,
+            hit: sunrise_core::geometry::Vec3::new(1.5, 2.0, 1.5),
+            inside: false,
+            source: PlacementSource::Player {
+                yaw: 0.0,
+                pitch: 0.0,
+                sneaking: false,
+            },
+            item: "minecraft:bamboo".into(),
+            can_use_game_master_blocks: false,
+        };
+        b.place_block(level, ticks, &ctx)
+    };
+    level.set_raw(ground, stone);
+    assert_eq!(place(&mut level, &mut ticks), PlaceOutcome::Failed);
+    level.answers.push((b.block(stone), true));
+    assert!(matches!(
+        place(&mut level, &mut ticks),
+        PlaceOutcome::Placed { pos: p, .. } if p == pos
+    ));
+    assert_eq!(level.block_state(pos), state("minecraft:bamboo_sapling"));
+    // A soil that refuses bamboo where vanilla plants it.
+    level.set_raw(pos, b.air());
+    level.set_raw(ground, grass);
+    level.answers = vec![(b.block(grass), false)];
+    assert_eq!(place(&mut level, &mut ticks), PlaceOutcome::Failed);
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_chorus_plant_joins_down_to_a_soil_that_says_yes() {
+    let f = prepared();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, end_stone, plant) = (
+        state("minecraft:stone"),
+        state("minecraft:end_stone"),
+        state("minecraft:chorus_plant"),
+    );
+    let down = |state: BlockStateId| b.table.bool(state, b.props.down);
+    let (mut level, mut ticks) = soils(f);
+    let ground = BlockPos::new(1, 1, 1);
+    let pos = BlockPos::new(1, 2, 1);
+
+    // `getStateWithConnections`: only a yes adds the connection.
+    level.set_raw(ground, stone);
+    let joined = |level: &mut Soils, ticks: &mut Ticks| {
+        down(
+            b.sim(level, ticks)
+                .chorus_plant_with_connections(pos, plant),
+        )
+    };
+    assert!(!joined(&mut level, &mut ticks));
+    level.answers.push((b.block(stone), true));
+    assert!(joined(&mut level, &mut ticks));
+    level.set_raw(ground, end_stone);
+    level.answers = vec![(b.block(end_stone), false)];
+    assert!(
+        joined(&mut level, &mut ticks),
+        "the tag still joins end stone"
+    );
+
+    // `updateShape` from below: the soil's answer decides either way. The plant leans on a
+    // stalk beside it that stands on end stone, so it survives a refusal under it.
+    level.set_raw(BlockPos::new(2, 2, 1), plant);
+    level.set_raw(BlockPos::new(2, 1, 1), end_stone);
+    level.set_raw(pos, plant);
+    let shaped = |level: &mut Soils, ticks: &mut Ticks, below: BlockStateId| {
+        down(
+            b.sim(level, ticks)
+                .update_shape(plant, pos, Direction::Down, ground, below),
+        )
+    };
+    assert!(!shaped(&mut level, &mut ticks, end_stone));
+    level.answers.clear();
+    assert!(shaped(&mut level, &mut ticks, end_stone));
+    level.set_raw(ground, stone);
+    assert!(!shaped(&mut level, &mut ticks, stone));
+    level.answers.push((b.block(stone), true));
+    assert!(shaped(&mut level, &mut ticks, stone));
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_soils_answer_decides_whether_it_counts_toward_a_crops_growth_speed() {
+    let f = prepared();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (wheat, stone, farmland) = (
+        state("minecraft:wheat"),
+        state("minecraft:stone"),
+        state("minecraft:farmland"),
+    );
+    let (mut level, mut ticks) = soils(f);
+    let crop = BlockPos::new(0, 2, 0);
+    let under = BlockPos::new(0, 1, 0);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            level.set_raw(under.offset(x, 0, z), stone);
+        }
+    }
+    level.set_raw(crop, wheat);
+    let speed =
+        |level: &mut Soils, ticks: &mut Ticks| b.sim(level, ticks).crop_growth_speed(wheat, crop);
+    // Stone under and around the wheat counts for nothing: speed 1.
+    assert_eq!(speed(&mut level, &mut ticks), 1.0);
+    // Every block under and around the crop is asked for the wheat, for its top face.
+    assert!(level.asked.borrow().contains(&(
+        b.block(wheat),
+        b.block(stone),
+        under.offset(1, 0, -1),
+        Direction::Up
+    )));
+    // A stone that holds the crop counts as dry soil: 1 under it, a quarter around it.
+    level.answers.push((b.block(stone), true));
+    assert_eq!(speed(&mut level, &mut ticks), 1.0 + 1.0 + 8.0 * 0.25);
+    // Dry farmland under the wheat counts 1, unless it refuses the crop.
+    level.answers.clear();
+    level.set_raw(under, farmland);
+    assert_eq!(speed(&mut level, &mut ticks), 2.0);
+    level.answers.push((b.block(farmland), false));
+    assert_eq!(speed(&mut level, &mut ticks), 1.0);
 }

@@ -486,6 +486,7 @@ impl sunrise_world::level::LevelAccess for DryLevel<'_> {
         state: BlockStateId,
         ground: BlockStateId,
         ground_pos: sunrise_core::position::BlockPos,
+        facing: sunrise_core::geometry::Direction,
         sustains: &mut Option<bool>,
     ) -> bool {
         self.asks_mods
@@ -495,6 +496,7 @@ impl sunrise_world::level::LevelAccess for DryLevel<'_> {
                 state,
                 ground,
                 ground_pos,
+                facing,
                 sustains,
             )
     }

@@ -636,7 +636,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     return Some(None);
                 }
                 let below_state = self.below_state(pos);
-                if !b.in_set(below_state, &t.supports_bamboo) {
+                // NeoForge's `BambooStalkBlock.getStateForPlacement` asks the soil first.
+                let sustains = self
+                    .soil_decision(default, below_state, below(pos), Direction::Up)
+                    .unwrap_or_else(|| b.in_set(below_state, &t.supports_bamboo));
+                if !sustains {
                     None
                 } else if b.is_block(below_state, n.bamboo_sapling) {
                     Some(table.set_int(default, p.age, 0))
@@ -1563,7 +1567,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             let neighbour = self.rel_state(pos, direction);
             let mut connect = b.is_block(neighbour, block) || b.is_block(neighbour, flower);
             if direction == Direction::Down {
-                connect |= b.in_set(neighbour, &b.tags.supports_chorus_plant);
+                // NeoForge adds a soil that says yes; a refusal leaves the tag's answer.
+                connect |= b.in_set(neighbour, &b.tags.supports_chorus_plant)
+                    || self.soil_decision(state, neighbour, below(pos), Direction::Up)
+                        == Some(true);
             }
             result = b
                 .table
