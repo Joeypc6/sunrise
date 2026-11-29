@@ -222,9 +222,9 @@ impl crate::game::ClientGame<'_> {
     /// the surface of a mod fluid with a camera look ([`Self::camera_mod_fluid`]) then takes
     /// the look (`IClientFluidTypeExtensions.modifyFogColor` and `modifyFogRender`): its colour
     /// at alpha 1, as NeoForge's `ClientHooks.getFogColor` sets the colour before asking, and
-    /// its environmental distances. `ClientHooks.getFogColor` and `onSetupFog` ask for every
-    /// fog type and a spectator too, before posting `ViewportEvent.ComputeFogColor` and
-    /// `RenderFog`, so the global `compute_fog_color` and `render_fog` hooks see the result.
+    /// its environmental distances. The bodies of `ClientHooks.getFogColor` and `onSetupFog`
+    /// test no fog type or spectator, and ask before posting `ViewportEvent.ComputeFogColor`
+    /// and `RenderFog`, so the global `compute_fog_color` and `render_fog` hooks see the result.
     /// After Sunrise's Fog option, which clears only the air's fog.
     pub fn frame_fog(
         &self,

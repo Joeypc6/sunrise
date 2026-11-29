@@ -126,7 +126,7 @@ fn rgba(argb: u32) -> [f32; 4] {
 /// `PlayerRenderState.WaterOverlay`: the submerged overlay's packed colour and texture offset,
 /// which vanilla's `ScreenEffectRenderer.submitWater` and NeoForge's `submitFluid` both draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
-// exhaustive: vanilla's record, built only by `new`
+// exhaustive: vanilla's three-field record; production builds it with `new`
 pub struct WaterOverlay {
     /// `0xAARRGGBB`.
     pub color: u32,

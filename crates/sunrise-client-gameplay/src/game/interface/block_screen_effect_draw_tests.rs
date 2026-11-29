@@ -1133,7 +1133,8 @@ fn sample(
 /// `Lightmap.getBrightness` of 7, (7/15) / (4 - 3 * 7/15) = 0.179487, which
 /// `ARGB.colorFromFloat` packs as 45: the colour is [45, 45, 45, 25] / 255. Yaw 90 and pitch 10
 /// put the UVs at `(-90 / 64, 10 / 64)` = (-1.40625, 0.15625) plus 4. At 2:1 under the hand's 70
-/// degrees the corners are (+-1 / (0.5 * tan 35 * 2), +-1 / (0.5 * tan 35)). An eye above the
+/// degrees the corners are (+-1 / (0.5 * tan 35 * 2), +-1 / (0.5 * tan 35)), checked within 1e-4
+/// as the module's other corner checks are. An eye above the
 /// surface (the body in the fluid, the eye not), third person, an eye in water too (water's
 /// overlay wins), and a game with no camera look draw none of it. In its own process: the client
 /// game's boot publishes the game keys.
