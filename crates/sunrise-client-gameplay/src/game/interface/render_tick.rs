@@ -304,13 +304,14 @@ impl crate::game::ClientGame<'_> {
         if !self.client.settings.sunrise.fog {
             sunrise_client::fog::clear_distance_fog(&mut fog, &input);
         }
-        if self.client.title.0.is_none() {
-            if let Some(look) = self
+        if self.client.title.0.is_none()
+            && let Some(look) = self
                 .camera_mod_fluid(at)
                 .and_then(|fluid| self.client.gui.atlas.fluid_cameras.get(fluid))
-            {
-                look.apply_fog(&mut fog);
-            }
+        {
+            look.apply_fog(&mut fog);
+        }
+        if self.client.title.0.is_none() {
             fog.color = self.native_fog_color_now(
                 self.common.clock.fraction() as f32,
                 at,
