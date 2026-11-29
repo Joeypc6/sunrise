@@ -218,7 +218,8 @@ impl crate::game::ServerGame<'_> {
     /// `ServerChunkCache.sendToTrackingPlayers`), wherever the collector stands, the collector's
     /// own client included (single player's owner is a placed guest too), and is the pickup's
     /// sound and animation (`ClientPacketListener.handleTakeItemEntity` plays them): no
-    /// positional sound is queued besides.
+    /// positional sound is queued besides. None goes for an orb a `player_exp_cooldown_change`
+    /// listener discarded, as `LivingEntity.take` sends only `if (!entity.isRemoved())`.
     pub(in crate::game) fn take_orb(&mut self, taker: OrbTaker, index: usize, api: bool) -> bool {
         let orb_id = self.common.entities.orbs[index].id;
         self.server.touching_orbs.push(orb_id);
@@ -294,7 +295,11 @@ impl crate::game::ServerGame<'_> {
                 self.own_entity_id()
             }
         };
-        if let Some(host) = self.server.lan.as_ref() {
+        // `LivingEntity.take` sends only `if (!entity.isRemoved())`: a cooldown listener may have
+        // discarded the orb.
+        if live(self)
+            && let Some(host) = self.server.lan.as_ref()
+        {
             host.hub.take_item_tracked(orb_id as i32, collector, 1);
         }
         self.as_orb_taker(&taker, |game| {

@@ -369,19 +369,6 @@ impl Hub {
         );
     }
 
-    pub fn take_item(&self, item: i32, collector: i32, count: i32, at: [f64; 3]) {
-        self.broadcast_near(
-            at,
-            64.0,
-            &C::TakeItemEntity(play::TakeItemEntity {
-                item,
-                player: collector,
-                amount: count,
-            }),
-            None,
-        );
-    }
-
     /// `LivingEntity.take` through `ServerChunkCache.sendToTrackingPlayers`: the take of the
     /// entity `item` by `collector` to every placed guest tracking `item` (`send_to_tracking`),
     /// wherever the collector stands.

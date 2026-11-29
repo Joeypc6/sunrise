@@ -104,7 +104,8 @@ impl crate::game::ServerGame<'_> {
 
     /// `ItemEntity.playerTouch` for the host's player, and each of
     /// the lifted `items` whose box meets `reach` (its low and high corners):
-    /// `item_picked_up`, `Inventory.add`, `item_picked_up_post`, then the
+    /// `item_picked_up`, `Inventory.add`, `item_picked_up_post`, the take to
+    /// every guest tracking the item (as `touch_item` sends it), then the
     /// stat and criterion. An item whose notice a mod hears is lent back to the
     /// level meanwhile, so the mod reaches it, and one that removes it keeps it
     /// removed: the stat and criterion still run.
@@ -115,6 +116,7 @@ impl crate::game::ServerGame<'_> {
         _feet: [f64; 3],
         own: [i32; 4],
     ) {
+        let collector = self.own_entity_id();
         let mut i = 0;
         while i < items.len() {
             let b = items[i].bounds();
@@ -134,7 +136,7 @@ impl crate::game::ServerGame<'_> {
                     index: &mut i,
                 },
                 own,
-                None,
+                collector,
             );
         }
     }
@@ -150,11 +152,7 @@ impl crate::game::ServerGame<'_> {
         player: [i32; 4],
         collector: i32,
     ) -> ItemTouch {
-        self.native_touch_item_entity(
-            PickupSlot::Resident { conn, item_id },
-            player,
-            Some(collector),
-        )
+        self.native_touch_item_entity(PickupSlot::Resident { conn, item_id }, player, collector)
     }
 
     /// `ItemEntity.playerTouch` now, for the player in place (the host's own, or the guest whose
@@ -195,7 +193,7 @@ impl crate::game::ServerGame<'_> {
                         index: &mut index,
                     },
                     own,
-                    Some(collector),
+                    collector,
                 ),
                 None => ItemTouch::NONE,
             };
@@ -214,7 +212,7 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         slot: PickupSlot<'_>,
         player: [i32; 4],
-        take_to: Option<i32>,
+        take_to: i32,
     ) -> ItemTouch {
         if !mod_api::__private::listened(mod_api::HookId::ItemPickedUp)
             && !mod_api::__private::listened(mod_api::HookId::ItemPickedUpPost)
@@ -236,7 +234,7 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         mut slot: PickupSlot<'_>,
         player: [i32; 4],
-        take_to: Option<i32>,
+        take_to: i32,
     ) -> ItemTouch {
         let listens_pre = mod_api::__private::listened(mod_api::HookId::ItemPickedUp);
         let (id, captured, stack_revision) = match &mut slot {
@@ -498,8 +496,9 @@ impl crate::game::ServerGame<'_> {
                 }
             }
         }
+        // `awardStat(ITEM_PICKED_UP, orgCount)`: the count before `Inventory.add`, as the take.
         if taken_count > 0 {
-            self.record_item_pickup(&slot, &kind, taken_count, &rem, thrower);
+            self.record_item_pickup(&slot, &kind, before, &rem, thrower);
         }
         if let PickupSlot::Lifted { index, .. } = &mut slot {
             **index += 1;
@@ -509,10 +508,10 @@ impl crate::game::ServerGame<'_> {
 
     /// `LivingEntity.take` (`ServerChunkCache.sendToTrackingPlayers`): the take of `count` of the
     /// item entity `item` by the entity `collector` to every guest tracking the item, when there
-    /// is one to show. The host's own pass sends none (`collector` None), as before.
-    fn send_item_take(&self, collector: Option<i32>, item: u32, count: u32) {
+    /// is one to show. Every pass sends it: the host's own, the guests' and `touch_item`, as the
+    /// host's orb pass sends its orb's.
+    fn send_item_take(&self, collector: i32, item: u32, count: u32) {
         if count > 0
-            && let Some(collector) = collector
             && let Some(host) = self.server.lan.as_ref()
         {
             host.hub

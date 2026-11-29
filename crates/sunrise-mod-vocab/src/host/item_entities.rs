@@ -81,7 +81,9 @@ pub trait ItemEntitiesBackendMut {
     /// `ItemEntity.playerTouch(player)` now: the pickup the game's own pass runs when the item
     /// meets the player, with its pickup-delay and target checks, `item_picked_up` and
     /// `item_picked_up_post`, `Inventory.add` (what does not fit stays on the ground), the
-    /// statistic and the advancement criterion. `Ok` of the count `Inventory.add` took, whatever
+    /// statistic (of the stack's count before `Inventory.add`, vanilla's
+    /// `awardStat(ITEM_PICKED_UP, orgCount)`, also when only part of it fit) and the
+    /// advancement criterion. `Ok` of the count `Inventory.add` took, whatever
     /// an `item_picked_up_post` listener then does with the rest: 0 when the delay, the target,
     /// a mod or a full inventory refused it, and for an item whose own pickup is running (a call
     /// from its `item_picked_up` or `item_picked_up_post` listener). One take goes to every client
@@ -109,7 +111,8 @@ pub trait ItemEntitiesBackendMut {
     /// `player_item_mend`, `player_xp_change`), a `touch_orb` of it is `Ok(false)` and fires
     /// nothing: one count gives its value once. Otherwise the delay is set to 2 and
     /// `player_exp_cooldown_change` hears it, one take goes to every client tracking the orb
-    /// (which plays the pickup sound; no other sound is sent), the orb's value goes through
+    /// (which plays the pickup sound; no other sound is sent), none when that listener removed
+    /// the orb (vanilla sends a take only for an entity not removed), the orb's value goes through
     /// Mending (its item chosen with the player's random) and the rest to the player's
     /// experience, and one of the orb's count is taken, a one-count orb discarded. `Ok(true)`
     /// once the delay is set, even when a Mending listener then removes the orb. The same for

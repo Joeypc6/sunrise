@@ -1336,14 +1336,6 @@ impl crate::game::ServerGame<'_> {
     }
 }
 
-use sunrise_gameplay_common::game::collision_source::CollisionSourceGameExt1 as _;
-
-use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt1 as _;
-
-use sunrise_gameplay_common::game::entity_common::EntityCommonGameExt1 as _;
-
-use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
-
 /// `Player.aiStep`'s `Util.getRandom(orbs, this.random)` over the orbs of `orbs` whose box meets
 /// the pickup area `(min, max)`: the index of the one at `draw(count)` in the list's order, where
 /// `draw` is `random.nextInt(count)` on the touching player's own random (`Entity.random`),
@@ -1374,6 +1366,14 @@ pub(in crate::game) fn pick_touching_orb(
         .nth(pick)
         .map(|(i, _)| i)
 }
+
+use sunrise_gameplay_common::game::collision_source::CollisionSourceGameExt1 as _;
+
+use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt1 as _;
+
+use sunrise_gameplay_common::game::entity_common::EntityCommonGameExt1 as _;
+
+use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 

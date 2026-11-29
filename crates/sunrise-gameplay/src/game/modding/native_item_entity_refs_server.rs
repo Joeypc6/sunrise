@@ -1417,9 +1417,9 @@ mod tests {
     /// What the receiving clients get (#6305 follow-up): guest 12 collects and guest 13, 200
     /// blocks away (past the 64 of a near broadcast) but tracking the entities, observes. A
     /// `touch_item` of 5 stone, a `touch_orb` and the guests' own orb pass each send one take to
-    /// both, with the collector's id and the amount (`Entity.take` through
-    /// `ServerChunkCache.broadcast`), and no sound packet, also after the tick's sounds are
-    /// flushed: the take is the sound (`ClientPacketListener.handleTakeItemEntity`).
+    /// both, with the collector's id and the amount (`LivingEntity.take` through
+    /// `ServerChunkCache.sendToTrackingPlayers`), and no sound packet, also after the tick's
+    /// sounds are flushed: the take is the sound (`ClientPacketListener.handleTakeItemEntity`).
     #[test]
     #[ignore = "daily"]
     fn every_take_reaches_the_collector_and_a_far_tracking_observer_without_a_second_sound() {
@@ -1597,6 +1597,81 @@ mod tests {
         });
     }
 
+    /// From `player_exp_cooldown_change`, once: kills the stored orb.
+    #[derive(Clone, Default)]
+    struct KillOnCooldown(std::sync::Arc<std::sync::Mutex<Option<mod_api::ExperienceOrbRef>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for KillOnCooldown {
+        fn player_exp_cooldown_change(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            _: &mut mod_api::PlayerExpCooldownChangeEvent<'_>,
+        ) {
+            let orb = self.0.lock().unwrap().take();
+            if let Some(orb) = orb {
+                assert_eq!(orb.entity().kill(host), Ok(true));
+            }
+        }
+    }
+
+    /// `LivingEntity.take` sends only `if (!entity.isRemoved())` (#6305 follow-up): guest 12's
+    /// `touch_orb` of a one-count 7-point orb fires `player_exp_cooldown_change`, whose listener
+    /// kills the orb before the take. Neither tracking guest gets a take or a sound. The pickup
+    /// has committed, so it answers `Ok(true)` and guest 12 still gets the 7 points; the orb is
+    /// gone.
+    #[test]
+    #[ignore = "daily"]
+    fn a_cooldown_listener_that_discards_the_orb_gets_no_take_sent() {
+        let probe = KillOnCooldown::default();
+        let mods = vec![mod_api::ModEntry::new(
+            "kill-on-cooldown",
+            Box::new(probe.clone()),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                fixture_resident_column(&mut game.world, (0, 0));
+                let collector = game.player(12).unwrap();
+                let (rx12, rx13, _) = observers(game);
+                game.add_orb([3.0, 64.0, 5.0], 7);
+                let orb_id = game.entities.orbs[0].id;
+                track_entity(game, orb_id, "minecraft:experience_orb");
+                let xp = |game: &crate::game::ServerGame<'_>| {
+                    game.server
+                        .lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .guest(12)
+                        .unwrap()
+                        .xp_total
+                };
+                let before = xp(game);
+                let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
+                    game,
+                    game.entity(orb_id).unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+                *probe.0.lock().unwrap() = Some(orb);
+                assert_eq!(collector.touch_orb(game, orb), Ok(true));
+                assert!(probe.0.lock().unwrap().is_none(), "the listener ran");
+                game.native_removals_flush();
+                game.lan_broadcast_effects();
+                let none = (Vec::new(), 0);
+                assert_eq!(
+                    (
+                        takes_and_sounds(&received(&rx12)),
+                        takes_and_sounds(&received(&rx13))
+                    ),
+                    (none.clone(), none)
+                );
+                assert_eq!(xp(game), before + 7);
+                assert!(game.entities.orbs.is_empty());
+            });
+        });
+    }
+
     /// Guest 12, the collector, at (3, 64, 5), and guest 13, 200 blocks away (past the 64 of a
     /// near broadcast), both placed: their channels, and guest 12's entity id.
     fn observers(
@@ -1703,10 +1778,94 @@ mod tests {
         }
     }
 
+    /// The host's own item pass (#6305 follow-up), as `touch_item`: `ItemEntity.playerTouch`'s
+    /// `LivingEntity.take(this, orgCount)` goes to both tracking guests, one
+    /// `(item, host entity 20, 5)` each, wherever they stand, and no sound packet goes besides,
+    /// also after the tick's sounds are flushed. The item is gone.
+    #[test]
+    #[ignore = "daily"]
+    fn the_host_item_pass_sends_its_take_to_every_tracking_guest() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            fixture_resident_column(&mut game.world, (0, 0));
+            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.motion,
+                Vec3::new(8.5, 64.0, 8.5),
+            ));
+            crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+            game.inventory.fill(None);
+            game.spawn_item(
+                ItemStack::new("minecraft:stone", 5),
+                [8.5, 64.0, 8.5],
+                [0.0; 3],
+                0,
+            );
+            let item_id = game.entities.dropped[0].id;
+            let (rx12, rx13, _) = observers(game);
+            track_entity(game, item_id, "minecraft:item");
+            game.server.ticked_entities_through = u32::MAX;
+            let dimension = game.dim.id();
+            sunrise_sim::block_contact::in_level(
+                sunrise_sim::parallel::TickThread::mint(),
+                Some(dimension),
+                || game.tick_items(),
+            );
+            game.lan_broadcast_effects();
+            let seen = (vec![(item_id as i32, 20, 5)], 0);
+            assert_eq!(
+                (
+                    takes_and_sounds(&received(&rx12)),
+                    takes_and_sounds(&received(&rx13))
+                ),
+                (seen.clone(), seen)
+            );
+            assert!(game.entities.dropped.iter().all(|d| d.id != item_id));
+        });
+    }
+
+    /// A guest's trident pickup (#6305 follow-up): `AbstractArrow.playerTouch`'s
+    /// `LivingEntity.take(this, 1)` goes through `ServerChunkCache.sendToTrackingPlayers`, so
+    /// guest 13, 200 blocks away (past the 64 of a near broadcast) but tracking the trident, gets
+    /// the take `(trident, guest 12, 1)` as guest 12 does, and no sound packet goes besides.
+    #[test]
+    #[ignore = "daily"]
+    fn a_guests_trident_pickup_sends_its_take_to_every_tracking_guest() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            fixture_resident_column(&mut game.world, (0, 0));
+            let (rx12, rx13, id12) = observers(game);
+            let mut trident = sunrise_sim::thrown_trident::ThrownTrident::remote(
+                4321,
+                Vec3::new(3.0, 64.0, 5.0),
+                0.0,
+                0.0,
+            );
+            trident.pickup = sunrise_sim::entities::arrows::Pickup::Allowed;
+            track_entity(game, trident.id, "minecraft:trident");
+            let by = crate::game::server_side::trident::Catcher {
+                guest: Some(12),
+                id: id12,
+                feet: Vec3::new(3.0, 64.0, 5.0),
+                eye: Vec3::new(3.0, 65.62, 5.0),
+                touches: true,
+                creative: false,
+                uuid: None,
+            };
+            assert!(game.trident_taken(&trident, &by));
+            game.lan_broadcast_effects();
+            let seen = (vec![(trident.id as i32, id12, 1)], 0);
+            assert_eq!(
+                (
+                    takes_and_sounds(&received(&rx12)),
+                    takes_and_sounds(&received(&rx13))
+                ),
+                (seen.clone(), seen)
+            );
+        });
+    }
+
     /// A partial pickup's take carries the count before `Inventory.add` (#6305 follow-up), as
     /// `ItemEntity.playerTouch`'s `LivingEntity.take(this, orgCount)`: guest 12 has room for 5 of
     /// 8 stone, `touch_item` answers 5, 3 stay on the ground, and both tracking guests get a take
-    /// of 8.
+    /// of 8. The statistic counts 8 too (`awardStat(ITEM_PICKED_UP, orgCount)`).
     #[test]
     #[ignore = "daily"]
     fn a_partial_touch_shows_the_count_before_the_inventory_took_it() {
@@ -1730,9 +1889,20 @@ mod tests {
             );
             let item_id = game.entities.dropped[0].id;
             track_entity(game, item_id, "minecraft:item");
+            let picked_up = |game: &crate::game::ServerGame<'_>| {
+                game.server
+                    .lan
+                    .as_ref()
+                    .unwrap()
+                    .play
+                    .get(&12)
+                    .map_or(0, |p| p.stats.get("picked_up", "minecraft:stone"))
+            };
+            let stat_before = picked_up(game);
             let item = game.item_entity(game.entity(item_id).unwrap()).unwrap();
             assert_eq!(collector.touch_item(game, item), Ok(5));
             assert_eq!(game.entities.dropped[0].stack.count, 3);
+            assert_eq!(picked_up(game) - stat_before, 8);
             let seen = (vec![(item_id as i32, id12, 8)], 0);
             assert_eq!(
                 (
@@ -1978,7 +2148,7 @@ mod tests {
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert!(cases.len() >= 8);
+        assert_eq!(cases.len(), 9);
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for pass in ["host", "host-listened", "guest"] {
             let mods: mod_api::Mods = if pass == "host-listened" {
@@ -2005,9 +2175,12 @@ mod tests {
                 assert_eq!(got, want, "{pass}: line {}", i + 1);
             }
         }
-        assert!(
-            calls.load(std::sync::atomic::Ordering::Relaxed) > 0,
-            "the listener heard the host's pass"
+        // The host-listened pass takes 28 orbs (the `take` events of the expected lines), each
+        // heard once.
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            28,
+            "the listener heard each of the host's pass's takes"
         );
     }
 
@@ -2037,6 +2210,8 @@ mod tests {
         let feet = mending("minecraft:diamond_boots", &case["feet"]);
         let delay = case["delay"].as_u64().unwrap() as u32;
         let at = Vec3::new(3.0, 64.0, 5.0);
+        // The oracle starts each case with a fresh player: no experience carries over.
+        game.experience = Default::default();
         if guest {
             // A turn builds guest 12's body, whose random the case then seeds.
             let _ = game.as_guest(12, |_| ());
@@ -2050,6 +2225,9 @@ mod tests {
                 g.armor = [None, None, None, feet.clone()];
                 g.motion.as_mut().expect("the turn built a body").random =
                     EntityRandom::own(LegacyRandom::new(seed));
+                g.xp_level = 0;
+                g.xp_progress = 0.0;
+                g.xp_total = 0;
             })
             .unwrap();
             let host = game.server.lan.as_mut().unwrap();
