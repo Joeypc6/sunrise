@@ -46,7 +46,7 @@ fn tag_ammo(game: &mut ServerGame<'_>, ammo: &str) {
     ]
     .map(str::to_owned)
     .to_vec();
-    let items = game.items().with_tags(
+    let items = game.common.res.items().with_tags(
         None,
         Some(HashMap::from([("minecraft:arrows".to_owned(), arrows)])),
     );
@@ -382,12 +382,11 @@ impl mod_api::Hooks for SkeletonAmmo {
         &self,
         _: mod_api::HostSide<'_>,
         event: &mut mod_api::LivingGetProjectileEvent<'_>,
-    ) -> mod_api::Flow {
+    ) {
         if event.kind == "minecraft:skeleton" {
             let flint = mod_api::__private::item_key("minecraft:flint").unwrap();
             *event.projectile = mod_api::ItemStack::new(flint, 1);
         }
-        mod_api::Flow::Continue
     }
 }
 
@@ -542,5 +541,3 @@ fn a_client_spawns_a_mod_arrow_as_an_arrow_of_its_type() {
         },
     );
 }
-
-use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
