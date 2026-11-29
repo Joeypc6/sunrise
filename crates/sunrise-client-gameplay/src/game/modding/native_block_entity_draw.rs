@@ -3537,11 +3537,12 @@ pub mod tests {
         tight
             .vertices_mut()
             .extend(tagged_quad(0, 0.0).into_iter().chain(tagged_quad(0, 1.0)));
-        record_nested_draw(0, 4, 8);
-        record_nested_draw(1, 0, 8);
+        // Two sibling draws, one quad each: the trim keeps the first and drops the second.
+        record_nested_draw(0, 0, 4);
+        record_nested_draw(1, 4, 8);
         assert_eq!(tight.into_vertices().len(), 4, "one quad's room");
         let seen = with_nested_draws_since(0, <[(usize, usize)]>::to_vec);
-        assert_eq!(seen, [(0, 4)], "cut back to what is left");
+        assert_eq!(seen, [(0, 4)], "what is left of them");
         record_nested_draw(0, 4, 8);
         forget_nested_draws_from(4);
         assert_eq!(nested_draws_mark(), 0, "a range past the cut is gone");

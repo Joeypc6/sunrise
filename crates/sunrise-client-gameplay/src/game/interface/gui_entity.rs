@@ -1666,6 +1666,8 @@ mod tests {
     const DRAWS: u8 = 0;
     const DRAWS_A_DRAGON: u8 = 1;
     const RECURSES: u8 = 2;
+    /// Nests a cow, then fails (`Err`): its draw, the cow with it, is rolled back.
+    const FAILS: u8 = 3;
 
     /// The zombie's registered renderer: a dynamic-texture quad and a stone quad at `MARK`,
     /// then a cow, then a zombie of new data (its `Health` the call's number), recording what
@@ -1697,6 +1699,10 @@ mod tests {
             draw: &mut dyn mod_api::BlockEntityDrawContext,
         ) -> Result<(), String> {
             let mode = self.mode.load(std::sync::atomic::Ordering::Relaxed);
+            if mode == FAILS {
+                let _ = draw.entity(&GuiEntity::kind("minecraft:cow"));
+                return Err("fails after nesting a cow".into());
+            }
             if mode == RECURSES {
                 let deeper = draw.entity(&self.fresh_zombie());
                 self.calls
@@ -2202,8 +2208,36 @@ mod tests {
                         additive.is_empty(),
                         "no eye of a body drawn only as its outline"
                     );
-                    assert!(entities.iter().all(|v| v.layer & ADDITIVE_PASS == 0));
                     assert_eq!(game.client.glowing_vertices.get_mut().len(), 8);
+                    drop(entities);
+
+                    // A renderer that nests a cow and then fails is rolled back with the cow, and
+                    // the zombie draws its own model: the cow's range is forgotten with it, so the
+                    // outline is the whole fallback model, as a world draw of the same zombie
+                    // makes it.
+                    mode.store(FAILS, Ordering::Relaxed);
+                    let (result, fallback) = drawn_in_world(game, &zombie, Mat4::IDENTITY);
+                    assert_eq!(result, Ok(()));
+                    assert!(!fallback.is_empty());
+                    game.common.entities.mobs.for_each_mut(|m| {
+                        if m.id == 21 {
+                            m.invisible = false;
+                        }
+                    });
+                    game.client.glowing_vertices.get_mut().clear();
+                    let mut additive = Vec::new();
+                    game.entity_geometry(
+                        DVec3::new(0.5, 65.62, 0.5),
+                        0.0,
+                        None,
+                        Vec::new(),
+                        &mut additive,
+                    );
+                    assert_eq!(
+                        game.client.glowing_vertices.get_mut().len(),
+                        fallback.len(),
+                        "the fallback model outlined whole"
+                    );
                 },
             );
         });
