@@ -80,6 +80,18 @@ pub(in crate::game) struct DragonPreview {
     flap: f32,
     sitting: bool,
     hurt_time: i32,
+    /// `EnderDragon.dragonDeathTime`: ticks into dying, 0 while alive.
+    death_time: i32,
+    /// Set for a dragon standing nowhere in the world (`posed_dragon_geometry`).
+    posed: Option<PosedDragon>,
+}
+
+/// How a dragon standing nowhere (`BlockEntityDrawContext::entity`) is lit and how far it has
+/// died: `EnderDragonRenderer.extractRenderState`'s light and `deathTime`.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::game) struct PosedDragon {
+    light: u32,
+    death: f32,
 }
 
 impl DragonPreview {
@@ -88,6 +100,8 @@ impl DragonPreview {
             flap: d.flap,
             sitting: d.phase.sitting(),
             hurt_time: d.hurt_time,
+            death_time: d.death_time,
+            posed: None,
         }
     }
 
@@ -96,10 +110,17 @@ impl DragonPreview {
         let phase =
             saved_dragon_phase(data.get(&sunrise_core::nbt::JavaString::from("DragonPhase")))
                 .unwrap_or(Phase::Hover { target: None });
+        // `EnderDragon.readAdditionalSaveData`: `getIntOr("DragonDeathTime", 0)`.
+        let death_time = sunrise_game_data::nbt_value::number(
+            data.get(&sunrise_core::nbt::JavaString::from("DragonDeathTime")),
+        )
+        .map_or(0, |t| t as i32);
         Self {
             flap: 0.0,
             sitting: phase.sitting(),
             hurt_time: 0,
+            death_time,
+            posed: None,
         }
     }
 }
@@ -176,7 +197,69 @@ impl ClientGame<'_> {
         self.dragon_geometry_as::<true>(None, preview, (glam::DVec3::ZERO, 1.0), look, out, eyes);
     }
 
+    /// `EnderDragonRenderer.submit` of a dragon standing nowhere, as
+    /// `BlockEntityDrawContext::entity` draws it (`SpawnerRenderer.submitEntityInSpawner`): at
+    /// the origin with `yRot` 0, so its head points to `-z`, lit by `light`, with no overlay (no
+    /// hurt red), at `partial` into the tick. The body (dissolving by `entityCutoutDissolve`
+    /// while dying) goes to `out`; the eyes (`RenderTypes.eyes`) and, while dying, the death rays
+    /// (`RenderTypes.dragonRays`) go to `additive`, marked as the world dragon's are. A client
+    /// dragon (`existing`) flaps at its flap lerped to `partial`, and with a nearest crystal its
+    /// healing beam (`submitCrystalBeams`, its `beamOffset` from the dragon) goes to `out`.
+    #[inline(always)]
+    pub(in crate::game) fn posed_dragon_geometry(
+        &self,
+        preview: DragonPreview,
+        existing: Option<&Dragon>,
+        partial: f32,
+        light: u32,
+        out: &mut Vec<Vertex>,
+        additive: &mut Vec<Vertex>,
+    ) {
+        // extractRenderState: `deathTime = dragonDeathTime > 0 ? dragonDeathTime + partialTicks : 0`.
+        let death = if preview.death_time > 0 {
+            preview.death_time as f32 + partial
+        } else {
+            0.0
+        };
+        // extractRenderState: `flapTime = Mth.lerp(partialTicks, oFlapTime, flapTime)`.
+        let flap = existing.map_or(preview.flap, |d| {
+            d.old_flap + (d.flap - d.old_flap) * partial
+        });
+        self.dragon_geometry_as::<true>(
+            None,
+            DragonPreview {
+                flap,
+                // The no-overlay rule of a display entity: the copy is not hurt, the dragon is.
+                hurt_time: 0,
+                posed: Some(PosedDragon { light, death }),
+                ..preview
+            },
+            (glam::DVec3::ZERO, 1.0),
+            GuiDragonLook::default(),
+            out,
+            additive,
+        );
+        // `beamOffset`: the nearest crystal, bobbing, from the dragon, as the world draws it.
+        if let Some(d) = existing
+            && let Some(c) = d
+                .nearest_crystal
+                .and_then(|i| self.common.entities.crystals.get(i))
+        {
+            let at = d.previous.lerp(d.position, f64::from(partial));
+            let bob = f64::from(sunrise_client::end_crystal::y(c.time as f32 + partial));
+            let offset = glam::DVec3::new(
+                c.position.x - at.x,
+                c.position.y + bob - at.y,
+                c.position.z - at.z,
+            );
+            let time = self.visual_ticks() as f32 + partial;
+            self.crystal_beam(glam::DVec3::ZERO, offset, time, glam::DVec3::ZERO, out);
+        }
+    }
+
     /// `dragon_geometry` specialised by `GUI` so world draws drop GUI branches and add no slot.
+    /// `preview.posed` (with `GUI`) is a dragon standing nowhere in the world: lit by its light,
+    /// dying by its death time, its eyes and rays marked as the world dragon's are.
     #[inline(always)]
     fn dragon_geometry_as<const GUI: bool>(
         &self,
@@ -188,6 +271,7 @@ impl ClientGame<'_> {
         additive: &mut Vec<Vertex>,
     ) {
         let (camera, alpha) = view;
+        let posed = preview.posed;
         let Some(model) = self.client.dragon_model.as_ref() else {
             return;
         };
@@ -346,12 +430,15 @@ impl ClientGame<'_> {
                 );
                 (u32::from(l >> 4) * 16) | ((u32::from(l & 15) * 16) << 8)
             }
-            // `renderEntityInInventory`: LightTexture.FULL_BRIGHT.
-            _ => sunrise_client::mobs::render::FULL_BRIGHT,
+            _ => match posed {
+                Some(posed) => posed.light,
+                // `renderEntityInInventory`: LightTexture.FULL_BRIGHT.
+                None => sunrise_client::mobs::render::FULL_BRIGHT,
+            },
         };
         let death = match world {
             Some(d) if !GUI && d.death_time > 0 => d.death_time as f32 + a,
-            _ => 0.0,
+            _ => posed.map_or(0.0, |posed| posed.death),
         };
         // Dying: DYING_RENDER_TYPE, `entityCutoutDissolve` of the skin with dragon_exploding as
         // the mask, white at `ARGB.white(1 - deathTime / 200)` and no overlay.
@@ -404,7 +491,7 @@ impl ClientGame<'_> {
         // `RenderTypes.eyes` has an `OitPipelineSet`: improved transparency
         // moves the tagged quads into its stages (the HDR tier is the eyes'
         // shine, `mobs::render::EYES_TIER`).
-        if GUI {
+        if GUI && posed.is_none() {
             return;
         }
         for v in &mut additive[first_eye..] {

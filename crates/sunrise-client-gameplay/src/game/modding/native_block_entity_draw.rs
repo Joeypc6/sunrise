@@ -33,6 +33,91 @@ use sunrise_world::registry::BlockStateId;
 // The native block-entity draw helper submits the outline and fill as one material.
 const TEXT_OVER_OUTLINE: f32 = 0.05;
 
+/// A bit of `Vertex::layer`, above the overlay, the HDR tier, `gfx::OIT_ENTITY` and
+/// `gfx::TRANSLUCENT_DRAW_FLIP`: the quad belongs to the frame's additive pass (an entity's
+/// `RenderTypes.eyes` and `dragonRays`, which `EnderDragonRenderer` submits beside its body).
+/// A draw's vertices are one list, placed and turned after it submits, so its additive quads
+/// ride in it tagged until the world frame moves them ([`route_additive_pass`]).
+pub(in crate::game) const ADDITIVE_PASS: u32 = 1 << 26;
+
+thread_local! {
+    /// A draw on this thread tagged quads [`ADDITIVE_PASS`] since the last world frame looked.
+    static ADDITIVE_DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Moves the quads a draw tagged [`ADDITIVE_PASS`] from the frame's `entities` to its
+/// `additive` stream, untagged. Each moved quad keeps its place in `entities` as a quad of no
+/// area, so the spans and prepared copies that count vertices up to it stay right. Nothing is
+/// read unless a draw tagged a quad.
+#[inline(always)]
+pub(in crate::game) fn route_additive_pass(entities: &mut [Vertex], additive: &mut Vec<Vertex>) {
+    if ADDITIVE_DRAWN.replace(false) {
+        move_additive_pass(entities, additive);
+    }
+}
+
+/// Runs `draw` and says whether a draw inside it began an additive pass
+/// ([`BlockEntityDraw::begin_additive_pass`]): a draw that nests others (an entity drawn in a
+/// block, whose renderer draws the dragon) takes their additive quads as its own.
+pub(in crate::game) fn additive_pass_during<R>(draw: impl FnOnce() -> R) -> (R, bool) {
+    let before = ADDITIVE_DRAWN.replace(false);
+    let drawn = draw();
+    let during = ADDITIVE_DRAWN.get();
+    ADDITIVE_DRAWN.set(before || during);
+    (drawn, during)
+}
+
+#[cold]
+#[inline(never)]
+fn move_additive_pass(entities: &mut [Vertex], additive: &mut Vec<Vertex>) {
+    for quad in entities.as_chunks_mut::<4>().0 {
+        if quad[0].layer & ADDITIVE_PASS == 0 {
+            continue;
+        }
+        additive.extend(quad.iter().map(|v| Vertex {
+            layer: v.layer & !ADDITIVE_PASS,
+            ..*v
+        }));
+        let at = quad[0].pos;
+        for v in quad.iter_mut() {
+            v.pos = at;
+            v.layer &= !ADDITIVE_PASS;
+        }
+    }
+}
+
+/// The rules a draw submits by that the draws nested in it keep: the combined entity batch's
+/// capacity and the quads other sources reserved in it (with the vertices the draw already holds,
+/// its budget), and whether it is a first-person hand or arm draw, which refuses dynamic-texture
+/// quads ([`BlockEntityDraw::textured_quad`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) struct SubmitRules {
+    quad_capacity: sunrise_client::gfx::EntityQuadCapacity,
+    reserved_quads: usize,
+    first_person: bool,
+}
+
+thread_local! {
+    /// The rules of the world entity draw (`BlockEntityDrawContext::entity`) running on this
+    /// thread, if one is: the renderers and layers it dispatches draw by them, into its vertices.
+    static ENCLOSING_RULES: std::cell::Cell<Option<SubmitRules>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `draw` with the renderers and layers it dispatches submitting by `rules`
+/// ([`Game::entity_draw_rules`]), the enclosing ones coming back after it, even if it panics.
+pub(in crate::game) fn under_rules<R>(rules: SubmitRules, draw: impl FnOnce() -> R) -> R {
+    /// Puts the enclosing rules back.
+    struct Restore(Option<SubmitRules>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ENCLOSING_RULES.set(self.0);
+        }
+    }
+    let _restore = Restore(ENCLOSING_RULES.replace(Some(rules)));
+    draw()
+}
+
 /// How [`Game::world_text_quads`] colours a line, in the HUD batch's colours.
 #[derive(Clone, Copy)]
 pub(in crate::game) struct TextLook {
@@ -654,6 +739,9 @@ pub struct BlockEntityDraw<'v> {
     /// which are drawn from the shared atlas by a pass of their own, so `textured_quad` is
     /// refused.
     first_person: bool,
+    /// Quads of the additive pass were drawn ([`Self::begin_additive_pass`]): the world frame
+    /// moves them each frame, so this block's draw is not kept.
+    additive: bool,
 }
 
 /// One element (`block`, `model`, `terrain_model`, `cube` or `quad`) drawn under
@@ -926,6 +1014,7 @@ impl<'v> BlockEntityDraw<'v> {
             reserved_quads: 0,
             nested: false,
             first_person: false,
+            additive: false,
         }
     }
 
@@ -946,6 +1035,23 @@ impl<'v> BlockEntityDraw<'v> {
         self
     }
 
+    /// The rules a draw nested in this one keeps ([`SubmitRules`]).
+    pub(in crate::game) fn submit_rules(&self) -> SubmitRules {
+        SubmitRules {
+            quad_capacity: self.quad_capacity,
+            reserved_quads: self.reserved_quads,
+            first_person: self.first_person,
+        }
+    }
+
+    /// This draw submitting by `rules`, the rules of the draw it is nested in.
+    pub(in crate::game) fn with_submit_rules(mut self, rules: SubmitRules) -> Self {
+        self.quad_capacity = rules.quad_capacity;
+        self.reserved_quads = rules.reserved_quads;
+        self.first_person = rules.first_person;
+        self
+    }
+
     /// Opens the renderer-owned scoped quad submission sink for this draw.
     pub(in crate::game) fn quad_scope(&mut self) -> sunrise_client::gfx::EntityQuadScope<'_> {
         sunrise_client::gfx::EntityQuadScope::new(
@@ -958,6 +1064,14 @@ impl<'v> BlockEntityDraw<'v> {
     /// Number of vertices currently recorded in this draw.
     pub(in crate::game) fn vertices_len(&self) -> usize {
         self.vertices.len()
+    }
+
+    /// The quads tagged [`ADDITIVE_PASS`] that this draw adds next are the frame's additive pass:
+    /// in a world frame they draw there, after the entities, as `RenderTypes.eyes` and
+    /// `dragonRays` do; elsewhere (a screen's scene, a hand) they draw with the rest.
+    pub(in crate::game) fn begin_additive_pass(&mut self) {
+        self.additive = true;
+        ADDITIVE_DRAWN.set(true);
     }
 
     /// This frame on the client's animation clock (`Game::animation_time`),
@@ -1541,7 +1655,7 @@ fn shaded(tint: u32, brightness: f32) -> u32 {
 }
 
 /// Game ticks kept geometry stays after it was last drawn, as signs' text.
-const KEPT_FOR: i64 = 100;
+pub(in crate::game) const KEPT_FOR: i64 = 100;
 
 /// What kept geometry was drawn with besides its block entity: drawn again
 /// when any of it changes.
@@ -1713,6 +1827,7 @@ impl KeptGeometry {
         draw.parent_poses.clear();
         draw.light = key.light;
         draw.kept = false;
+        draw.additive = false;
         draw.spins.clear();
         draw.level_lit = false;
         draw.unlit = false;
@@ -1739,7 +1854,9 @@ impl KeptGeometry {
         // later frame with more room must extract it again.
         let complete = draw.quad_scope().has_room();
         let vertices = &mut draw.vertices[start..];
-        let (spins, lit, crumbled, cached) = if draw.kept && complete {
+        // Additive quads are moved out of the frame's vertices each frame: a kept copy would
+        // bring them back tagged on frames no draw marks.
+        let (spins, lit, crumbled, cached) = if draw.kept && complete && !draw.additive {
             // Keep the intrinsic floors, not the sampled light written into the frame.
             let entry = self.keep(
                 pos,
@@ -1953,6 +2070,18 @@ impl crate::game::ClientGame<'_> {
         })
     }
 
+    /// The rules a mod's entity renderer or layer draws by: those of the world entity draw
+    /// (`BlockEntityDrawContext::entity`) that dispatched it ([`under_rules`]), else the frame's
+    /// combined entity batch, not a hand's.
+    #[inline(always)]
+    pub(in crate::game) fn entity_draw_rules(&self) -> SubmitRules {
+        ENCLOSING_RULES.get().unwrap_or_else(|| SubmitRules {
+            quad_capacity: self.entity_quad_capacity(),
+            reserved_quads: self.entity_batch_reserved_quads(),
+            first_person: false,
+        })
+    }
+
     /// Device-derived combined entity quad capacity for this frame's renderer.
     pub(in crate::game) fn entity_quad_capacity(&self) -> sunrise_client::gfx::EntityQuadCapacity {
         self.mod_gpu().map_or_else(
@@ -2041,6 +2170,7 @@ impl crate::game::ClientGame<'_> {
                 reserved_quads: self.entity_batch_reserved_quads(),
                 nested: false,
                 first_person: false,
+                additive: false,
             };
             let now = view.game_time;
             let mut kept = self.client.kept_block_entities.borrow_mut();

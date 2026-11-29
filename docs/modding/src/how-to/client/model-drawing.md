@@ -535,7 +535,7 @@ draw.pop();
 ## Living entities in a block or a hand
 
 A mob shown inside a block (vanilla's spawner), in a jar or a cage, carried in a player's arms or
-standing in a data center as a ghost is drawn with `draw.entity(&entity)`, vanilla's
+standing in a machine as a ghost is drawn with `draw.entity(&entity)`, vanilla's
 `SpawnerRenderer.submitEntityInSpawner`: `EntityRenderDispatcher.submit` of an entity that stands
 nowhere. `entity` is a `GuiEntity`, as a screen's `DrawContext::entity` takes.
 
@@ -550,18 +550,30 @@ draw.pop();
 
 - The entity's feet are at the pose's origin and it faces `+z`; it is lit by `draw.light()` (set
   it with `set_light`; `level_light` and `unlit` don't cover it), at the frame's partial tick, with
-  no hurt flash.
+  no overlay: a hurt or dying entity shows no red and a swelling creeper no white flash, though
+  its death turn and swell still pose it.
 - `GuiEntity::Kind { kind, data }` makes the entity from its type and saved fields, never adding
-  it to a level; the game keeps the few it made last, so the same one drawn every frame is made
-  once. `GuiEntity::Existing(handle)` draws a client entity as it is this frame, with its
-  position, rotations and hurt flash taken as zero.
+  it to a level; the game keeps each one while it is drawn, so every entity drawn each frame is
+  made once, however many there are. `GuiEntity::Existing(handle)` draws a client entity as it is
+  this frame, with its position and rotations taken as zero.
+- What it draws joins your draw's vertices by your draw's rules: when the frame's entity batch is
+  full nothing is made or drawn, and in a hand a renderer's or layer's `textured_quad` returns
+  false, as yours does.
 - It draws as in the world: a mod's `register_entity_renderers` renderer in place of its model,
   else the vanilla model and layers, then the `register_entity_layers` layers. Its name tag, score,
   leash, shadow and flames are not drawn, and `render_living_pre` and `render_living_post` are not
-  called for it. The ender dragon is not drawn.
-- An unknown or non-living type (or the dragon) is `GuiEntityError::UnknownType`, data naming
-  another type `BadData`, a gone handle `NoEntity`. A call from inside a renderer or layer that an
-  entity draw dispatched is `GuiEntityError::Nested`: one level is allowed.
+  called for it.
+- The ender dragon draws as vanilla's `EnderDragonRenderer` does, with `yRot` 0: its head points
+  to `-z`, the other way from a living mob's. Its body takes the draw's light; its eyes
+  (`RenderTypes.eyes`) and, while it dies, its death rays draw in the frame's additive pass after
+  the entities. Give `DragonPhase` in its data for a sitting or flying neck and `DragonDeathTime`
+  for a dying dragon (its body dissolves and the rays grow with the tick); a client dragon keeps
+  its healing beam to its nearest crystal. A block entity draw that draws a dragon is not kept. In a screen's scene or a hand, the eyes and rays draw with
+  the body's blending.
+- An unknown or non-living type is `GuiEntityError::UnknownType`, data naming another type
+  `BadData`, a gone handle (or a dragon's part) `NoEntity`. Entities nest: a renderer or layer
+  can draw other entities. Asking for an entity that is already being drawn (its renderer drawing
+  it again) is `GuiEntityError::Nested`, so a recursion ends at the first entity it repeats.
 
 ## Before and after a living entity draws
 

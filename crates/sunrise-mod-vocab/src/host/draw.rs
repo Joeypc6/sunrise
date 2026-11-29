@@ -738,27 +738,43 @@ pub trait BlockEntityDrawContext {
     /// The entity's feet are at the pose's origin and it faces `+z`, a block to a block unless
     /// the pose scales it. It is lit by [`Self::light`], the fixed light setting
     /// ([`Self::set_light`]; [`Self::level_light`] and [`Self::unlit`] do not cover it), at
-    /// the frame's [`Self::partial`] tick, with no overlay: no hurt flash.
+    /// the frame's [`Self::partial`] tick, with no overlay (`OverlayTexture.NO_OVERLAY`): no red
+    /// for a hurt or dying entity and no white flash for a swelling creeper, while its death turn
+    /// and swell still pose it.
     ///
     /// - [`GuiEntity::Kind`] makes the entity as [`DrawContext::entity`] does: never added to a
-    ///   level, loaded from `data`, and kept by `kind` and `data`, so drawing the same one every
-    ///   frame makes it once.
+    ///   level, loaded from `data`, and kept by `kind` and `data` while it is drawn, so each
+    ///   entity drawn every frame is made once, however many are drawn; one not drawn for 100
+    ///   game ticks is dropped, as kept block entity geometry is ([`Self::keep`]).
     /// - [`GuiEntity::Existing`] draws a client-level entity as it is this frame (its equipment,
-    ///   its walk), with its position, rotations and hurt flash taken as zero, as the spawner's
-    ///   display entity and a carried entity are.
+    ///   its walk, its hurt, death and swell, with no overlay), with its position and rotations
+    ///   taken as zero, as the spawner's display entity and a carried entity are.
     ///
     /// It is drawn as in the world, by a mod's `register_entity_renderers` renderer for its type
     /// in place of its model, else its vanilla model and layers, then the `register_entity_layers`
     /// layers. Its name tag, score text, leash, shadow and flames are not drawn, and no
-    /// `render_living_pre` or `render_living_post` hook is called for it. The ender dragon, which
-    /// has its own renderer outside the living ones, is not drawn.
+    /// `render_living_pre` or `render_living_post` hook is called for it. What it draws joins
+    /// this draw's: by this draw's room in the frame's entity batch (with none left, nothing is
+    /// made or drawn and it returns `Ok`), and in a first-person hand ([`HandDrawContext`]) by
+    /// the hand's rules, so a renderer's or layer's [`Self::textured_quad`] returns false there.
     ///
-    /// Returns [`GuiEntityError::UnknownType`] for a type that is unknown or not living, or the
-    /// dragon's, [`GuiEntityError::BadData`] for `data` naming another type or not loading as
-    /// this one, [`GuiEntityError::NoEntity`] for a stale or non-living handle, or the dragon's, and
-    /// [`GuiEntityError::Nested`] when called from inside a renderer or layer this draw itself
-    /// dispatched (one level is allowed); a refused call draws nothing. A client's call: nothing
-    /// is made or drawn unless a mod calls it.
+    /// The ender dragon draws through its own renderer, as `EnderDragonRenderer.submit` does: with
+    /// `yRot` 0, so its head points to `-z` (its model faces the other way from a living one's),
+    /// its body under this light (dissolving while it dies), its eyes (`RenderTypes.eyes`) and,
+    /// while it dies, its death rays (`RenderTypes.dragonRays`) in the frame's additive pass, and
+    /// an `Existing` dragon's healing beam to its nearest crystal. `data` may give its
+    /// `DragonPhase` (sitting or flying neck) and `DragonDeathTime` (dying, at that tick); an
+    /// `Existing` dragon is drawn as it is this frame. A block entity draw that draws a dragon is
+    /// not kept ([`Self::keep`]). Outside the world (a screen's scene, a hand) the eyes and rays
+    /// draw with the body's blending.
+    ///
+    /// Returns [`GuiEntityError::UnknownType`] for a type that is unknown or not living,
+    /// [`GuiEntityError::BadData`] for `data` naming another type or not loading as this one,
+    /// [`GuiEntityError::NoEntity`] for a stale or non-living handle (a dragon's part too), and
+    /// [`GuiEntityError::Nested`] when the entity is already being drawn: called from inside its
+    /// own draw, by its renderer or a layer, directly or through other entities' draws, so a
+    /// mod's recursion ends at the first entity it repeats. Other entities nest freely. A refused
+    /// call draws nothing. A client's call: nothing is made or drawn unless a mod calls it.
     fn entity(&mut self, entity: &GuiEntity) -> Result<(), GuiEntityError> {
         Err(GuiEntityError::Unavailable)
     }

@@ -4625,6 +4625,12 @@ impl crate::game::ClientGame<'_> {
                     self.entity_geometry(camera, alpha, billboard_frustum, entities, &mut additive)
                 });
             entities = built;
+            // `RenderTypes.eyes` and `dragonRays` quads a mod's draw submitted (an entity drawn in
+            // a block, `BlockEntityDrawContext::entity`) join the additive stream.
+            crate::game::native_block_entity_draw::route_additive_pass(
+                &mut entities,
+                &mut additive,
+            );
             static_block_entities = static_sections;
             visible_static_block_entity_sections = visible_static_sections;
             static_block_entity_stats = static_stats;

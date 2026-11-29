@@ -14,25 +14,30 @@
 //! `BlockEntityDrawContext::entity` draws the same entities in the world, under a
 //! block entity's, an entity renderer's or a hand's pose: vanilla's
 //! `SpawnerRenderer.submitEntityInSpawner`, `EntityRenderDispatcher.submit` of an
-//! entity that stands nowhere. It keeps its own entities and buffers, since the
-//! screen's are posed for their box.
-use super::native_block_entity_draw::BlockEntityDraw;
+//! entity that stands nowhere. It draws into the draw's own vertices by its budget and
+//! rules (a hand's too), keeps its own entities while they are drawn, since the
+//! screen's are posed for their box, and draws them with no overlay. The ender dragon
+//! draws there as `EnderDragonRenderer.submit` does: its body in the draw's vertices,
+//! its eyes and death rays in the frame's additive pass
+//! (`BlockEntityDraw::begin_additive_pass`).
+use super::native_block_entity_draw::{
+    ADDITIVE_PASS, BlockEntityDraw, KEPT_FOR, additive_pass_during, under_rules,
+};
 use super::stock_layer_mask::StockLayerMask;
 use crate::game::ClientGame;
 use crate::game::client_side::dragon_client::{DragonPreview, GuiDragonLook};
 use glam::{DVec3, Mat3, Mat4, Vec3};
 use mod_api::{GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView};
-use std::{
-    cell::{Cell, RefCell},
-    sync::Arc,
-};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 use sunrise_client::{hud::HudBatch, mesher::Vertex, mobs::render::FrameDraw};
 use sunrise_core::{
     geometry::Vec3 as Position,
     nbt::{Compound, JavaString, Tag},
 };
 use sunrise_gameplay_common::game::commands_common::Target;
-use sunrise_sim::mobs::Mob;
+use sunrise_gameplay_common::game::dragon_common::Dragon;
+use sunrise_level::fast_hash::FxHashMap;
+use sunrise_sim::mobs::{Mob, MobType};
 
 /// How many entities made for `GuiEntity::Kind` are kept: a mob page shows a
 /// few at once, and a learner's four models.
@@ -62,18 +67,75 @@ struct Scratch {
     eye_quads: Vec<SeenQuad>,
 }
 
-/// A world draw's entities made for `GuiEntity::Kind` and its vertex buffer.
+/// An entity a world draw (`BlockEntityDrawContext::entity`) made for `GuiEntity::Kind`. It is
+/// shared, so a draw nested in its own draw finds it borrowed, and the draw holding it keeps it
+/// when a nested draw sweeps the kept ones.
+struct WorldMade {
+    ty: Arc<MobType>,
+    data: Compound,
+    /// Game time it was last drawn.
+    used: i64,
+    mob: Rc<RefCell<Mob>>,
+}
+
+/// The entities world draws made for `GuiEntity::Kind`, by kind, each kept while it is drawn:
+/// as `KeptGeometry` keeps a block entity's geometry, one not drawn for `KEPT_FOR` ticks is
+/// dropped, so every entity drawn each frame is made once, however many there are.
 #[derive(Default)]
-struct WorldScratch {
-    made: Vec<Made>,
-    verts: Vec<Vertex>,
+struct WorldMadeEntities {
+    by_kind: FxHashMap<String, Vec<WorldMade>>,
+    /// Game time of the last sweep of what is no longer drawn.
+    swept: i64,
+}
+
+impl WorldMadeEntities {
+    /// Drops what was not drawn for `KEPT_FOR` ticks, once every `KEPT_FOR`.
+    fn sweep(&mut self, now: i64) {
+        if (now - self.swept).abs() >= KEPT_FOR {
+            self.swept = now;
+            self.by_kind.retain(|_, kept| {
+                kept.retain(|m| (now - KEPT_FOR..=now).contains(&m.used));
+                !kept.is_empty()
+            });
+        }
+    }
 }
 
 thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::default();
-    static WORLD: RefCell<WorldScratch> = RefCell::default();
-    /// A world entity draw is running on this thread: one its renderer starts is refused.
-    static IN_WORLD_DRAW: Cell<bool> = const { Cell::new(false) };
+    static WORLD: RefCell<WorldMadeEntities> = RefCell::default();
+    /// The client entities (by id) world draws on this thread are drawing, outermost first: one
+    /// drawn again inside its own draw is refused.
+    static DRAWING: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    /// The dragon's eyes and death rays a world draw adds after its body.
+    static DRAGON_ADDED: RefCell<Vec<Vertex>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Client entity `id` is being drawn by a world draw until this is dropped, even if a renderer
+/// panics.
+struct Drawing;
+
+impl Drawing {
+    fn enter(id: u32) -> Self {
+        DRAWING.with_borrow_mut(|drawing| drawing.push(id));
+        Self
+    }
+}
+
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        DRAWING.with_borrow_mut(|drawing| {
+            drawing.pop();
+        });
+    }
+}
+
+/// How a geometry run is lit, packed as a draw's light, and whether it is drawn in the world
+/// (`BlockEntityDrawContext::entity`) or in a screen (`DrawContext::entity`, a scene).
+#[derive(Clone, Copy)]
+struct Lit {
+    light: u32,
+    in_world: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -114,8 +176,8 @@ fn pose(mob: &mut Mob, (body, head, pitch, _): (f32, f32, f32, f32)) {
     mob.extra.model_scale = 0.0;
 }
 
-/// `mob` standing nowhere, as `submitEntityInSpawner` draws the spawner's display entity and
-/// Carry On its carried one: at the origin, facing `+z`, not hurt.
+/// `mob` standing nowhere, as `submitEntityInSpawner` draws the spawner's display entity: at the
+/// origin, facing `+z`. Its hurt, death and swell stay: the draw takes them with no overlay.
 fn stand_still(mob: &mut Mob) {
     mob.position = Position::ZERO;
     mob.previous = Position::ZERO;
@@ -127,7 +189,6 @@ fn stand_still(mob: &mut Mob) {
     mob.previous_head_yaw = 0.0;
     mob.head_pitch = 0.0;
     mob.previous_head_pitch = 0.0;
-    mob.hurt_time = 0;
 }
 
 /// The matrix that turns normals under `pose` (`PoseStack.Pose.normal`): its linear part's
@@ -156,15 +217,6 @@ fn posed_vertex(mut v: Vertex, pose: Mat4, normals: Mat3) -> Vertex {
         v.normal = [n[0], n[1], n[2], w];
     }
     v
-}
-
-/// Clears [`IN_WORLD_DRAW`] when the world draw ends, even if a renderer panics.
-struct WorldDrawDone;
-
-impl Drop for WorldDrawDone {
-    fn drop(&mut self) {
-        IN_WORLD_DRAW.set(false);
-    }
 }
 
 /// `EnderDragonRenderer` turns by `-yRot` where a living renderer turns by `180 - yBodyRot`.
@@ -314,8 +366,14 @@ impl ClientGame<'_> {
 
     /// `BlockEntityDrawContext::entity`: `entity` drawn through its type's renderer under
     /// `draw`'s pose (`SpawnerRenderer.submitEntityInSpawner`), its feet at the pose's origin,
-    /// facing `+z`, lit by `draw`'s fixed light at the frame's partial tick. One level deep: a
-    /// renderer or layer this draw dispatched that draws an entity again is refused.
+    /// facing `+z`, lit by `draw`'s fixed light at the frame's partial tick, with no overlay; the
+    /// dragon through `EnderDragonRenderer`, its eyes and death rays in the additive pass.
+    ///
+    /// It draws into `draw`'s vertices by `draw`'s rules: the renderers and layers it dispatches
+    /// get draws that keep its batch budget and, in a hand, its refusal of dynamic-texture
+    /// quads. With no room left in the batch nothing is made or drawn. An entity drawn again
+    /// inside its own draw (its renderer or a layer drawing it) is refused, so a mod's recursion
+    /// ends at the first entity it repeats.
     #[inline(always)]
     pub(in crate::game) fn native_draw_world_entity(
         &self,
@@ -326,61 +384,174 @@ impl ClientGame<'_> {
         if self.common.is_logical_server() {
             return Err(GuiEntityError::Unavailable);
         }
-        if IN_WORLD_DRAW.replace(true) {
-            return Err(GuiEntityError::Nested);
+        // A full batch leaves the rest of every draw out: no work for what can't be drawn.
+        if !draw.quad_scope().has_room() {
+            return Ok(());
         }
-        let _done = WorldDrawDone;
-        let mut scratch = WORLD.with_borrow_mut(std::mem::take);
-        let result = self.draw_world_entity_with(draw, entity, &mut scratch);
-        WORLD.with_borrow_mut(|kept| *kept = scratch);
-        result
-    }
-
-    #[inline(always)]
-    fn draw_world_entity_with(
-        &self,
-        draw: &mut BlockEntityDraw<'_>,
-        entity: &GuiEntity,
-        scratch: &mut WorldScratch,
-    ) -> Result<(), GuiEntityError> {
-        let WorldScratch { made, verts } = scratch;
-        let mut existing;
-        let mob = match entity {
-            GuiEntity::Kind { kind, data } => {
-                let at = self.made_entity(made, kind, data)?;
-                let mob = &mut made[at].mob;
-                stand_still(mob);
-                &*mob
-            }
-            GuiEntity::Existing(handle) => {
-                existing = self.existing_gui_entity(*handle)?;
-                stand_still(&mut existing);
-                &existing
-            }
-            // An entity a later API adds is one this game can't name.
-            _ => return Err(GuiEntityError::UnknownType),
-        };
-        verts.clear();
-        self.mob_geometry_lit(
-            mob,
-            draw.view().partial_tick,
-            DVec3::ZERO,
-            Some(draw.view()),
-            draw.light(),
-            true,
-            verts,
-        );
+        let rules = draw.submit_rules();
+        let light = draw.light();
+        let start = draw.vertices_len();
+        // Drawn straight into the draw's vertices, so the budget counts what it holds, and
+        // posed after: the geometry is made around the entity's feet.
+        let mut out = std::mem::take(draw.vertices_mut());
+        let mut added = false;
+        // A dragon drawn by a renderer this draw dispatched adds to the additive pass too.
+        let (drawn, nested_added) = additive_pass_during(|| {
+            under_rules(rules, || {
+                self.world_entity_geometry(entity, draw.view(), light, &mut out, &mut added)
+            })
+        });
+        *draw.vertices_mut() = out;
+        drawn?;
+        if added || nested_added {
+            draw.begin_additive_pass();
+        }
         let pose = draw.pose();
         let normals = normal_matrix(pose);
-        let mut scope = draw.quad_scope();
-        for q in verts.as_chunks::<4>().0 {
-            let posed: [Vertex; 4] = std::array::from_fn(|i| posed_vertex(q[i], pose, normals));
-            // Past the frame's entity batch the rest is left out, as every draw's is.
-            if !scope.submit_quad(posed) {
-                break;
+        for v in &mut draw.vertices_mut()[start..] {
+            *v = posed_vertex(*v, pose, normals);
+        }
+        // The run is made whole: what passed the batch, or a pose that is not finite made not
+        // finite, is left out, as every draw's is.
+        draw.quad_scope().retain_valid_since(start);
+        Ok(())
+    }
+
+    /// `entity`'s geometry around its feet, at the origin facing `+z`, seen in `view` and lit by
+    /// `light`, added to `out`; the dragon's eyes and rays tagged for the additive pass
+    /// (`added`). Refused with nothing added.
+    #[inline(always)]
+    fn world_entity_geometry(
+        &self,
+        entity: &GuiEntity,
+        view: &mod_api::WorldRenderView<'_>,
+        light: u32,
+        out: &mut Vec<Vertex>,
+        added: &mut bool,
+    ) -> Result<(), GuiEntityError> {
+        let partial = view.partial_tick;
+        match entity {
+            // The dragon lives outside the mob list and draws through `EnderDragonRenderer`,
+            // its `yRot` 0 as the display entity's.
+            GuiEntity::Kind { kind, data } if kind.as_str() == DRAGON => {
+                let preview = dragon_preview_from_data(data)?;
+                *added = self.world_dragon_geometry(preview, None, partial, light, out);
             }
+            GuiEntity::Kind { kind, data } => {
+                let made = self.world_made_entity(kind, data, view.game_time)?;
+                // Borrowed: it is being drawn, and this draw is inside its own.
+                let Ok(mut mob) = made.try_borrow_mut() else {
+                    return Err(GuiEntityError::Nested);
+                };
+                stand_still(&mut mob);
+                self.world_mob_geometry(&mob, view, light, out);
+            }
+            GuiEntity::Existing(handle) => match self.native_entity_read_target(*handle) {
+                Some(Target::Dragon(id)) => {
+                    let dragon = self
+                        .common
+                        .entities
+                        .dragon
+                        .as_ref()
+                        .filter(|d| d.id == id)
+                        .ok_or(GuiEntityError::NoEntity)?;
+                    let preview = DragonPreview::from_dragon(dragon);
+                    *added = self.world_dragon_geometry(preview, Some(dragon), partial, light, out);
+                }
+                Some(target) => {
+                    let mut mob = self.existing_gui_mob(target)?;
+                    if DRAWING.with_borrow(|drawing| drawing.contains(&mob.id)) {
+                        return Err(GuiEntityError::Nested);
+                    }
+                    let _drawing = Drawing::enter(mob.id);
+                    stand_still(&mut mob);
+                    self.world_mob_geometry(&mob, view, light, out);
+                }
+                None => return Err(GuiEntityError::NoEntity),
+            },
+            // An entity a later API adds is one this game can't name.
+            _ => return Err(GuiEntityError::UnknownType),
         }
         Ok(())
+    }
+
+    /// A living `mob`'s world draw: as the world draws it, with no overlay
+    /// (`OverlayTexture.NO_OVERLAY`: no hurt or dying red, no swelling creeper's flash).
+    #[inline(always)]
+    fn world_mob_geometry(
+        &self,
+        mob: &Mob,
+        view: &mod_api::WorldRenderView<'_>,
+        light: u32,
+        out: &mut Vec<Vertex>,
+    ) {
+        let lit = Lit {
+            light,
+            in_world: true,
+        };
+        sunrise_client::mobs::render::without_overlay(|| {
+            self.mob_geometry_lit(mob, view.partial_tick, DVec3::ZERO, Some(view), lit, out);
+        });
+    }
+
+    /// The dragon's world draw (`posed_dragon_geometry`): its body into `out`, then its eyes and
+    /// death rays tagged [`ADDITIVE_PASS`]. True when any were added.
+    #[inline(always)]
+    fn world_dragon_geometry(
+        &self,
+        preview: DragonPreview,
+        existing: Option<&Dragon>,
+        partial: f32,
+        light: u32,
+        out: &mut Vec<Vertex>,
+    ) -> bool {
+        DRAGON_ADDED.with_borrow_mut(|added| {
+            added.clear();
+            self.posed_dragon_geometry(preview, existing, partial, light, out, added);
+            out.extend(added.iter().map(|v| Vertex {
+                layer: v.layer | ADDITIVE_PASS,
+                ..*v
+            }));
+            !added.is_empty()
+        })
+    }
+
+    /// The entity of `kind` loaded from `data` a world draw keeps, made now when none is kept
+    /// (or its type was replaced by a resource reload), marked drawn at game time `now`.
+    fn world_made_entity(
+        &self,
+        kind: &str,
+        data: &Compound,
+        now: i64,
+    ) -> Result<Rc<RefCell<Mob>>, GuiEntityError> {
+        let types = self.common.res.mob_types();
+        let ty = types.get(kind).ok_or(GuiEntityError::UnknownType)?;
+        let kept = WORLD.with_borrow_mut(|world| {
+            world.sweep(now);
+            let made = world
+                .by_kind
+                .get_mut(kind)?
+                .iter_mut()
+                .find(|m| m.data == *data && Arc::ptr_eq(&m.ty, ty))?;
+            made.used = now;
+            Some(made.mob.clone())
+        });
+        if let Some(mob) = kept {
+            return Ok(mob);
+        }
+        let mob = Rc::new(RefCell::new(self.new_gui_entity(kind, data)?));
+        WORLD.with_borrow_mut(|world| {
+            let kept = world.by_kind.entry(kind.to_owned()).or_default();
+            // A type a resource reload replaced leaves its entities behind.
+            kept.retain(|m| Arc::ptr_eq(&m.ty, ty));
+            kept.push(WorldMade {
+                ty: ty.clone(),
+                data: data.clone(),
+                used: now,
+                mob: mob.clone(),
+            });
+        });
+        Ok(mob)
     }
 
     /// The index in `made` of the entity of `kind` loaded from `data`, made
@@ -520,24 +691,27 @@ impl ClientGame<'_> {
         explicit_view: Option<&mod_api::WorldRenderView<'_>>,
         out: &mut Vec<Vertex>,
     ) {
-        self.mob_geometry_lit(mob, partial, camera, explicit_view, FULL_BRIGHT, false, out);
+        let lit = Lit {
+            light: FULL_BRIGHT,
+            in_world: false,
+        };
+        self.mob_geometry_lit(mob, partial, camera, explicit_view, lit, out);
     }
 
-    /// `mob`'s geometry around `camera`, as the world draws it, lit by `light`: in a screen
-    /// (`in_world` false) custom entity model animations see `is_in_gui`, and the stock layers
-    /// only the world shows (stuck arrows, the spin attack) are left out.
+    /// `mob`'s geometry around `camera`, as the world draws it, lit by `lit.light`: in a screen
+    /// (`lit.in_world` false) custom entity model animations see `is_in_gui`, and the stock
+    /// layers only the world shows (stuck arrows, the spin attack) are left out.
     #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
     fn mob_geometry_lit(
         &self,
         mob: &Mob,
         partial: f32,
         camera: DVec3,
         explicit_view: Option<&mod_api::WorldRenderView<'_>>,
-        light: u32,
-        in_world: bool,
+        lit: Lit,
         out: &mut Vec<Vertex>,
     ) {
+        let Lit { light, in_world } = lit;
         let is_player = &*mob.kind.id == "minecraft:player";
         let resolved = self.entity_layers(mob);
         let added = resolved.layers;
@@ -753,23 +927,6 @@ mod tests {
         assert_eq!(squashed.normal, [0, 0, 0, -127]);
     }
 
-    /// The flag that refuses an entity draw from inside one is cleared when the draw ends, and
-    /// when a renderer it dispatched panics.
-    #[test]
-    fn the_nested_draw_flag_clears_when_the_draw_ends_or_unwinds() {
-        assert!(!IN_WORLD_DRAW.get());
-        IN_WORLD_DRAW.set(true);
-        drop(WorldDrawDone);
-        assert!(!IN_WORLD_DRAW.get());
-        let unwound = std::panic::catch_unwind(|| {
-            IN_WORLD_DRAW.set(true);
-            let _done = WorldDrawDone;
-            panic!("a renderer panics");
-        });
-        assert!(unwound.is_err());
-        assert!(!IN_WORLD_DRAW.get());
-    }
-
     /// Sky light 12 and block light 5, packed as a draw's light is.
     const WORLD_LIGHT: u32 = (12 * 16) | ((5 * 16) << 8);
 
@@ -787,30 +944,69 @@ mod tests {
 
     /// The lowest and highest z of `vertices`.
     fn z_extent(vertices: &[Vertex]) -> (f32, f32) {
+        axis_extent(vertices, 2)
+    }
+
+    /// The lowest and highest coordinate `axis` of `vertices`.
+    fn axis_extent(vertices: &[Vertex], axis: usize) -> (f32, f32) {
         vertices
             .iter()
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
-                (lo.min(v.pos[2]), hi.max(v.pos[2]))
+                (lo.min(v.pos[axis]), hi.max(v.pos[axis]))
             })
+    }
+
+    /// The entities world draws keep, by identity.
+    fn world_made_kept() -> Vec<*const RefCell<Mob>> {
+        let mut kept: Vec<_> = WORLD.with_borrow(|world| {
+            world
+                .by_kind
+                .values()
+                .flatten()
+                .map(|m| Rc::as_ptr(&m.mob))
+                .collect()
+        });
+        kept.sort();
+        kept
+    }
+
+    /// Whether `v` carries the hurt or dying red (overlay 1) or a white flash (16 to 31).
+    fn overlaid(v: &Vertex) -> bool {
+        matches!(v.layer & 0xffff, 1 | 16..=31)
+    }
+
+    /// The prepared data a world draw's game boots from.
+    fn world_draw_root() -> std::path::PathBuf {
+        crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::STREAMING_INPUTS,
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+            &["entity-models.json", "gameplay-facts.json"],
+        ])
     }
 
     /// `BlockEntityDrawContext::entity` (#5275) draws a zombie and a cow through their renderers
     /// into the draw's vertices, as `SpawnerRenderer.submitEntityInSpawner` does: feet on the
     /// pose's origin, at the draw's light, the cow facing +z, a moved pose moving the same
-    /// vertices and a turned one turning them with their normals; each made once. A client
-    /// entity draws at the pose, not where it stands. Unknown, non-living and dragon types, data
-    /// of another type, a gone handle and a draw from inside an entity draw are refused with
-    /// nothing drawn.
+    /// vertices and a turned one turning them with their normals; each made once, and twelve
+    /// distinct zombies drawn in turn are each made once too. A hurt and dying zombie and a
+    /// swelling creeper draw with no red and no white flash while their death turn and swell
+    /// still pose them and their state stays. A client entity draws at the pose, not where it
+    /// stands. Unknown and non-living types, data of another type and a gone handle are refused
+    /// with nothing drawn. (The dragon draws:
+    /// `a_world_draw_draws_the_ender_dragon_with_its_eyes_added`.) In a fresh process: the game
+    /// it boots publishes process-wide tables.
     #[test]
     #[ignore = "daily"]
     fn a_world_draw_draws_mobs_through_their_renderers_under_the_pose() {
-        let root = crate::prepared_test_root::prepared_root(&[
-            sunrise_core::prepared_test_support::STREAMING_INPUTS,
-            sunrise_core::prepared_test_support::SERVER_INPUTS,
-            &["entity-models.json", "gameplay-facts.json"],
-        ]);
+        if crate::game::native_entity_refs::tests::run_fresh_cases(
+            "game::client_side::gui_entity::tests::a_world_draw_draws_mobs_through_their_renderers_under_the_pose",
+            "SUNRISE_WORLD_ENTITY_MOBS_CHILD",
+            &["mobs"],
+        ) {
+            return;
+        }
         crate::game::native_entity_refs::tests::with_game_role_client(
-            root,
+            world_draw_root(),
             sunrise_gameplay_common::game::execution_role::ExecutionRole::Client,
             |game| {
                 let zombie = GuiEntity::kind("minecraft:zombie");
@@ -866,9 +1062,51 @@ mod tests {
                 }
                 assert!(shaded > 0, "a living model's faces carry shading normals");
                 // Drawn again and again, the zombie and the cow are each made once.
-                assert_eq!(WORLD.with_borrow(|world| world.made.len()), 2);
+                let two = world_made_kept();
+                assert_eq!(two.len(), 2);
+                // Twelve distinct zombies drawn in turn, twice: each is made once and kept.
+                let numbered: Vec<GuiEntity> = (0..12)
+                    .map(|i| {
+                        let mut data = Compound::new();
+                        data.insert("Health".into(), Tag::Float((1.0 + i as f32).to_bits()));
+                        GuiEntity::with_data("minecraft:zombie", data)
+                    })
+                    .collect();
+                for entity in &numbered {
+                    assert_eq!(drawn_in_world(game, entity, Mat4::IDENTITY).0, Ok(()));
+                }
+                let fourteen = world_made_kept();
+                assert_eq!(fourteen.len(), 14);
+                assert!(two.iter().all(|m| fourteen.contains(m)));
+                for entity in &numbered {
+                    assert_eq!(drawn_in_world(game, entity, Mat4::IDENTITY).0, Ok(()));
+                }
+                assert_eq!(world_made_kept(), fourteen, "none made again");
 
-                for kind in ["minecraft:item", "minecraft:ender_dragon", "nomod:nothing"] {
+                // Hurt and dying: no red, the death turn still laid on the model.
+                let mut hurt = Compound::new();
+                hurt.insert("HurtTime".into(), Tag::Short(10));
+                hurt.insert("DeathTime".into(), Tag::Short(15));
+                let dying = GuiEntity::with_data("minecraft:zombie", hurt.clone());
+                let (result, fallen) = drawn_in_world(game, &dying, Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                assert_eq!(fallen.len(), at_origin.len());
+                assert!(!fallen.iter().any(overlaid), "no hurt or dying red");
+                let standing = axis_extent(&at_origin, 1).1;
+                let lying = axis_extent(&fallen, 1).1;
+                assert!(lying < standing - 0.5, "the death turn: {lying} {standing}");
+                let made = WORLD.with_borrow(|world| {
+                    world.by_kind["minecraft:zombie"]
+                        .iter()
+                        .find(|m| m.data == hurt)
+                        .map(|m| {
+                            let mob = m.mob.borrow();
+                            (mob.hurt_time, mob.death_time)
+                        })
+                });
+                assert_eq!(made, Some((10, 15)), "its hurt and death stay");
+
+                for kind in ["minecraft:item", "nomod:nothing"] {
                     let (result, vertices) =
                         drawn_in_world(game, &GuiEntity::kind(kind), Mat4::IDENTITY);
                     assert_eq!(result, Err(GuiEntityError::UnknownType), "{kind}");
@@ -879,12 +1117,6 @@ mod tests {
                 let mislabelled = GuiEntity::with_data("minecraft:zombie", other);
                 let (result, vertices) = drawn_in_world(game, &mislabelled, Mat4::IDENTITY);
                 assert_eq!(result, Err(GuiEntityError::BadData));
-                assert!(vertices.is_empty());
-                // As a renderer this draw dispatched would ask.
-                IN_WORLD_DRAW.set(true);
-                let (result, vertices) = drawn_in_world(game, &zombie, Mat4::IDENTITY);
-                IN_WORLD_DRAW.set(false);
-                assert_eq!(result, Err(GuiEntityError::Nested));
                 assert!(vertices.is_empty());
 
                 let (client, _server) = sunrise_protocol::connection::Pipe::pair();
@@ -916,6 +1148,39 @@ mod tests {
                     }),
                     "a client zombie drawn at the pose, not where it stands"
                 );
+
+                // A swelling client creeper: no white flash, its swell still growing the model.
+                let (result, still) =
+                    drawn_in_world(game, &GuiEntity::kind("minecraft:creeper"), Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                game.spawn_entity(22, "minecraft:creeper", [90.5, 64.0, -40.5], [0.0; 3]);
+                // At the draw's partial tick 0: 15 / 28 of the fuse, OverlayTexture.u 8.
+                game.common.entities.mobs.for_each_mut(|m| {
+                    if m.id == 22 {
+                        m.previous_swell = 15;
+                        m.swell = 16;
+                    }
+                });
+                let creeper = game.entity(22).expect("tracked creeper handle");
+                let (result, swollen) =
+                    drawn_in_world(game, &GuiEntity::existing(creeper), Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                assert_eq!(swollen.len(), still.len());
+                assert!(!swollen.iter().any(overlaid), "no white flash");
+                let (still_lo, still_hi) = axis_extent(&still, 0);
+                let (swollen_lo, swollen_hi) = axis_extent(&swollen, 0);
+                assert!(
+                    swollen_hi - swollen_lo > still_hi - still_lo + 0.005,
+                    "the swell grows it: {swollen_lo}..{swollen_hi} {still_lo}..{still_hi}"
+                );
+                let swell = game
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.id == 22)
+                    .map(|m| (m.previous_swell, m.swell));
+                assert_eq!(swell, Some((15, 16)), "its swell stays");
                 game.remove_entity(21);
                 let (result, vertices) =
                     drawn_in_world(game, &GuiEntity::existing(tracked), Mat4::IDENTITY);
@@ -923,6 +1188,460 @@ mod tests {
                 assert!(vertices.is_empty());
             },
         );
+    }
+
+    /// The world frame moves the quads a draw tagged for the additive pass into its additive
+    /// stream, untagged, and leaves each in place as a quad of no area, so offsets counted into
+    /// the entity vertices stay right. With no draw having begun an additive pass, nothing is
+    /// read: a tagged quad stays where it is.
+    #[test]
+    fn the_world_frame_moves_a_draws_additive_quads_to_the_additive_stream() {
+        use crate::game::native_block_entity_draw::route_additive_pass;
+        // A pass an earlier test on this thread began is looked at and done with.
+        route_additive_pass(&mut [], &mut Vec::new());
+        let body = face(0.0, 0, 0.25, false);
+        let mut eye = face(1.0, 0, 0.5, false);
+        for v in &mut eye {
+            v.layer = 2 | ADDITIVE_PASS;
+        }
+        let mut frame: Vec<Vertex> = body.into_iter().chain(eye).collect();
+        let mut additive = Vec::new();
+        route_additive_pass(&mut frame, &mut additive);
+        assert!(additive.is_empty());
+        assert!(frame[4..].iter().all(|v| v.layer == 2 | ADDITIVE_PASS));
+
+        let mut draw = crate::game::client_side::native_block_entity_draw::tests::draw();
+        draw.begin_additive_pass();
+        route_additive_pass(&mut frame, &mut additive);
+        assert_eq!(additive.len(), 4);
+        for (moved, was) in additive.iter().zip(&eye) {
+            assert_eq!((moved.pos, moved.uv, moved.layer), (was.pos, was.uv, 2));
+        }
+        assert_eq!(frame.len(), 8);
+        for (kept, was) in frame.iter().zip(&body) {
+            assert_eq!(
+                (kept.pos, kept.uv, kept.layer),
+                (was.pos, was.uv, was.layer)
+            );
+        }
+        assert!(
+            frame[4..]
+                .iter()
+                .all(|v| v.pos == eye[0].pos && v.layer == 2),
+            "the moved quad stays as one of no area"
+        );
+        // Looked at once: the next frame reads nothing until a draw begins a pass again.
+        let mut again = vec![eye[0]; 4];
+        route_additive_pass(&mut again, &mut additive);
+        assert_eq!(additive.len(), 4);
+        assert!(again.iter().all(|v| v.layer == 2 | ADDITIVE_PASS));
+    }
+
+    /// `BlockEntityDrawContext::entity` (#5275) draws the ender dragon as
+    /// `EnderDragonRenderer.submit` does: its body under the draw's pose and light, then its eyes
+    /// (`RenderTypes.eyes`, full bright, marked for improved transparency) tagged for the
+    /// frame's additive pass. Its `yRot` is 0, so its head points to `-z` and a half turn takes
+    /// it to `+z`; a moved pose moves body and eyes alike. Alive, it has no death rays and its
+    /// body does not dissolve; with a `DragonDeathTime` its body dissolves and its rays
+    /// (`RenderTypes.dragonRays`) join the additive pass. A client dragon draws at the pose, not
+    /// where it flies; its part, a gone dragon and data of another type are refused. In a fresh
+    /// process: the game it boots publishes process-wide tables.
+    #[test]
+    #[ignore = "daily"]
+    fn a_world_draw_draws_the_ender_dragon_with_its_eyes_added() {
+        use sunrise_client::gfx::{DISSOLVE_OVERLAY, DRAGON_RAYS_OVERLAY, OIT_ENTITY};
+        if crate::game::native_entity_refs::tests::run_fresh_cases(
+            "game::client_side::gui_entity::tests::a_world_draw_draws_the_ender_dragon_with_its_eyes_added",
+            "SUNRISE_WORLD_ENTITY_DRAGON_CHILD",
+            &["dragon"],
+        ) {
+            return;
+        }
+        crate::game::native_entity_refs::tests::with_game_role_client(
+            world_draw_root(),
+            sunrise_gameplay_common::game::execution_role::ExecutionRole::Client,
+            |game| {
+                let added = |v: &Vertex| v.layer & ADDITIVE_PASS != 0;
+                let dragon = GuiEntity::kind(DRAGON);
+                let (result, drawn) = drawn_in_world(game, &dragon, Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                let first_eye = drawn.iter().position(added).expect("the eyes are drawn");
+                assert!(first_eye > 0, "the body is drawn first");
+                let (body, eyes) = drawn.split_at(first_eye);
+                assert!(eyes.iter().all(added), "the additive pass follows the body");
+                assert!(body.iter().all(|v| v.light == WORLD_LIGHT));
+                assert!(
+                    body.iter()
+                        .all(|v| v.layer & 0xffff != DISSOLVE_OVERLAY && v.layer & 0xffff != 1),
+                    "alive and not hurt: no dissolve, no hurt flash"
+                );
+                assert!(
+                    eyes.iter().all(|v| v.light == FULL_BRIGHT
+                        && v.layer & 0xffff == 2
+                        && v.layer & OIT_ENTITY != 0),
+                    "RenderTypes.eyes: full bright, marked for improved transparency"
+                );
+                assert!(
+                    !drawn
+                        .iter()
+                        .any(|v| v.layer & 0xffff == DRAGON_RAYS_OVERLAY),
+                    "no death rays while alive"
+                );
+
+                // yRot 0: the head points to -z and the tail to +z; a half turn swaps them.
+                let model = game.client.dragon_model.as_ref().expect("dragon model");
+                let mean_z = |v: &[Vertex], part: &str| {
+                    let r = part_vertex_range(model, part);
+                    v[r.clone()].iter().map(|v| v.pos[2]).sum::<f32>() / r.len() as f32
+                };
+                assert!(mean_z(body, "head") < 0.0, "{}", mean_z(body, "head"));
+                assert!(mean_z(body, "tail11") > 0.0, "{}", mean_z(body, "tail11"));
+                let half_turn = Mat4::from_rotation_y(std::f32::consts::PI);
+                let (result, turned) = drawn_in_world(game, &dragon, half_turn);
+                assert_eq!(result, Ok(()));
+                assert_eq!(turned.len(), drawn.len());
+                assert!(mean_z(&turned[..], "head") > 0.0);
+                let by = Vec3::new(3.0, 1.0, -2.0);
+                let (result, moved) = drawn_in_world(game, &dragon, Mat4::from_translation(by));
+                assert_eq!(result, Ok(()));
+                assert_eq!(moved.len(), drawn.len());
+                for (a, b) in drawn.iter().zip(&moved) {
+                    let d = Vec3::from_array(b.pos) - Vec3::from_array(a.pos);
+                    assert!((d - by).length() < 1e-3, "{d}");
+                    assert_eq!((a.uv, a.layer, a.light), (b.uv, b.layer, b.light));
+                }
+
+                // Dying: the body dissolves and the death rays join the additive pass.
+                let mut dying = Compound::new();
+                dying.insert("DragonDeathTime".into(), Tag::Int(100));
+                let (result, died) =
+                    drawn_in_world(game, &GuiEntity::with_data(DRAGON, dying), Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                let first_added = died.iter().position(added).expect("eyes and rays");
+                assert!(
+                    died[..first_added]
+                        .iter()
+                        .any(|v| v.layer & 0xffff == DISSOLVE_OVERLAY),
+                    "entityCutoutDissolve while dying"
+                );
+                let rays = died[first_added..]
+                    .iter()
+                    .filter(|v| v.layer & 0xffff == DRAGON_RAYS_OVERLAY)
+                    .count();
+                assert!(rays > 0 && rays % 4 == 0, "death rays: {rays}");
+                assert!(died[first_added..].iter().all(added));
+
+                let mut other = Compound::new();
+                other.insert("id".into(), Tag::String("minecraft:zombie".into()));
+                let (result, vertices) =
+                    drawn_in_world(game, &GuiEntity::with_data(DRAGON, other), Mat4::IDENTITY);
+                assert_eq!(result, Err(GuiEntityError::BadData));
+                assert!(vertices.is_empty());
+
+                let (client, _server) = sunrise_protocol::connection::Pipe::pair();
+                game.connect_local(client, "WorldDragonTest").unwrap();
+                let remote = game.client.remote.as_mut().unwrap();
+                remote.logged_in = true;
+                remote.entity_id = 7;
+                remote.profile = 42;
+                game.common.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                    game.common.motion,
+                    Position::ZERO,
+                ));
+                game.spawn_entity(15, DRAGON, [100.5, 80.0, -40.5], [90.0, 0.0, 90.0]);
+                let tracked = game.entity(15).expect("tracked dragon handle");
+                let part = game.entity(16).expect("dragon part handle");
+                let (result, existing) =
+                    drawn_in_world(game, &GuiEntity::existing(tracked), Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                assert!(existing.iter().any(added));
+                assert!(
+                    existing
+                        .iter()
+                        .all(|v| Vec3::from_array(v.pos).length() < 16.0),
+                    "a client dragon drawn at the pose, not where it flies"
+                );
+                let (result, vertices) =
+                    drawn_in_world(game, &GuiEntity::existing(part), Mat4::IDENTITY);
+                assert_eq!(result, Err(GuiEntityError::NoEntity));
+                assert!(vertices.is_empty());
+                game.remove_entity(15);
+                let (result, vertices) =
+                    drawn_in_world(game, &GuiEntity::existing(tracked), Mat4::IDENTITY);
+                assert_eq!(result, Err(GuiEntityError::NoEntity));
+                assert!(vertices.is_empty());
+            },
+        );
+    }
+
+    /// A quad a block wide at the origin, as a renderer draws it.
+    const MARK: [[f32; 3]; 4] = [
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ];
+    /// A quad a block wide, three blocks up, as the cow's layer draws it.
+    const LAYER_MARK: [[f32; 3]; 4] = [
+        [0.0, 4.0, 0.0],
+        [0.0, 3.0, 0.0],
+        [1.0, 3.0, 0.0],
+        [1.0, 4.0, 0.0],
+    ];
+    const UNIT_UV: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+
+    /// What the registered zombie renderer's calls returned, each time it was asked:
+    /// `textured_quad`, `quad`, `entity` of a cow, `entity` of a zombie (itself).
+    type RendererCall = (
+        bool,
+        bool,
+        Result<(), GuiEntityError>,
+        Result<(), GuiEntityError>,
+    );
+
+    /// The zombie's registered renderer: a dynamic-texture quad and a stone quad at `MARK`,
+    /// then a cow, then a zombie, recording what each returned.
+    struct NestingRenderer {
+        render_type: std::sync::Arc<std::sync::Mutex<Option<mod_api::RenderTypeRef>>>,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<RendererCall>>>,
+    }
+
+    impl mod_api::EntityRenderer for NestingRenderer {
+        fn submit(
+            &self,
+            _: &mod_api::EntityRenderState,
+            draw: &mut dyn mod_api::BlockEntityDrawContext,
+        ) -> Result<(), String> {
+            let render_type = self.render_type.lock().unwrap().expect("render type set");
+            let textured = draw.textured_quad(render_type, MARK, UNIT_UV, 0xFF_FF_FF);
+            let plain = draw.quad("block/stone", MARK, [0.0, 0.0, 16.0, 16.0], 0xFF_FF_FF);
+            let cow = draw.entity(&GuiEntity::kind("minecraft:cow"));
+            let itself = draw.entity(&GuiEntity::kind("minecraft:zombie"));
+            self.calls
+                .lock()
+                .unwrap()
+                .push((textured, plain, cow, itself));
+            Ok(())
+        }
+    }
+
+    /// The cow's added layer: a stone quad at `LAYER_MARK`, counting its calls.
+    struct MarkLayer(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl mod_api::EntityRenderLayer for MarkLayer {
+        fn submit(
+            &self,
+            _: &mod_api::EntityRenderState,
+            _: Option<&dyn mod_api::FrameModel>,
+            draw: &mut dyn mod_api::BlockEntityDrawContext,
+            _: &mut dyn mod_api::StockLayerDraw,
+        ) -> Result<(), String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            draw.quad(
+                "block/stone",
+                LAYER_MARK,
+                [0.0, 0.0, 16.0, 16.0],
+                0xFF_FF_FF,
+            );
+            Ok(())
+        }
+    }
+
+    struct NestingMod {
+        renderer: std::sync::Arc<dyn mod_api::EntityRenderer>,
+        layer: std::sync::Arc<dyn mod_api::EntityRenderLayer>,
+    }
+
+    use mod_api::Hooks;
+
+    #[mod_api::__subscriptions]
+    impl Hooks for NestingMod {
+        fn register_entity_renderers(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::RegisterEntityRenderersEvent<'_>,
+        ) {
+            event
+                .renderers
+                .register("minecraft:zombie".into(), self.renderer.clone());
+        }
+        fn register_entity_layers(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::RegisterEntityLayersEvent<'_>,
+        ) {
+            event
+                .layers
+                .add(
+                    mod_api::LayerTarget::Entity("minecraft:cow".into()),
+                    self.layer.clone(),
+                )
+                .unwrap();
+        }
+    }
+
+    /// Whether some quad of `vertices` stands at `corners`.
+    fn has_quad_at(vertices: &[Vertex], corners: [[f32; 3]; 4]) -> bool {
+        vertices
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|q| std::array::from_fn::<_, 4, _>(|i| q[i].pos) == corners)
+    }
+
+    /// `BlockEntityDrawContext::entity` (#5275) of a zombie with a registered renderer: the
+    /// renderer draws in place of its model, from a real registered callback, and nests a cow
+    /// whose added layer draws too, while the zombie drawn inside its own draw is refused
+    /// (`Nested`). The renderer and the cow keep the destination's rules: in the world its
+    /// dynamic-texture quad draws, in a first-person hand it is refused as the hand's own are;
+    /// with room for two quads left in the batch the renderer's two quads fill it and the cow
+    /// makes nothing, its layer not asked; with none left the renderer is not asked at all. In a
+    /// fresh process: the mods, their renderer tables and the game publish process-wide state.
+    #[test]
+    #[ignore = "daily"]
+    fn a_world_draw_keeps_the_draws_rules_through_a_registered_renderer_and_what_it_nests() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use sunrise_client::gfx::{DYNAMIC_TEXTURE_SOLID_OVERLAY, EntityQuadCapacity};
+        use sunrise_client_render::mod_pipelines::{BuiltinRenderType, Pipelines};
+        if crate::game::native_entity_refs::tests::run_fresh_cases(
+            "game::client_side::gui_entity::tests::a_world_draw_keeps_the_draws_rules_through_a_registered_renderer_and_what_it_nests",
+            "SUNRISE_WORLD_ENTITY_RENDERER_CHILD",
+            &["registered"],
+        ) {
+            return;
+        }
+        let render_type = Arc::new(Mutex::new(None));
+        let calls = Arc::new(Mutex::new(Vec::<RendererCall>::new()));
+        let layer_calls = Arc::new(AtomicUsize::new(0));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "nesting",
+            Box::new(NestingMod {
+                renderer: Arc::new(NestingRenderer {
+                    render_type: render_type.clone(),
+                    calls: calls.clone(),
+                }),
+                layer: Arc::new(MarkLayer(layer_calls.clone())),
+            }),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game_role_client(
+                world_draw_root(),
+                sunrise_gameplay_common::game::execution_role::ExecutionRole::Client,
+                |game| {
+                    crate::game::client_side::mods_client::register_entity_renderers(
+                        sunrise_gameplay_common::game::execution_role::ExecutionRole::Client,
+                    );
+                    game.resolve_entity_renderers();
+                    // A live dynamic texture, as a mod makes one.
+                    let mut render = sunrise_client_render::assets::RenderAssets::unpublished();
+                    render.mod_pipelines = Pipelines::load(
+                        &sunrise_assets::resource_source::ResourceSource::directory(
+                            "/nonexistent/sunrise-test-assets".into(),
+                        ),
+                        7,
+                    )
+                    .unwrap();
+                    game.client.client_pack.render = Arc::new(render);
+                    let texture = mod_api::Identifier::parse("nesting:dynamic/panel").unwrap();
+                    game.client.dynamic_textures.bind(1, 64);
+                    game.client
+                        .dynamic_textures
+                        .create("nesting", &texture, [2, 2], 1, &[0x7f; 16])
+                        .unwrap();
+                    *render_type.lock().unwrap() = Some(
+                        game.client
+                            .client_pack
+                            .render
+                            .textured_render_type(BuiltinRenderType::EntitySolid, &texture)
+                            .unwrap(),
+                    );
+                    let zombie = GuiEntity::kind("minecraft:zombie");
+                    let dynamic = |v: &Vertex| v.layer & 0xffff == DYNAMIC_TEXTURE_SOLID_OVERLAY;
+
+                    // The cow alone: its model, then its added layer's quad.
+                    let (result, cow) =
+                        drawn_in_world(game, &GuiEntity::kind("minecraft:cow"), Mat4::IDENTITY);
+                    assert_eq!(result, Ok(()));
+                    assert!(cow.len() > 4);
+                    assert!(has_quad_at(&cow, LAYER_MARK), "the added layer draws");
+                    assert_eq!(layer_calls.load(Ordering::Relaxed), 1);
+
+                    // In the world: both quads, the nested cow with its layer, no zombie model.
+                    let (result, world) = drawn_in_world(game, &zombie, Mat4::IDENTITY);
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(
+                        calls.lock().unwrap().last(),
+                        Some(&(true, true, Ok(()), Err(GuiEntityError::Nested)))
+                    );
+                    assert_eq!(world.len(), 8 + cow.len(), "two quads and the cow");
+                    assert_eq!(world.iter().filter(|v| dynamic(v)).count(), 4);
+                    assert!(has_quad_at(&world, MARK));
+                    assert!(has_quad_at(&world, LAYER_MARK), "the nested cow's layer");
+                    assert_eq!(layer_calls.load(Ordering::Relaxed), 2);
+
+                    // A moved pose moves what the renderer and the cow drew alike.
+                    let by = Vec3::new(2.0, -1.0, 3.0);
+                    let (result, moved) = drawn_in_world(game, &zombie, Mat4::from_translation(by));
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(moved.len(), world.len());
+                    assert!(has_quad_at(
+                        &moved,
+                        LAYER_MARK.map(|c| (Vec3::from(c) + by).into())
+                    ));
+                    assert_eq!(layer_calls.load(Ordering::Relaxed), 3);
+
+                    // In a first-person hand: the dynamic-texture quad is refused.
+                    let mut hand =
+                        crate::game::client_side::native_block_entity_draw::tests::draw()
+                            .track_normal_pose()
+                            .in_first_person();
+                    hand.test_set_pose_light(Mat4::IDENTITY, WORLD_LIGHT);
+                    let result = game.test_with_draw_context(&mut hand, |ctx| ctx.entity(&zombie));
+                    assert_eq!(result, Ok(()));
+                    let hand = hand.test_into_vertices_raw();
+                    assert_eq!(
+                        calls.lock().unwrap().last(),
+                        Some(&(false, true, Ok(()), Err(GuiEntityError::Nested)))
+                    );
+                    assert!(!hand.iter().any(dynamic), "no dynamic texture in the hand");
+                    assert_eq!(hand.len(), 4 + cow.len());
+                    assert!(has_quad_at(&hand, LAYER_MARK));
+                    assert_eq!(layer_calls.load(Ordering::Relaxed), 4);
+
+                    // Room for two quads: the renderer's two fill the batch, the cow makes none.
+                    let most = EntityQuadCapacity::default_device().max_quads();
+                    let mut tight =
+                        crate::game::client_side::native_block_entity_draw::tests::draw()
+                            .with_quad_budget(EntityQuadCapacity::default_device(), most - 2);
+                    tight.test_set_pose_light(Mat4::IDENTITY, WORLD_LIGHT);
+                    let result = game.test_with_draw_context(&mut tight, |ctx| ctx.entity(&zombie));
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(tight.test_into_vertices_raw().len(), 8);
+                    assert_eq!(
+                        calls.lock().unwrap().last(),
+                        Some(&(true, true, Ok(()), Ok(())))
+                    );
+                    assert_eq!(
+                        layer_calls.load(Ordering::Relaxed),
+                        4,
+                        "the cow's layer not asked"
+                    );
+
+                    // No room: nothing is asked or drawn.
+                    let asked = calls.lock().unwrap().len();
+                    let mut full =
+                        crate::game::client_side::native_block_entity_draw::tests::draw()
+                            .with_quad_budget(EntityQuadCapacity::default_device(), most);
+                    full.test_set_pose_light(Mat4::IDENTITY, WORLD_LIGHT);
+                    let result = game.test_with_draw_context(&mut full, |ctx| ctx.entity(&zombie));
+                    assert_eq!(result, Ok(()));
+                    assert!(full.test_into_vertices_raw().is_empty());
+                    assert_eq!(calls.lock().unwrap().len(), asked, "the renderer not asked");
+                },
+            );
+        });
     }
 
     #[test]
