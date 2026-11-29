@@ -864,14 +864,16 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let mut speed = 1.0f32;
         let under = below(pos);
         let asks = self.level.asks_is_fertile();
+        let asks_soil = self.level.asks_can_sustain_plant();
         for xx in -1..=1 {
             for zz in -1..=1 {
                 let mut block_speed = 0.0f32;
                 let at = under.offset(xx, 0, zz);
                 let state = self.state(at);
                 // NeoForge asks the soil whether it holds the crop before the tag.
-                let sustains = self
-                    .soil_decision(crop, state, at, Direction::Up)
+                let sustains = asks_soil
+                    .then(|| self.soil_answer(crop, state, at, Direction::Up))
+                    .flatten()
                     .unwrap_or_else(|| b.in_set(state, &b.tags.grows_crops));
                 if sustains {
                     block_speed = 1.0;
@@ -1505,7 +1507,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let mut pillar_on_support = false;
         let below_state = self.below_state(pos);
         // NeoForge asks the soil first, under the flower and under its stalk.
-        if let Some(sustains) = self.soil_decision(state, below_state, below(pos), Direction::Up) {
+        if let Some(sustains) = self.soil_answer(state, below_state, below(pos), Direction::Up) {
             grow_up = sustains;
         } else if b.in_set(below_state, &b.tags.supports_chorus_flower) {
             grow_up = true;
@@ -1516,7 +1518,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let test = self.state(test_pos);
                 if !b.is_block(test, plant) {
                     pillar_on_support = self
-                        .soil_decision(state, test, test_pos, Direction::Up)
+                        .soil_answer(state, test, test_pos, Direction::Up)
                         .unwrap_or_else(|| b.in_set(test, &b.tags.supports_chorus_flower));
                     break;
                 }

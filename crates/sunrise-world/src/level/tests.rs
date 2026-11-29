@@ -29,14 +29,32 @@ pub(super) fn fixture() -> Option<&'static Fixture> {
                 eprintln!("skipping level tests: no resources at {}", root.display());
                 return None;
             }
-            let registry = data::load_registry(&root).expect("registry");
-            let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
-            Some(Fixture {
-                registry,
-                behaviours,
-            })
+            Some(load_fixture(&root))
         })
         .as_ref()
+}
+/// The same block data from the prepared-data boundary, for daily tests: it fails, never
+/// skips, without the prepared resources.
+pub(super) fn prepared_fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        load_fixture(&crate::prepared_test_root::prepared_root(&[&[
+            "facts.json",
+            "block-behaviours.json",
+            "gameplay-facts.json",
+            "block-tags.json",
+            "cached-collision.nbt",
+            "data/minecraft/tags/fluid",
+        ]]))
+    })
+}
+fn load_fixture(root: &std::path::Path) -> Fixture {
+    let registry = data::load_registry(root).expect("registry");
+    let behaviours = Behaviours::load(&registry, root).expect("behaviours");
+    Fixture {
+        registry,
+        behaviours,
+    }
 }
 pub(crate) struct TestLevel {
     blocks: HashMap<BlockPos, BlockStateId>,

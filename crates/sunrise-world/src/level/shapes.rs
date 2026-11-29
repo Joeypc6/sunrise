@@ -355,10 +355,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                         || b.is_block(nstate, n.chorus_flower)
                         || (dir == Direction::Down && b.in_set(nstate, &t.supports_chorus_plant));
                     // NeoForge's `ChorusPlantBlock.updateShape`: the soil's answer decides
-                    // the down connection either way.
+                    // the down connection either way. NeoForge passes the position below
+                    // the neighbour (`neighbourPos.relative(DOWN)`) with the neighbour's state.
                     if dir == Direction::Down
                         && let Some(sustains) =
-                            self.soil_decision(state, nstate, npos, Direction::Up)
+                            self.soil_answer(state, nstate, below(npos), Direction::Up)
                     {
                         connect = sustains;
                     }

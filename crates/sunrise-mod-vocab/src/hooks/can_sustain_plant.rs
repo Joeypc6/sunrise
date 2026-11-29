@@ -2,29 +2,35 @@
 
 pub trait Hooks {
     /// `IBlockExtension.canSustainPlant` for the soil `ground` at `ground_pos` and the plant
-    /// `state` on its `facing` side, asked before the plant's own rule wherever vanilla's plant
-    /// rule reads its ground: when the plant is placed, from its shape update, and wherever else
-    /// NeoForge asks. `facing` is the soil's face the plant is on: `Up` for a plant standing on
-    /// it, the side of the log for a cocoa pod (the plant is at `ground_pos` moved one block
-    /// towards `facing`). Plants with vegetation rules ask it before their `may_place_on`; sugar
-    /// cane, cactus, bamboo, chorus plants and flowers, cocoa and crops ask it in their own
-    /// survival rule, before vanilla's tag, water or light checks. Bamboo asks it when placed, a chorus flower when it grows (for
-    /// the block under it and under its stalk), a chorus plant for its `down` connection, and a
-    /// crop for each block under and around it that counts toward its growth speed.
+    /// `state` on its `facing` side, asked before the plant's own rule wherever NeoForge asks
+    /// it. `facing` is the soil's face the plant is on: `Up` for a plant standing on it, the
+    /// side of the log for a cocoa pod and `Down` for a hanging mangrove propagule (the plant is
+    /// at `ground_pos` moved one block towards `facing`).
+    /// Plants with vegetation rules ask it before their `may_place_on`; sugar cane, cactus,
+    /// bamboo and its sapling, chorus plants and flowers, cocoa, crops, mushrooms, big
+    /// dripleaves and hanging mangrove propagules ask it in their own survival rule, before
+    /// vanilla's tag, water or light checks (a mushroom's light override tag still comes
+    /// first). Sea pickles, stems and their fruit, big dripleaf stems and growing plants such
+    /// as kelp and vines don't ask it, as in NeoForge.
     /// `Some(true)` lets the plant stand there, `Some(false)` refuses it (a planted one pops off
     /// when its ground changes to this block), and left `None` the plant's own rule answers, as
-    /// vanilla's does. A pitcher crop's lower half in low light stays only on a soil that answers
-    /// `Some(true)`. Answer only for your own soil. The level is read-only. Runs on every shape
-    /// update of a plant over a part's block: keep it short.
-    /// Asked on both sides, as vanilla asks it: a client asks it from its placement prediction and
-    /// its own shape updates, with its loaded copy of the level (match `LevelSide`). Reads a client
-    /// can't answer, tag tests among them, are `None` there, and `BlockEntityPartState::state_in`
-    /// gives its default: never answer from those as if they were the server's. Answer `None` on a
-    /// client where only a server can decide: the template's rule then predicts, and the server
-    /// still decides.
+    /// vanilla's does. A pitcher crop's lower half in low light stays only on a soil that
+    /// answers `Some(true)`.
+    /// Outside survival it is asked when bamboo is placed, when a chorus flower grows (for the
+    /// block under it and under its stalk), for a chorus plant's `down` connection, and by a
+    /// crop's growth speed for each of the 9 blocks under and around it (once each per crop,
+    /// stem or pitcher random tick). Answer only for your own soil. The level is read-only.
+    /// Runs on every shape update of a plant over a part's block: keep it short.
+    /// Asked on both sides, as vanilla asks it: a client asks it from its placement prediction
+    /// and its own shape updates, with its loaded copy of the level (match `LevelSide`). Reads a
+    /// client can't answer, tag tests among them, are `None` there, and
+    /// `BlockEntityPartState::state_in` gives its default: never answer from those as if they
+    /// were the server's. Answer `None` on a client where only a server can decide: the
+    /// template's rule then predicts, and the server still decides.
     /// Version 3 adds `facing`; version 2 is catalog metadata for the `LevelSide` signature.
-    /// A disabled owner's subscribed soil rule supports plants
-    /// of this type already above it or settling there, but does not authorize a new planting.
+    /// A disabled owner's subscribed soil rule supports plants of this type already beside or
+    /// above it or settling there, but does not authorize a new planting; outside survival
+    /// (placement, growth and connections) it leaves the vanilla rule.
     #[hook(
         receiver = "read",
         dispatch = "flat",

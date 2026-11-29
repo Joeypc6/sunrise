@@ -1,5 +1,5 @@
 //! Soil and plant support rules over an in-memory level.
-use super::tests::{TestLevel, fixture};
+use super::tests::{TestLevel, fixture, prepared_fixture};
 use super::*;
 
 /// Uses prepared client resources, as `tests` does.
@@ -43,17 +43,16 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
             &self,
             _: &Ticks,
             _: Option<&PreviewBlocks>,
-            state: BlockStateId,
-            ground: BlockStateId,
-            ground_pos: BlockPos,
-            _: Direction,
+            query: SoilQuery,
             sustains: &mut Option<bool>,
         ) -> bool {
-            self.asked
-                .borrow_mut()
-                .push((self.b.block(state), self.b.block(ground), ground_pos));
+            self.asked.borrow_mut().push((
+                self.b.block(query.plant),
+                self.b.block(query.ground),
+                query.ground_pos,
+            ));
             if let Some((soil, answer)) = self.soil
-                && self.b.block(ground) == soil
+                && self.b.block(query.ground) == soil
             {
                 *sustains = Some(answer);
             }
@@ -204,13 +203,10 @@ fn piston_settlement_keeps_a_plant_with_an_inert_support_part() {
             &self,
             _: &Ticks,
             _: Option<&PreviewBlocks>,
-            state: BlockStateId,
-            ground: BlockStateId,
-            _: BlockPos,
-            _: Direction,
+            query: SoilQuery,
             _: &mut Option<bool>,
         ) -> bool {
-            self.on_soil && state == self.plant && ground == self.soil
+            self.on_soil && query.plant == self.plant && query.ground == self.soil
         }
         fn before_may_place_on(
             &self,
@@ -268,11 +264,13 @@ fn piston_settlement_keeps_a_plant_with_an_inert_support_part() {
 }
 
 /// A level whose soils answer `canSustainPlant` by block, recording every question: the
-/// plant, the soil, the soil's position and its face towards the plant.
+/// plant, the soil, the soil's position and its face towards the plant. A soil in `inert`
+/// gives the disabled-owner inert signal instead of an answer.
 struct Soils {
     inner: TestLevel,
     b: &'static Behaviours,
     answers: Vec<(BlockId, bool)>,
+    inert: Vec<BlockId>,
     asked: std::cell::RefCell<Vec<(BlockId, BlockId, BlockPos, Direction)>>,
 }
 impl BlockEntityNeighbors for Soils {}
@@ -305,42 +303,27 @@ impl LevelAccess for Soils {
         &self,
         _: &Ticks,
         _: Option<&PreviewBlocks>,
-        state: BlockStateId,
-        ground: BlockStateId,
-        ground_pos: BlockPos,
-        facing: Direction,
+        query: SoilQuery,
         sustains: &mut Option<bool>,
     ) -> bool {
-        let soil = self.b.block(ground);
-        self.asked
-            .borrow_mut()
-            .push((self.b.block(state), soil, ground_pos, facing));
+        let soil = self.b.block(query.ground);
+        self.asked.borrow_mut().push((
+            self.b.block(query.plant),
+            soil,
+            query.ground_pos,
+            query.facing,
+        ));
+        if self.inert.contains(&soil) {
+            return true;
+        }
         if let Some(&(_, answer)) = self.answers.iter().find(|(block, _)| *block == soil) {
             *sustains = Some(answer);
         }
         false
     }
-}
-
-/// The block data the soil tests read, from the prepared client resources.
-fn prepared() -> &'static super::tests::Fixture {
-    static FIXTURE: std::sync::OnceLock<super::tests::Fixture> = std::sync::OnceLock::new();
-    FIXTURE.get_or_init(|| {
-        let root = crate::prepared_test_root::prepared_root(&[&[
-            "facts.json",
-            "block-behaviours.json",
-            "gameplay-facts.json",
-            "block-tags.json",
-            "cached-collision.nbt",
-            "data/minecraft/tags/fluid",
-        ]]);
-        let registry = data::load_registry(&root).expect("registry");
-        let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
-        super::tests::Fixture {
-            registry,
-            behaviours,
-        }
-    })
+    fn asks_can_sustain_plant(&self) -> bool {
+        true
+    }
 }
 
 fn soils(f: &'static super::tests::Fixture) -> (Soils, Ticks) {
@@ -354,6 +337,7 @@ fn soils(f: &'static super::tests::Fixture) -> (Soils, Ticks) {
         inner: TestLevel::new(&f.behaviours),
         b: &f.behaviours,
         answers: Vec::new(),
+        inert: Vec::new(),
         asked: std::cell::RefCell::new(Vec::new()),
     };
     (level, ticks)
@@ -362,7 +346,7 @@ fn soils(f: &'static super::tests::Fixture) -> (Soils, Ticks) {
 #[test]
 #[ignore = "daily"]
 fn a_soils_answer_decides_sugar_cane_cactus_bamboo_and_chorus_before_their_own_rules() {
-    let f = prepared();
+    let f = prepared_fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, sand, grass, end_stone, water) = (
@@ -425,10 +409,16 @@ fn a_soils_answer_decides_sugar_cane_cactus_bamboo_and_chorus_before_their_own_r
     level.answers.push((b.block(cane), false));
     assert!(b.can_survive(&mut level, &mut ticks, pos, cane));
 
-    // A cactus beside a solid block falls before its soil is asked.
+    // A soil's yes also skips the cactus's liquid-above check, which refuses it on sand.
     let cactus = state("minecraft:cactus");
-    level.answers = vec![(b.block(stone), true)];
-    level.set_raw(ground, stone);
+    level.set_raw(BlockPos::new(2, 1, 1), b.air());
+    level.set_raw(ground, sand);
+    level.set_raw(BlockPos::new(1, 3, 1), water);
+    level.answers.clear();
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, cactus));
+    level.answers.push((b.block(sand), true));
+    assert!(b.can_survive(&mut level, &mut ticks, pos, cactus));
+    // A cactus beside a solid block falls before its soil is asked.
     level.set_raw(BlockPos::new(1, 2, 2), stone);
     assert!(!b.can_survive(&mut level, &mut ticks, pos, cactus));
 }
@@ -436,7 +426,7 @@ fn a_soils_answer_decides_sugar_cane_cactus_bamboo_and_chorus_before_their_own_r
 #[test]
 #[ignore = "daily"]
 fn a_cocoa_pod_asks_the_log_it_hangs_on_for_its_face() {
-    let f = prepared();
+    let f = prepared_fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, log) = (state("minecraft:stone"), state("minecraft:jungle_log"));
@@ -465,7 +455,7 @@ fn a_cocoa_pod_asks_the_log_it_hangs_on_for_its_face() {
 #[test]
 #[ignore = "daily"]
 fn a_soil_that_says_yes_keeps_wheat_and_a_pitcher_crop_in_the_dark() {
-    let f = prepared();
+    let f = prepared_fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let farmland = state("minecraft:farmland");
@@ -494,7 +484,7 @@ fn a_soil_that_says_yes_keeps_wheat_and_a_pitcher_crop_in_the_dark() {
 #[test]
 #[ignore = "daily"]
 fn bamboo_placed_on_a_soil_that_says_yes_starts_as_a_sapling() {
-    let f = prepared();
+    let f = prepared_fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, grass) = (state("minecraft:stone"), state("minecraft:grass_block"));
@@ -535,7 +525,7 @@ fn bamboo_placed_on_a_soil_that_says_yes_starts_as_a_sapling() {
 #[test]
 #[ignore = "daily"]
 fn a_chorus_plant_joins_down_to_a_soil_that_says_yes() {
-    let f = prepared();
+    let f = prepared_fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, end_stone, plant) = (
@@ -578,6 +568,16 @@ fn a_chorus_plant_joins_down_to_a_soil_that_says_yes() {
         )
     };
     assert!(!shaped(&mut level, &mut ticks, end_stone));
+    // NeoForge asks the neighbour's state at the position below it, for its top face.
+    assert_eq!(
+        level.asked.borrow().last().copied(),
+        Some((
+            b.block(plant),
+            b.block(end_stone),
+            BlockPos::new(1, 0, 1),
+            Direction::Up
+        ))
+    );
     level.answers.clear();
     assert!(shaped(&mut level, &mut ticks, end_stone));
     level.set_raw(ground, stone);
@@ -589,7 +589,7 @@ fn a_chorus_plant_joins_down_to_a_soil_that_says_yes() {
 #[test]
 #[ignore = "daily"]
 fn a_soils_answer_decides_whether_it_counts_toward_a_crops_growth_speed() {
-    let f = prepared();
+    let f = prepared_fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (wheat, stone, farmland) = (
@@ -626,4 +626,201 @@ fn a_soils_answer_decides_whether_it_counts_toward_a_crops_growth_speed() {
     assert_eq!(speed(&mut level, &mut ticks), 2.0);
     level.answers.push((b.block(farmland), false));
     assert_eq!(speed(&mut level, &mut ticks), 1.0);
+}
+
+/// Drives a chorus flower's random tick at `pos` on a fresh level built by `build` and says
+/// whether it grew upwards (a flower above it). The level's random source starts at the same
+/// seed each time, so its first draw is Java's `new Random(42)`: `nextInt(4)` is 2 and
+/// `nextInt(5)` is 0.
+fn chorus_flower_grows_up(
+    f: &'static super::tests::Fixture,
+    pos: BlockPos,
+    build: impl FnOnce(&mut Soils),
+) -> bool {
+    let b = &f.behaviours;
+    let flower = f.registry.default_state("minecraft:chorus_flower").unwrap();
+    let (mut level, mut ticks) = soils(f);
+    build(&mut level);
+    level.set_raw(pos, flower);
+    b.sim(&mut level, &mut ticks).random_tick_block(flower, pos);
+    b.is_block(level.block_state(pos.offset(0, 1, 0)), b.block(flower))
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_soils_answer_decides_whether_a_chorus_flower_on_it_grows_up() {
+    let f = prepared_fixture();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, end_stone) = (state("minecraft:stone"), state("minecraft:end_stone"));
+    let ground = BlockPos::new(1, 1, 1);
+    let pos = BlockPos::new(1, 2, 1);
+    let grows = |soil: BlockStateId, answer: Option<bool>| {
+        chorus_flower_grows_up(f, pos, |level| {
+            level.set_raw(ground, soil);
+            level
+                .answers
+                .extend(answer.map(|answer| (b.block(soil), answer)));
+        })
+    };
+    // Vanilla: a flower on end stone grows up; on stone, below it is neither air nor support.
+    assert!(grows(end_stone, None));
+    assert!(!grows(stone, None));
+    assert!(grows(stone, Some(true)));
+    assert!(!grows(end_stone, Some(false)));
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_soils_answer_under_a_chorus_stalk_is_its_support_block() {
+    let f = prepared_fixture();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, end_stone, plant) = (
+        state("minecraft:stone"),
+        state("minecraft:end_stone"),
+        state("minecraft:chorus_plant"),
+    );
+    // A flower on a two-plant stalk grows up when `height <= nextInt(support ? 5 : 4)`: with
+    // the seed's first draws, only without a support block (2 <= 2, not 2 <= 0).
+    let pos = BlockPos::new(1, 4, 1);
+    let grows = |soil: BlockStateId, answer: Option<bool>, inert: bool| {
+        chorus_flower_grows_up(f, pos, |level| {
+            level.set_raw(BlockPos::new(1, 1, 1), soil);
+            level.set_raw(BlockPos::new(1, 2, 1), plant);
+            level.set_raw(BlockPos::new(1, 3, 1), plant);
+            level
+                .answers
+                .extend(answer.map(|answer| (b.block(soil), answer)));
+            if inert {
+                level.inert.push(b.block(soil));
+            }
+        })
+    };
+    assert!(
+        !grows(end_stone, None, false),
+        "end stone supports the stalk"
+    );
+    assert!(grows(stone, None, false));
+    assert!(!grows(stone, Some(true), false));
+    assert!(grows(end_stone, Some(false), false));
+    // A disabled owner's inert soil leaves the tag's answer here.
+    assert!(!grows(end_stone, None, true));
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_inert_soil_leaves_a_crops_growth_speed_to_the_tag() {
+    let f = prepared_fixture();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (wheat, farmland) = (state("minecraft:wheat"), state("minecraft:farmland"));
+    let (mut level, mut ticks) = soils(f);
+    let crop = BlockPos::new(0, 2, 0);
+    let under = BlockPos::new(0, 1, 0);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            level.set_raw(under.offset(x, 0, z), farmland);
+        }
+    }
+    level.set_raw(crop, wheat);
+    level.inert.push(b.block(farmland));
+    // Dry farmland all round: 1, plus 1 under the wheat, plus a quarter for each of the 8.
+    assert_eq!(
+        b.sim(&mut level, &mut ticks).crop_growth_speed(wheat, crop),
+        1.0 + 1.0 + 8.0 * 0.25
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_soils_answer_decides_a_mushroom_before_its_light_and_after_its_override_tag() {
+    let f = prepared_fixture();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, mycelium, mushroom) = (
+        state("minecraft:stone"),
+        state("minecraft:mycelium"),
+        state("minecraft:brown_mushroom"),
+    );
+    let (mut level, mut ticks) = soils(f);
+    let ground = BlockPos::new(1, 1, 1);
+    let pos = BlockPos::new(1, 2, 1);
+    level.set_raw(ground, stone);
+    // Full light: vanilla refuses a mushroom on stone, a soil that says yes keeps it.
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, mushroom));
+    level.answers.push((b.block(stone), true));
+    assert!(b.can_survive(&mut level, &mut ticks, pos, mushroom));
+    // In the dark, the soil is asked once, then the mushroom's own `mayPlaceOn` decides.
+    level.answers.clear();
+    level.inner.sky_light = Some(0);
+    let asked = level.asked.borrow().len();
+    assert!(b.can_survive(&mut level, &mut ticks, pos, mushroom));
+    assert_eq!(level.asked.borrow().len(), asked + 1);
+    level.answers.push((b.block(stone), false));
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, mushroom));
+    // The light override tag comes before the soil's answer.
+    level.inner.sky_light = None;
+    level.set_raw(ground, mycelium);
+    level.answers = vec![(b.block(mycelium), false)];
+    assert!(b.can_survive(&mut level, &mut ticks, pos, mushroom));
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_soils_answer_decides_a_big_dripleaf_and_a_hanging_mangrove_propagule() {
+    let f = prepared_fixture();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, stem, leaf, leaves) = (
+        state("minecraft:stone"),
+        state("minecraft:big_dripleaf_stem"),
+        state("minecraft:big_dripleaf"),
+        state("minecraft:mangrove_leaves"),
+    );
+    let propagule = b
+        .table
+        .set_bool(state("minecraft:mangrove_propagule"), b.props.hanging, true);
+    let (mut level, mut ticks) = soils(f);
+    let ground = BlockPos::new(1, 1, 1);
+    let pos = BlockPos::new(1, 2, 1);
+    let roof = BlockPos::new(1, 3, 1);
+
+    level.set_raw(ground, stem);
+    assert!(b.can_survive(&mut level, &mut ticks, pos, leaf));
+    level.answers.push((b.block(stem), false));
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, leaf));
+    level.set_raw(ground, stone);
+    level.answers.clear();
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, leaf));
+    level.answers.push((b.block(stone), true));
+    assert!(b.can_survive(&mut level, &mut ticks, pos, leaf));
+
+    // A hanging propagule asks the block above it, for that block's bottom face.
+    level.answers.clear();
+    level.set_raw(roof, leaves);
+    assert!(b.can_survive(&mut level, &mut ticks, pos, propagule));
+    assert_eq!(
+        level.asked.borrow().last().copied(),
+        Some((b.block(propagule), b.block(leaves), roof, Direction::Down))
+    );
+    level.answers.push((b.block(leaves), false));
+    assert!(!b.can_survive(&mut level, &mut ticks, pos, propagule));
+    level.set_raw(roof, stone);
+    level.answers = vec![(b.block(stone), true)];
+    assert!(b.can_survive(&mut level, &mut ticks, pos, propagule));
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_sea_pickle_asks_only_its_own_may_place_on() {
+    let f = prepared_fixture();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let (stone, pickle) = (state("minecraft:stone"), state("minecraft:sea_pickle"));
+    let (mut level, mut ticks) = soils(f);
+    level.set_raw(BlockPos::new(1, 1, 1), stone);
+    level.answers.push((b.block(stone), false));
+    assert!(b.can_survive(&mut level, &mut ticks, BlockPos::new(1, 2, 1), pickle));
+    assert!(level.asked.borrow().is_empty());
 }
