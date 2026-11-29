@@ -1,6 +1,7 @@
 //! Dropped items and experience orbs: their tick (`tick_items`, `tick_dropped_items`,
 //! `tick_experience`), the stacks a destroyed container lets fall, and spawning and merging orbs.
 use super::*;
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use sunrise_gameplay_common::game::collision_source::Mover;
 use sunrise_gameplay_common::game::creatures;
 use sunrise_sim::{entities::ItemCells, join_seq::JoinList};
@@ -503,12 +504,12 @@ impl crate::game::ServerGame<'_> {
             });
         }
         if !pass.pending_left.is_empty() {
-            self.common.put_back_dropped(items);
-            for id in pass.pending_left {
-                self.native_entity_left(id);
-            }
-            self.native_item_removals_flush(|_| {});
-            items = self.common.entities.dropped.lift();
+            items = self.hand_back_dropped(items, |game| {
+                for id in pass.pending_left {
+                    game.native_entity_left(id);
+                }
+                game.native_item_removals_flush(|_| {});
+            });
         }
         let Some(p) = self.common.player.as_ref() else {
             self.common.put_back_dropped(items);
@@ -539,6 +540,29 @@ impl crate::game::ServerGame<'_> {
         self.common.put_back_dropped(items);
         self.spawn_destroyed_contents(destroyed);
     }
+    #[inline(always)]
+    fn hand_back_dropped(
+        &mut self,
+        items: JoinList<ItemEntity>,
+        work: impl FnOnce(&mut Self),
+    ) -> JoinList<ItemEntity> {
+        self.common.put_back_dropped(items);
+        work(self);
+        self.common.entities.dropped.lift()
+    }
+
+    #[inline(always)]
+    fn with_lifted_orbs<R>(
+        &mut self,
+        order: sunrise_sim::join_seq::RestoreOrder,
+        work: impl FnOnce(&mut Self, &mut JoinList<ExperienceOrb>) -> R,
+    ) -> R {
+        let mut orbs = self.common.entities.orbs.lift();
+        let result = work(self, &mut orbs);
+        self.common.entities.orbs.restore(orbs, order);
+        result
+    }
+
     /// Gives the lifted items back to the level for a hook that reads them live (a named item's
     /// own Pre or Post, at item `i`), then takes them again. The items gone this pass so far
     /// leave the list first, so the hook sees the level as it stands. When none left, none
@@ -856,7 +880,7 @@ impl crate::game::ServerGame<'_> {
         if len_sqr > 0.0 && dot < 0.0 {
             velocity = Vec3::new(-velocity.x, -velocity.y, -velocity.z);
         }
-        self.server.next_entity += 1;
+        advance_entity_id_counter(&mut self.server.next_entity);
         self.common.entities.orbs.push(ExperienceOrb {
             size_answer: None,
             attachment_lifetime: Default::default(),
@@ -924,25 +948,30 @@ impl crate::game::ServerGame<'_> {
                 ],
             )
         });
-        let orbs = self.common.entities.orbs.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        // Player.aiStep touches one of the orbs in reach, `Util.getRandom(orbs, this.random)`,
-        // whether or not takeXpDelay runs; ExperienceOrb.playerTouch then takes nothing while
-        // it does.
-        let touched = bounds
-            .zip(self.common.player.as_mut())
-            .and_then(|(reach, player)| {
-                pick_touching_orb(&orbs, reach, |count| {
-                    sunrise_core::random::RandomSource::next_int_bound(&mut player.random, count)
-                        .unwrap_or(0)
-                })
-            })
-            .map(|i| orbs[i].join);
-        self.common
-            .entities
-            .orbs
-            .restore(orbs, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+        // The batch is lifted while it is searched, as the pass's other kinds are; the orb is
+        // taken from the restored list, where a `pickup_xp` listener reaches it.
+        let touched = self.with_lifted_orbs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, orbs| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                // Player.aiStep touches one of the orbs in reach, `Util.getRandom(orbs,
+                // this.random)`, whether or not takeXpDelay runs; ExperienceOrb.playerTouch then
+                // takes nothing while it does.
+                bounds
+                    .zip(game.common.player.as_mut())
+                    .and_then(|(reach, player)| {
+                        pick_touching_orb(orbs, reach, |count| {
+                            sunrise_core::random::RandomSource::next_int_bound(
+                                &mut player.random,
+                                count,
+                            )
+                            .unwrap_or(0)
+                        })
+                    })
+                    .map(|i| orbs[i].join)
+            },
+        );
         if self.server.xp_delay > 0 {
             return;
         }
