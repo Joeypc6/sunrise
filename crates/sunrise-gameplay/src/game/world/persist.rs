@@ -2702,8 +2702,10 @@ impl crate::game::ServerGame<'_> {
             self.common.persist.raw.get(&p.id).cloned()
         } else {
             // Found by the type it was loaded as: a spectral arrow's or a content mod's
-            // arrow type's own, not its kind's `minecraft:arrow`.
+            // arrow type's own, else its kind's (a `minecraft:arrow` carrying a spectral
+            // arrow is still an `Arrow`, recorded as one).
             anon_raw(&self.common.persist, p.entity_type(), p.position)
+                .or_else(|| anon_raw(&self.common.persist, p.kind.id(), p.position))
         };
         let uuid = saved_uuid(&self.common.persist, p.id);
         let in_block = p

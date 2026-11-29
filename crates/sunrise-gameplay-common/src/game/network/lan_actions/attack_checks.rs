@@ -22,9 +22,9 @@ pub fn arrow_attackable(tags: &UpdateTags, type_id: Option<i32>) -> bool {
     tag.is_none_or(|t| t.ids.contains(&type_id))
 }
 
-/// [`arrow_attackable`] for an entity of type `kind`, its synced id from `type_id`: None for a
-/// type that is no `AbstractArrow` (an arrow, a spectral arrow, a trident or a content mod's
-/// arrow type, `projectiles::is_abstract_arrow`). A content mod's type has its synced id
+/// [`arrow_attackable`] for an entity of type `kind`, its synced id from `type_id`: None unless
+/// `kind` is an `AbstractArrow` (`projectiles::is_abstract_arrow`: an arrow, a spectral arrow,
+/// a trident or a content mod's arrow type). A content mod's type has its synced id
 /// after vanilla's (the content root's `registries.json`), so its tag decides as a vanilla
 /// arrow's does.
 pub fn arrow_kind_attackable(
