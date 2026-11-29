@@ -546,23 +546,29 @@ impl HudAtlas {
     }
     /// [`Self::build`] bounded by the GPU's `max_texture_dimension_2d` limit.
     pub fn build_with_limit(root: &ResourceSource, max_atlas_size: u32) -> Result<Self> {
-        Self::build_over_and_limit(root, root, root, max_atlas_size)
+        Self::build_over_and_limit(root, root, root, max_atlas_size, &[])
     }
     /// The atlas of a resource root that layers packs over `defaults` (the
     /// game's own resources), whose textures give the sprites' GUI sizes.
     pub fn build_over(root: &ResourceSource, defaults: &ResourceSource) -> Result<Self> {
-        Self::build_over_and_limit(root, defaults, defaults, MAX_ATLAS_SIZE)
+        Self::build_over_and_limit(root, defaults, defaults, MAX_ATLAS_SIZE, &[])
     }
     /// [`Self::build_over`] bounded by the renderer device's actual
     /// `max_texture_dimension_2d` limit (`TextureAtlas.maxSupportedTextureSize` in vanilla 26.3).
     /// `game` is the game's own resources, without the packs: a
     /// pack's core shader (text, block outline, sky, stars, lightmap) is one that differs from
-    /// the game's, so a `root` given as its own `game` loads none.
+    /// the game's, so a `root` given as its own `game` loads none. `fluid_cameras` are the
+    /// world fluids' camera looks of the same load (`fluid_models::camera_looks`): their
+    /// overlays pack here, and the atlas publishes them resolved ([`Self::fluid_cameras`]).
     pub fn build_over_and_limit(
         root: &ResourceSource,
         defaults: &ResourceSource,
         game: &ResourceSource,
         max_atlas_size: u32,
+        fluid_cameras: &[(
+            sunrise_world::fluid::ModFluid,
+            crate::fluid_models::FluidCamera,
+        )],
     ) -> Result<Self> {
         let mut atlas = Self::pack(
             root,
@@ -570,7 +576,7 @@ impl HudAtlas {
             WALKED_TEXTURE_FOLDERS,
             true,
             max_atlas_size,
-            &crate::fluid_models::camera_looks(),
+            fluid_cameras,
         )?;
         pack_text::load_shaders(&mut atlas, root, game)?;
         atlas.sprite_modifiers = std::sync::Arc::new(sprite_modifiers::SpriteModifiers::read(

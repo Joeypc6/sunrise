@@ -137,13 +137,18 @@ pub fn register_standalone_models(role: ExecutionRole) {
     if let Some(registrations) = collect_standalone_models(role) {
         sunrise_client::models::register_standalone(registrations);
     }
-    register_fluid_models(role);
+    register_fluid_models(role, sunrise_client::fluid_models::register);
 }
 
-/// Recollect before each resource bake, retaining registration-phase attribution.
-pub(in crate::game) fn register_fluid_models(role: ExecutionRole) {
+/// Recollect before each resource bake, retaining registration-phase attribution, and hand the
+/// models to `register`: the game's is `sunrise_client::fluid_models::register`, its
+/// process-wide table.
+pub(in crate::game) fn register_fluid_models(
+    role: ExecutionRole,
+    register: impl FnOnce(Vec<sunrise_mod_package::content::FluidModel>),
+) {
     if let Some(models) = collect_fluid_models(role) {
-        sunrise_client::fluid_models::register(models);
+        register(models);
     }
 }
 
@@ -727,12 +732,21 @@ mod tests {
                         measures: Default::default(),
                         camera: Default::default(),
                     }]);
-                    let collect = || super::collect_fluid_models(ExecutionRole::Client).unwrap();
-                    table.set_registered(collect());
+                    // The reload's own call, into the test's table.
+                    let reload = |table: &mut sunrise_client::fluid_models::FluidData| {
+                        super::register_fluid_models(ExecutionRole::Client, |models| {
+                            table.set_registered(models)
+                        })
+                    };
+                    reload(&mut table);
                     assert_eq!(table.resolved()[0].still, "reload_fluid:block/oil_0");
                     generation.store(1, Ordering::SeqCst);
-                    table.set_registered(collect());
+                    reload(&mut table);
                     assert_eq!(table.resolved()[0].still, "reload_fluid:block/oil_1");
+                    // A server never collects, so its table keeps what it had.
+                    super::register_fluid_models(ExecutionRole::DedicatedServer, |_| {
+                        unreachable!("a server registers no fluid models")
+                    });
                     // An item's fluid layer follows the same reload.
                     let item_still = |table: &sunrise_client::fluid_models::FluidData| {
                         table

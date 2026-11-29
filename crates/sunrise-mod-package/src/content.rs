@@ -801,8 +801,8 @@ struct FluidFile {
 pub struct FluidCamera {
     /// `getRenderOverlayTexture`: the texture drawn over the view while the first-person eye
     /// is in the fluid, as `textures/misc/underwater.png` is for water, and drawn as it is
-    /// (`ScreenEffectRenderer.renderFluid`). A texture id `namespace:path`, the file
-    /// `assets/<namespace>/textures/<path>.png`.
+    /// (NeoForge's `ScreenEffectRenderer.submitFluid`, vanilla's `submitWater`). A texture id
+    /// `namespace:path`, the file `assets/<namespace>/textures/<path>.png`.
     pub overlay: Option<String>,
     /// `modifyFogColor`: the fog colour, `0xRRGGBB`, while the camera is in the fluid; the
     /// computed fog's alpha stays.
@@ -813,9 +813,6 @@ pub struct FluidCamera {
     /// `modifyFogRender`: the fog's environmental end, in blocks, beyond `fog_start`.
     pub fog_end: Option<f32>,
 }
-// `FluidCamera::check` refuses a distance that is not finite, so every accepted value equals
-// itself.
-impl Eq for FluidCamera {}
 impl FluidCamera {
     /// Whether it changes anything: a look without one costs the frame nothing.
     pub fn is_set(&self) -> bool {
@@ -825,9 +822,10 @@ impl FluidCamera {
     pub fn fog(&self) -> Option<(f32, f32)> {
         self.fog_start.zip(self.fog_end)
     }
-    /// Refuses an overlay that is not a texture id, a colour above `0xFFFFFF`, and fog
-    /// distances set alone, not finite, or ending at or before they start (the fog
-    /// `render_fog` would refuse).
+    /// Refuses an overlay that is not a texture id and a colour above `0xFFFFFF`. The fog
+    /// distances are a Sunrise format rule, not NeoForge's (`modifyFogRender` and `FogData`
+    /// take any): Sunrise refuses them set alone, not finite, or ending at or before they
+    /// start, which is the fog Sunrise's `render_fog` refuses from a listener too.
     pub fn check(&self) -> Result<(), String> {
         if self.overlay.as_deref().is_some_and(|id| !namespaced_id(id)) {
             return Err("camera: overlay is a texture id (namespace:path)".into());
@@ -929,7 +927,7 @@ impl WorldFluid {
 /// NeoForge's `IClientFluidTypeExtensions`: `getStillTexture` and `getTintColor`, what a
 /// camera inside it sees ([`FluidCamera`]), and its [`FluidMeasures`]. The fluid needs no
 /// block, so it can be a fluid only a tank holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FluidLook {
     /// `<mod id>:<path>`.
     pub id: String,
@@ -5229,18 +5227,54 @@ capabilities = ["registries"]
         assert!(molten.is_set());
         assert_eq!(camera("ruby:plain"), FluidCamera::default());
         assert!(!camera("ruby:plain").is_set());
-        for body in [
-            &br#"{"camera":{"overlay":"camera"}}"#[..],
-            br#"{"camera":{"fog_color":16777216}}"#,
-            br#"{"camera":{"fog_start":1.0}}"#,
-            br#"{"camera":{"fog_end":1.0}}"#,
-            br#"{"camera":{"fog_start":2.0,"fog_end":2.0}}"#,
-            br#"{"camera":{"tint":1}}"#,
+        // Each refusal by its exact reason, the file named first.
+        let file = "data/ruby/sunrise/fluid/oil.json";
+        let refused = |body: &[u8]| {
+            let bad: &[(&str, &[u8])] = &[(file, body)];
+            smod("bad-fluid-camera", MANIFEST_TEXT, bad).unwrap_err()
+        };
+        let distances = "camera: fog_start and fog_end are finite, the end beyond the start";
+        for (body, why) in [
+            (
+                &br#"{"camera":{"overlay":"camera"}}"#[..],
+                "camera: overlay is a texture id (namespace:path)",
+            ),
+            (
+                &br#"{"camera":{"fog_color":16777216}}"#[..],
+                "camera: fog_color is RGB, 0 to 16777215 (0xFFFFFF)",
+            ),
+            (
+                &br#"{"camera":{"fog_start":1.0}}"#[..],
+                "camera: fog_start and fog_end are set together",
+            ),
+            (
+                &br#"{"camera":{"fog_end":1.0}}"#[..],
+                "camera: fog_start and fog_end are set together",
+            ),
+            (
+                &br#"{"camera":{"fog_start":2.0,"fog_end":2.0}}"#[..],
+                distances,
+            ),
+            (
+                &br#"{"camera":{"fog_start":2.0,"fog_end":1.0}}"#[..],
+                distances,
+            ),
+            // serde narrows 1e39 to an infinite f32.
+            (
+                &br#"{"camera":{"fog_start":0,"fog_end":1e39}}"#[..],
+                distances,
+            ),
         ] {
-            let bad: &[(&str, &[u8])] = &[("data/ruby/sunrise/fluid/oil.json", body)];
-            let e = smod("bad-fluid-camera", MANIFEST_TEXT, bad).unwrap_err();
-            assert!(e.contains("camera") || e.contains("tint"), "{e}");
+            assert_eq!(refused(body), format!("{file}: {why}"));
         }
+        // An unknown key is serde's refusal, at its place in the file.
+        let unknown = refused(br#"{"camera":{"tint":1}}"#);
+        let fields = "`overlay`, `fog_color`, `fog_start`, `fog_end`";
+        assert_eq!(
+            unknown.split(" at line ").next(),
+            Some(format!("{file}: unknown field `tint`, expected one of {fields}").as_str()),
+            "{unknown}"
+        );
     }
 
     /// `FluidType.Properties`: a file states its own numbers, a missing key keeps water's, and

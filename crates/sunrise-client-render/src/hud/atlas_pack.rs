@@ -89,7 +89,10 @@ impl HudAtlas {
         folders: &[&str],
         full: bool,
         max_atlas_size: u32,
-        fluid_cameras: &[(String, crate::fluid_models::FluidCamera)],
+        fluid_cameras: &[(
+            sunrise_world::fluid::ModFluid,
+            crate::fluid_models::FluidCamera,
+        )],
     ) -> Result<Self> {
         let textures = "assets/minecraft/textures";
         let mut files = Vec::new();
@@ -371,10 +374,13 @@ impl HudAtlas {
             }
         }
         // The world fluids' camera overlays (`IClientFluidTypeExtensions.getRenderOverlayTexture`),
-        // read from the load's own resources as `ScreenEffectRenderer.renderFluid` binds the
-        // texture: whole, at any size, with its `.mcmeta` sampling, under a name of their own.
+        // read from the load's own resources as NeoForge's `ScreenEffectRenderer.submitFluid`
+        // binds the texture: whole, with its `.mcmeta` sampling, under a name of their own. They
+        // join the textures the layout leaves out first, as the custom item textures do: mod
+        // data never shrinks the game's own sprites or fails the atlas.
         if full {
-            for (image, image_flags) in fluid_overlays(root, fluid_cameras) {
+            for (image, image_flags) in fluid_overlays(root, fluid_cameras, max_atlas_size) {
+                cit_names.insert(image.0.clone());
                 if let Some(f) = image_flags {
                     flags.insert(image.0.clone(), f);
                 }
@@ -523,7 +529,8 @@ impl HudAtlas {
                 flags.insert(name.clone(), value);
             }
         }
-        // An overlay the layout left out resolves to none, as one the load lacks.
+        // An overlay the layout left out (`layout_leaving_out`) resolves to none, as one the
+        // load lacks.
         let fluid_cameras = std::sync::Arc::new(crate::fluid_models::FluidCameras::resolve(
             fluid_cameras,
             |sprite| sprites.contains_key(sprite),
@@ -596,10 +603,16 @@ impl HudAtlas {
 
 /// The overlay textures `cameras` name, each `assets/<namespace>/textures/<path>.png` of `root`
 /// decoded whole under [`crate::fluid_models::overlay_sprite`] with its `.mcmeta` sampling. One
-/// the root lacks or can't decode is left out (and logged), so its look draws no overlay.
+/// the root lacks, whose header is not a PNG's, that no atlas `max_atlas_size` texels a side
+/// holds (read from the header, before any pixel is decoded), or that can't be decoded is left
+/// out (and logged), so its look draws no overlay.
 fn fluid_overlays(
     root: &ResourceSource,
-    cameras: &[(String, crate::fluid_models::FluidCamera)],
+    cameras: &[(
+        sunrise_world::fluid::ModFluid,
+        crate::fluid_models::FluidCamera,
+    )],
+    max_atlas_size: u32,
 ) -> Vec<(PackedImage, Option<TextureFlags>)> {
     let mut ids: Vec<&str> = cameras
         .iter()
@@ -611,6 +624,17 @@ fn fluid_overlays(
         .filter_map(|id| {
             let (namespace, path) = id.split_once(':')?;
             let file = format!("assets/{namespace}/textures/{path}.png");
+            let Some((w, h)) = png_size(root, &file) else {
+                log::warn!("skipped fluid overlay {file}: no PNG header");
+                return None;
+            };
+            // `layout` places only images narrower than the atlas.
+            if w >= max_atlas_size || h >= max_atlas_size {
+                log::warn!(
+                    "skipped fluid overlay {file}: {w}x{h} does not fit an atlas of {max_atlas_size}"
+                );
+                return None;
+            }
             let (w, h, pixels) = decode_resource(root, &file)
                 .map_err(|e| log::warn!("skipped fluid overlay {file}: {e}"))
                 .ok()?;

@@ -174,7 +174,13 @@ impl UiResources {
             });
             let game = sunrise_assets::resource_source::ResourceSource::directory(vanilla.into());
             let atlas = startup::time("ui.atlas", || {
-                HudAtlas::build_over_and_limit(root, root, &game, max_atlas_size)
+                HudAtlas::build_over_and_limit(
+                    root,
+                    root,
+                    &game,
+                    max_atlas_size,
+                    &sunrise_client::fluid_models::camera_looks(),
+                )
             });
             let panorama = panorama
                 .join()
@@ -200,7 +206,13 @@ impl UiResources {
         }
         let game =
             sunrise_assets::resource_source::ResourceSource::directory(vanilla.to_path_buf());
-        let mut atlas = HudAtlas::build_over_and_limit(source, source, &game, limit)?;
+        let mut atlas = HudAtlas::build_over_and_limit(
+            source,
+            source,
+            &game,
+            limit,
+            &sunrise_client::fluid_models::camera_looks(),
+        )?;
         atlas.font.uniform = self.atlas.font.uniform;
         atlas.font.japanese = self.atlas.font.japanese;
         self.atlas = atlas;

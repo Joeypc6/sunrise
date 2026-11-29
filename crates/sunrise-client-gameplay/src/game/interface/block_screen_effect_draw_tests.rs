@@ -149,7 +149,8 @@ pub(in crate::game::client_side) fn names(quads: &[ScreenQuad]) -> Vec<&'static 
                 (_, 0.0, 0.0, 1.0) if r == 2.0 / 255.0 => "mod water",
                 (_, 0.0, 0.0, 1.0) if r == 3.0 / 255.0 => "mod fire",
                 (_, _, _, 1.0) if r == 25.0 / 255.0 && r == g && g == b => "block",
-                (_, _, _, 0.1) => "water",
+                // `ARGB.colorFromFloat(0.1F, ...)`'s alpha, 25.
+                (_, _, _, a) if a == 25.0 / 255.0 => "water",
                 (1.0, 1.0, 1.0, _) if a == 229.0 / 255.0 => "fire",
                 _ => return None,
             })
@@ -1068,5 +1069,204 @@ fn screen_effect_quads_draw_over_the_level_and_under_the_gui() {
                 assert!(off <= 1.0, "{over:?} is not blue at half over {under:?}");
             }
         });
+    });
+}
+
+/// The mod fluid of the camera look tests ([`ModFluid::for_test`]: no fluid is registered).
+const OIL: sunrise_world::fluid::ModFluid = sunrise_world::fluid::ModFluid::for_test(0);
+/// The GUI atlas rect of oil's overlay, apart from every vanilla sprite's.
+const OIL_RECT: [f32; 4] = [0.5, 0.25, 0.75, 0.5];
+
+/// Gives `game`'s GUI atlas oil's camera look as a resource load resolves it, its overlay
+/// packed at [`OIL_RECT`].
+fn give_oil_a_camera_look(game: &mut crate::game::ClientGame<'_>) {
+    let camera = sunrise_mod_package::content::FluidCamera {
+        overlay: Some("test:fluid/oil/camera".into()),
+        fog_color: Some(0x33_6699),
+        fog_start: Some(0.25),
+        fog_end: Some(2.0),
+    };
+    let sprite = sunrise_client::fluid_models::overlay_sprite("test:fluid/oil/camera");
+    let [u0, v0, u1, v1] = OIL_RECT;
+    let rect = sunrise_client::hud::Rect {
+        u0,
+        v0,
+        u1,
+        v1,
+        w: 16,
+        h: 16,
+    };
+    game.client.gui.atlas.sprites.insert(sprite.clone(), rect);
+    game.client.gui.atlas.fluid_cameras = Arc::new(
+        sunrise_client::fluid_models::FluidCameras::resolve(&[(OIL, camera)], |packed| {
+            packed == sprite
+        }),
+    );
+}
+
+/// The player's tick sample of the fluids around them, as `EntityFluidInteraction.update`
+/// leaves it: `(fluid, eye inside)`.
+fn sample(
+    game: &mut crate::game::ClientGame<'_>,
+    fluids: &[(sunrise_world::fluid::FluidKind, bool)],
+) {
+    let trackers = fluids
+        .iter()
+        .map(
+            |&(fluid, eyes_inside)| sunrise_world::entity_fluid::FluidTracker {
+                fluid,
+                height: 0.9,
+                eyes_inside,
+            },
+        )
+        .collect();
+    let player = game.player.as_mut().unwrap();
+    player.fluids.interaction.set_trackers_for_test(trackers);
+}
+
+/// #5433: the first-person eye in a mod fluid draws that fluid's overlay where water's goes
+/// (NeoForge's default `IClientFluidTypeExtensions.extractOverlay`), from the tick's eye sample:
+/// exactly one quad over the whole view, the overlay's rect, `WaterOverlay`'s packed colour and
+/// UVs (yaw 90, pitch 10: `(-90 / 64, 10 / 64)`), tinting the world. An eye above the surface
+/// (the body in the fluid, the eye not), third person, an eye in water too (water's overlay
+/// wins), and a game with no camera look draw none of it.
+#[test]
+#[ignore = "daily"]
+fn the_eye_in_a_mod_fluid_draws_its_overlay_from_the_tick_sample() {
+    use sunrise_world::fluid::FluidKind;
+    with_client_game(|game| {
+        game.common.world.chunks.insert(
+            (0, 0),
+            Arc::new(Chunk::with_layout(0, 0, game.common.world.layout())),
+        );
+        let mut player = PlayerMotion::new(game.common.motion, Vec3::ZERO);
+        player.position = Vec3::new(0.5, 64.0, 0.5);
+        game.common.player = Some(player);
+        (game.common.yaw, game.common.pitch) = (90.0, 10.0);
+        game.client.camera_type = CameraType::FirstPerson;
+        let oil_quads = |game: &crate::game::ClientGame<'_>| -> Vec<ScreenQuad> {
+            quads(game)
+                .into_iter()
+                .filter(|quad| quad.vertices[0].rect == OIL_RECT)
+                .collect()
+        };
+        // No look: the eye in oil draws no overlay.
+        sample(game, &[(FluidKind::Mod(OIL), true)]);
+        assert!(game.client.gui.atlas.fluid_cameras.is_empty());
+        assert!(!names(&quads(game)).contains(&"water"));
+        give_oil_a_camera_look(game);
+        let drawn = oil_quads(game);
+        assert_eq!(drawn.len(), 1, "one overlay");
+        let quad = &drawn[0];
+        assert!(quad.world_tint);
+        assert_eq!(quad.blend, Blend::Alpha);
+        let corners: Vec<_> = quad.vertices.iter().map(|v| [v.pos[0], v.pos[1]]).collect();
+        let (x, y) = (quad.vertices[1].pos[0], quad.vertices[2].pos[1]);
+        assert_eq!(corners, [[-x, -y], [x, -y], [x, y], [-x, y]]);
+        let uvs: Vec<_> = quad.vertices.iter().map(|v| v.uv).collect();
+        assert_eq!(
+            uvs,
+            [
+                [2.59375, 4.15625],
+                [-1.40625, 4.15625],
+                [-1.40625, 0.15625],
+                [2.59375, 0.15625]
+            ]
+        );
+        let [r, g, b, a] = quad.vertices[0].color;
+        assert_eq!((r, a), (g, 25.0 / 255.0));
+        assert_eq!(g, b);
+        assert!(quad.vertices.iter().all(|v| v.color == [r, g, b, a]));
+        // The body in oil, the eye above its surface.
+        sample(game, &[(FluidKind::Mod(OIL), false)]);
+        assert!(oil_quads(game).is_empty());
+        // Third person.
+        sample(game, &[(FluidKind::Mod(OIL), true)]);
+        game.client.camera_type = CameraType::ThirdPersonBack;
+        assert!(oil_quads(game).is_empty());
+        game.client.camera_type = CameraType::FirstPerson;
+        assert_eq!(oil_quads(game).len(), 1);
+        // The eye in water as well: water's own overlay, once.
+        sample(
+            game,
+            &[(FluidKind::Mod(OIL), true), (FluidKind::Water, true)],
+        );
+        assert!(oil_quads(game).is_empty());
+        let water = names(&quads(game));
+        assert_eq!(water.iter().filter(|name| **name == "water").count(), 1);
+    });
+}
+
+/// What the global `render_fog` hook saw: environmental start and end, and the colour.
+static SEEN_FOG: Mutex<Vec<(f32, f32, [f32; 4])>> = Mutex::new(Vec::new());
+struct SeeFog;
+#[mod_api::__subscriptions]
+impl Hooks for SeeFog {
+    fn render_fog(&self, _: &dyn ClientHost, event: &mut mod_api::RenderFogEvent<'_>) {
+        SEEN_FOG.lock().unwrap().push((
+            event.fog.environmental_start,
+            event.fog.environmental_end,
+            event.fog.color,
+        ));
+    }
+}
+
+/// #5433: a camera in a mod fluid with a camera look takes the look's fog (NeoForge's
+/// `ClientHooks.getFogColor` and `onSetupFog` asking `modifyFogColor` and `modifyFogRender`)
+/// before the global fog hooks (`ViewportEvent.ComputeFogColor`, `RenderFog`), which see it:
+/// 0x336699 with the computed alpha kept, environmental start 0.25 and end 2, the render
+/// distance, sky and cloud ends unchanged. A camera in the air, read from the world as every
+/// frame reads it, keeps the fog it has without the look.
+#[test]
+#[ignore = "daily"]
+fn a_camera_in_a_mod_fluid_takes_its_fog_before_the_fog_hooks() {
+    use sunrise_level::environment::Sky;
+    with_client_game(|game| {
+        game.common.world.chunks.insert(
+            (0, 0),
+            Arc::new(Chunk::with_layout(0, 0, game.common.world.layout())),
+        );
+        game.client.title.0 = None;
+        let camera = glam::DVec3::new(0.5, 70.5, 0.5);
+        let sky = Sky {
+            fog_start: 16.0,
+            fog_end: 128.0,
+            cloud_fog_end: 2048.0,
+            ..Sky::default()
+        };
+        let vanilla = game.frame_fog(camera, &sky, 0, [0.0; 3]);
+        give_oil_a_camera_look(game);
+        // In the air: the world's block at the camera has no fluid.
+        assert_eq!(game.frame_fog(camera, &sky, 0, [0.0; 3]), vanilla);
+        assert_eq!(game.frame_fog_in(camera, &sky, 0, [0.0; 3], None), vanilla);
+        let in_oil = game.frame_fog_in(camera, &sky, 0, [0.0; 3], Some(OIL));
+        assert_eq!(in_oil.color, [0.2, 0.4, 0.6, vanilla.color[3]]);
+        assert_eq!(
+            (in_oil.environmental_start, in_oil.environmental_end),
+            (0.25, 2.0)
+        );
+        assert_eq!(
+            (
+                in_oil.render_distance_start,
+                in_oil.render_distance_end,
+                in_oil.sky_end,
+                in_oil.cloud_end
+            ),
+            (
+                vanilla.render_distance_start,
+                vanilla.render_distance_end,
+                vanilla.sky_end,
+                vanilla.cloud_end
+            )
+        );
+        SEEN_FOG.lock().unwrap().clear();
+        let mods: Mods = vec![ModEntry::new("see-fog", Box::new(SeeFog))].into();
+        mod_platform::testing::with_mods(mods, || {
+            game.frame_fog_in(camera, &sky, 0, [0.0; 3], Some(OIL));
+        });
+        assert_eq!(
+            *SEEN_FOG.lock().unwrap(),
+            [(0.25, 2.0, [0.2, 0.4, 0.6, vanilla.color[3]])]
+        );
     });
 }
