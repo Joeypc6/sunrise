@@ -113,6 +113,15 @@ pub struct HudAtlas {
     /// (`fluid_models::overlay_sprite`): published with the atlas, so a frame never reads a
     /// look whose overlay another atlas holds.
     pub fluid_cameras: Arc<crate::fluid_models::FluidCameras>,
+    /// The camera looks this atlas was built from, as its load passed them in: a rebuild of
+    /// the same load (`UiResources::stitch_for_device`) passes these again, never the looks a
+    /// later load has read since.
+    pub fluid_camera_looks: Arc<
+        [(
+            sunrise_world::fluid::ModFluid,
+            crate::fluid_models::FluidCamera,
+        )],
+    >,
 }
 /// The CPU image and animations of one registered atlas, kept across renderer rebuilds.
 #[derive(Clone)]
@@ -405,6 +414,7 @@ impl HudAtlas {
             material_maps: self.material_maps.clone(),
             white: self.white,
             fluid_cameras: self.fluid_cameras.clone(),
+            fluid_camera_looks: self.fluid_camera_looks.clone(),
         }
     }
     /// The sprite of the GUI id `id` (`minecraft:` dropped) that is there, with its scaling: the GUI list's own (a removed or failed entry ends the search); else, where
@@ -676,6 +686,7 @@ impl HudAtlas {
             blinks: Default::default(),
             white,
             fluid_cameras: Default::default(),
+            fluid_camera_looks: Arc::new([]),
         })
     }
     /// The boot screen's atlas, before any pack loads: the theme's run-time
@@ -757,6 +768,7 @@ impl HudAtlas {
             glint_armor: (vec![0; 4], 1, 1),
             white,
             fluid_cameras: Default::default(),
+            fluid_camera_looks: Arc::new([]),
             text_shaders: Default::default(),
             lines_shader: None,
             lines_expressions: Vec::new(),

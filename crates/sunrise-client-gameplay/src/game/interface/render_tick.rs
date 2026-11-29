@@ -218,32 +218,20 @@ impl crate::game::ClientGame<'_> {
             height.max(1) as f32,
         )
     }
-    /// `FogRenderer.setupFog` for the frame's camera, and Sunrise's Fog option.
+    /// `FogRenderer.setupFog` for the frame's camera, and Sunrise's Fog option. A camera below
+    /// the surface of a mod fluid with a camera look ([`Self::camera_mod_fluid`]) then takes
+    /// the look (`IClientFluidTypeExtensions.modifyFogColor` and `modifyFogRender`): its colour
+    /// at alpha 1, as NeoForge's `ClientHooks.getFogColor` sets the colour before asking, and
+    /// its environmental distances. `ClientHooks.getFogColor` and `onSetupFog` ask for every
+    /// fog type and a spectator too, before posting `ViewportEvent.ComputeFogColor` and
+    /// `RenderFog`, so the global `compute_fog_color` and `render_fog` hooks see the result.
+    /// After Sunrise's Fog option, which clears only the air's fog.
     pub fn frame_fog(
         &self,
         camera: glam::DVec3,
         sky: &sunrise_level::environment::Sky,
         biome: u16,
         water_fog_color: [f32; 3],
-    ) -> FogData {
-        let fluid = self.camera_mod_fluid([camera.x, camera.y, camera.z]);
-        self.frame_fog_in(camera, sky, biome, water_fog_color, fluid)
-    }
-    /// [`Self::frame_fog`] with the camera in the mod fluid `camera_fluid`, as
-    /// [`Self::camera_mod_fluid`] reads it: the fluid's camera look
-    /// (`IClientFluidTypeExtensions.modifyFogColor` and `modifyFogRender`), its colour with the
-    /// alpha kept and its environmental distances, over the computed fog. NeoForge's
-    /// `ClientHooks.getFogColor` and `onSetupFog` ask them, for every fog type and a spectator
-    /// too, before posting `ViewportEvent.ComputeFogColor` and `RenderFog`, so the global
-    /// `compute_fog_color` and `render_fog` hooks see the result. After Sunrise's Fog option,
-    /// which clears only the air's fog.
-    pub(in crate::game) fn frame_fog_in(
-        &self,
-        camera: glam::DVec3,
-        sky: &sunrise_level::environment::Sky,
-        biome: u16,
-        water_fog_color: [f32; 3],
-        camera_fluid: Option<sunrise_world::fluid::ModFluid>,
     ) -> FogData {
         let cam = self.camera_subject();
         let is_local = cam.as_ref().is_none_or(|c| c.is_local_player);
@@ -317,8 +305,9 @@ impl crate::game::ClientGame<'_> {
             sunrise_client::fog::clear_distance_fog(&mut fog, &input);
         }
         if self.client.title.0.is_none() {
-            if let Some(look) =
-                camera_fluid.and_then(|fluid| self.client.gui.atlas.fluid_cameras.get(fluid))
+            if let Some(look) = self
+                .camera_mod_fluid(at)
+                .and_then(|fluid| self.client.gui.atlas.fluid_cameras.get(fluid))
             {
                 look.apply_fog(&mut fog);
             }

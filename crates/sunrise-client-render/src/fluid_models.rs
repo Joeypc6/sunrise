@@ -222,13 +222,14 @@ pub struct ResolvedFluidCamera {
     pub fog: Option<(f32, f32)>,
 }
 impl ResolvedFluidCamera {
-    /// `modifyFogColor` and `modifyFogRender` over `fog`: the look's colour with the alpha
-    /// kept, and its environmental distances.
+    /// `modifyFogColor` and `modifyFogRender` over `fog`: the look's colour at alpha 1, as
+    /// NeoForge's `ClientHooks.getFogColor` sets the colour (`set(r, g, b, 1.0F)`) before it
+    /// asks, and its environmental distances.
     pub fn apply_fog(&self, fog: &mut crate::fog::FogData) {
         if let Some(rgb) = self.fog_color {
             let [_, r, g, b] = rgb.to_be_bytes();
             let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
-            fog.color = [r, g, b, fog.color[3]];
+            fog.color = [r, g, b, 1.0];
         }
         if let Some((start, end)) = self.fog {
             (fog.environmental_start, fog.environmental_end) = (start, end);
@@ -648,7 +649,7 @@ mod tests {
 
     /// #5433: a world fluid's camera look is read by its liquid block's id; a look that sets
     /// nothing and a tank-only fluid's are not. Resolved, it is kept by its mod fluid, an overlay
-    /// the atlas did not pack is none, and the fog applies its colour with the alpha kept.
+    /// the atlas did not pack is none, and the fog applies its colour at alpha 1.
     #[test]
     fn camera_looks_are_kept_by_liquid_block_and_resolve_against_the_atlas() {
         let camera = FluidCamera {
@@ -687,6 +688,7 @@ mod tests {
         assert_eq!(packed.get(tar_fluid), None);
         let unpacked = FluidCameras::resolve(&looks, |_| false);
         assert_eq!(unpacked.get(oil_fluid).unwrap().overlay, None);
+        // An alpha `setup_fog` never makes (it writes 1): the look's colour sets it to 1.
         let mut fog = crate::fog::FogData {
             color: [0.1, 0.2, 0.3, 0.75],
             environmental_start: -8.0,
@@ -697,7 +699,7 @@ mod tests {
             cloud_end: 2048.0,
         };
         oil.apply_fog(&mut fog);
-        assert_eq!(fog.color, [0.2, 0.4, 0.6, 0.75]);
+        assert_eq!(fog.color, [0.2, 0.4, 0.6, 1.0]);
         assert_eq!(
             (fog.environmental_start, fog.environmental_end),
             (0.25, 2.0)

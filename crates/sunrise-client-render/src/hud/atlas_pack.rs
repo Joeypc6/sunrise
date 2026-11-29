@@ -376,11 +376,12 @@ impl HudAtlas {
         // The world fluids' camera overlays (`IClientFluidTypeExtensions.getRenderOverlayTexture`),
         // read from the load's own resources as NeoForge's `ScreenEffectRenderer.submitFluid`
         // binds the texture: whole, with its `.mcmeta` sampling, under a name of their own. They
-        // join the textures the layout leaves out first, as the custom item textures do: mod
-        // data never shrinks the game's own sprites or fails the atlas.
+        // are the first textures the layout leaves out, before the custom item textures: mod
+        // data never shrinks the game's own sprites, drops a pack's or fails the atlas.
+        let mut overlay_names = HashSet::new();
         if full {
             for (image, image_flags) in fluid_overlays(root, fluid_cameras, max_atlas_size) {
-                cit_names.insert(image.0.clone());
+                overlay_names.insert(image.0.clone());
                 if let Some(f) = image_flags {
                     flags.insert(image.0.clone(), f);
                 }
@@ -419,22 +420,27 @@ impl HudAtlas {
         let (blur_bordered, clamp_bordered, sprite_borders) =
             pad_sprite_borders(&mut base_images, &flags, u32::MAX)?;
         base_images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
-        let (width, placements, glyph_region) =
-            Self::layout_leaving_out(&mut base_images, &mut animated, &cit_names, max_atlas_size)
-                .or_else(|error| -> Result<_> {
-                let models = reducible_model_sprites(root, &base_images, &blur_bordered);
-                let layout = Self::layout_reducing_models_with_borders(
-                    &mut base_images,
-                    &mut gui_sizes,
-                    &models,
-                    &clamp_bordered,
-                    max_atlas_size,
-                )?;
-                log::warn!(
-                    "reduced HUD model texture resolution to keep the resource pack: {error}"
-                );
-                Ok(layout)
-            })?;
+        let (width, placements, glyph_region) = Self::layout_leaving_out(
+            &mut base_images,
+            &mut animated,
+            &[
+                (&overlay_names, "fluid camera overlays"),
+                (&cit_names, "custom item textures"),
+            ],
+            max_atlas_size,
+        )
+        .or_else(|error| -> Result<_> {
+            let models = reducible_model_sprites(root, &base_images, &blur_bordered);
+            let layout = Self::layout_reducing_models_with_borders(
+                &mut base_images,
+                &mut gui_sizes,
+                &models,
+                &clamp_bordered,
+                max_atlas_size,
+            )?;
+            log::warn!("reduced HUD model texture resolution to keep the resource pack: {error}");
+            Ok(layout)
+        })?;
         // A multiple of 1024 rather than a power of two: the default resources
         // need 4096x5120 (8192 rows before), Faithful 32x 4096x12288 (16384).
         let height = glyph_region.saturating_add(GLYPH_ROWS).saturating_add(1023) / 1024 * 1024;
@@ -530,7 +536,8 @@ impl HudAtlas {
             }
         }
         // An overlay the layout left out (`layout_leaving_out`) resolves to none, as one the
-        // load lacks.
+        // load lacks. The looks stay with the atlas for a rebuild of the same load.
+        let fluid_camera_looks: std::sync::Arc<[_]> = fluid_cameras.into();
         let fluid_cameras = std::sync::Arc::new(crate::fluid_models::FluidCameras::resolve(
             fluid_cameras,
             |sprite| sprites.contains_key(sprite),
@@ -581,6 +588,7 @@ impl HudAtlas {
             font,
             white,
             fluid_cameras,
+            fluid_camera_looks,
         })
     }
     /// `misc/<name>.png` on its own, or a transparent texel if the resource

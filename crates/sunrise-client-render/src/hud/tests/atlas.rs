@@ -1592,14 +1592,16 @@ fn too_many_custom_item_textures_leave_them_out() {
     let mut animated = vec!["sunrise_cit:big".to_owned()];
     let extras = HashSet::from(["sunrise_cit:big".to_owned()]);
     assert!(HudAtlas::layout(&images, 1024).is_err());
-    HudAtlas::layout_leaving_out(&mut images, &mut animated, &extras, 1024).unwrap();
+    let steps = [(&extras, "custom item textures")];
+    HudAtlas::layout_leaving_out(&mut images, &mut animated, &steps, 1024).unwrap();
     let names: Vec<_> = images.iter().map(|i| i.0.as_str()).collect();
     assert_eq!(names, ["item/stick"]);
     assert!(animated.is_empty());
     // Without extras to leave out, it fails as before.
     let mut alone = vec![image("item/big", 1100)];
     let none = HashSet::new();
-    assert!(HudAtlas::layout_leaving_out(&mut alone, &mut animated, &none, 1024).is_err());
+    let steps = [(&none, "custom item textures")];
+    assert!(HudAtlas::layout_leaving_out(&mut alone, &mut animated, &steps, 1024).is_err());
 }
 
 #[test]
@@ -2227,6 +2229,91 @@ fn a_fluid_overlay_larger_than_the_atlas_is_left_out_and_shrinks_nothing() {
         .unwrap();
     let rect = atlas.sprites[&small];
     assert_eq!(rect.texels((atlas.width, atlas.height)), (64, 64));
+    let own = atlas.sprites["block/test_big"];
+    assert_eq!(own.texels((atlas.width, atlas.height)), (64, 64));
+    assert_eq!(texel_at(&atlas, own, 63, 63), [7, 8, 9, 255]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// #5433: the layout leaves the mod fluids' camera overlays out before a pack's custom item
+/// textures, and those only while the images still don't fit: a CIT texture survives an
+/// overlay that is too much, and goes too only when leaving the overlay out is not enough.
+#[test]
+fn the_layout_leaves_fluid_overlays_out_before_custom_item_textures() {
+    let image = |name: &str, side: u32| {
+        let pixels = vec![0; (side * side * 4) as usize];
+        (name.to_owned(), side, side, pixels)
+    };
+    let overlays = HashSet::from(["sunrise/fluid_overlay/a:big".to_owned()]);
+    let cit = HashSet::from(["sunrise_cit:gem".to_owned(), "sunrise_cit:big".to_owned()]);
+    let steps = [
+        (&overlays, "fluid camera overlays"),
+        (&cit, "custom item textures"),
+    ];
+    let names = |images: &[PackedImage]| -> Vec<String> {
+        images.iter().map(|image| image.0.clone()).collect()
+    };
+    // The overlay alone is too much: the CIT texture stays.
+    let mut images = vec![
+        image("item/stick", 16),
+        image("sunrise/fluid_overlay/a:big", 1100),
+        image("sunrise_cit:gem", 16),
+    ];
+    let mut animated = Vec::new();
+    HudAtlas::layout_leaving_out(&mut images, &mut animated, &steps, 1024).unwrap();
+    assert_eq!(names(&images), ["item/stick", "sunrise_cit:gem"]);
+    // A CIT texture too wide as well: it goes after the overlay.
+    let mut images = vec![
+        image("item/stick", 16),
+        image("sunrise/fluid_overlay/a:big", 1100),
+        image("sunrise_cit:big", 1100),
+    ];
+    HudAtlas::layout_leaving_out(&mut images, &mut animated, &steps, 1024).unwrap();
+    assert_eq!(names(&images), ["item/stick"]);
+}
+
+/// #5433: overlays that each fit the atlas but together overflow it are left out by the
+/// layout, through the resource load's own atlas build: their looks draw no overlay, and the
+/// game's textures keep their full size.
+#[test]
+fn fluid_overlays_that_overflow_the_atlas_together_are_left_out() {
+    use sunrise_world::fluid::ModFluid;
+    let root = std::env::temp_dir().join(format!(
+        "sunrise-fluid-overlays-overflow-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let textures = root.join("assets/a/textures/fluid");
+    fs::create_dir_all(&textures).unwrap();
+    // Each is under the 4096 limit; two cannot share a 4096 x 4096 atlas.
+    write_strip(
+        &textures.join("one.png"),
+        2500,
+        2500,
+        &[[1, 2, 3, 255]],
+        None,
+    );
+    write_strip(
+        &textures.join("two.png"),
+        2500,
+        2500,
+        &[[4, 5, 6, 255]],
+        None,
+    );
+    let block = root.join("assets/minecraft/textures/block");
+    fs::create_dir_all(&block).unwrap();
+    write_strip(&block.join("test_big.png"), 64, 64, &[[7, 8, 9, 255]], None);
+    let camera = |overlay: &str| crate::fluid_models::FluidCamera {
+        overlay: Some(overlay.into()),
+        ..Default::default()
+    };
+    let (one, two) = (ModFluid::for_test(0), ModFluid::for_test(1));
+    let looks = [(one, camera("a:fluid/one")), (two, camera("a:fluid/two"))];
+    let source = ResourceSource::directory(root.clone());
+    let atlas = HudAtlas::build_over_and_limit(&source, &source, &source, 4096, &looks).unwrap();
+    assert!(atlas.width.max(atlas.height) <= 4096);
+    assert_eq!(atlas.fluid_cameras.get(one).unwrap().overlay, None);
+    assert_eq!(atlas.fluid_cameras.get(two).unwrap().overlay, None);
     let own = atlas.sprites["block/test_big"];
     assert_eq!(own.texels((atlas.width, atlas.height)), (64, 64));
     assert_eq!(texel_at(&atlas, own, 63, 63), [7, 8, 9, 255]);

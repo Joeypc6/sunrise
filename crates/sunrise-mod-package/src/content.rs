@@ -804,8 +804,8 @@ pub struct FluidCamera {
     /// (NeoForge's `ScreenEffectRenderer.submitFluid`, vanilla's `submitWater`). A texture id
     /// `namespace:path`, the file `assets/<namespace>/textures/<path>.png`.
     pub overlay: Option<String>,
-    /// `modifyFogColor`: the fog colour, `0xRRGGBB`, while the camera is in the fluid; the
-    /// computed fog's alpha stays.
+    /// `modifyFogColor`: the fog colour, `0xRRGGBB`, while the camera is in the fluid, at alpha
+    /// 1 as NeoForge's `ClientHooks.getFogColor` sets it.
     pub fog_color: Option<u32>,
     /// `modifyFogRender`: the fog's environmental start, in blocks, while the camera is in the
     /// fluid; set with `fog_end`.

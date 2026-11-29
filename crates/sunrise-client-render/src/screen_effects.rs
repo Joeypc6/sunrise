@@ -593,6 +593,39 @@ mod tests {
         }
         assert!(build(Some("a:missing")).is_empty());
     }
+    /// Vanilla water's overlay quad has `LevelExtractor.extractPlayerState`'s packed colour,
+    /// `ARGB.colorFromFloat(0.1F, b, b, b)` (`Mth.floor(c * 255.0F)` per channel): brightness
+    /// 0.5 draws [127, 127, 127, 25] / 255 at every corner, not [0.5, 0.5, 0.5, 0.1].
+    #[test]
+    fn water_overlay_draws_vanillas_packed_colour() {
+        let rect = Rect {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 0.25,
+            v1: 1.0,
+            w: 16,
+            h: 16,
+        };
+        let sprites: HashMap<_, _> = [("misc/underwater".to_owned(), rect)].into();
+        let flags = HashMap::new();
+        let quads = ScreenEffects::default().build(&ScreenInputs {
+            sprites: &sprites,
+            flags: &flags,
+            aspect: 1.6,
+            partial: 0.0,
+            block_overlay: None,
+            water: Some(WaterOverlay::new(0.5, 0.0, 0.0)),
+            overlay_texture: None,
+            on_fire: false,
+            gui_overlays: &[],
+            custom: [&[]; 3],
+        });
+        assert_eq!(quads.len(), 1);
+        let grey = 127.0 / 255.0;
+        for corner in &quads[0].vertices {
+            assert_eq!(corner.color, [grey, grey, grey, 25.0 / 255.0]);
+        }
+    }
     /// A camera-space corner under a 90 degree square projection is at `(x, y)` with `w` its
     /// depth, whatever the depth, so a deeper corner of the same quad draws nearer the centre.
     #[test]
