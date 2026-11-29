@@ -554,13 +554,13 @@ draw.pop();
   its death turn and swell still pose it.
 - `GuiEntity::Kind { kind, data }` makes the entity from its type and saved fields, never adding
   it to a level; the game keeps each one while it is drawn, so every entity drawn each frame is
-  made once, however many there are. `GuiEntity::Existing(handle)` draws a client entity as it is
-  this frame, with its position and its body's turn taken as zero (its head keeps its turn from
-  the body); it is drawn from the entity itself, not a copy.
+  made once, however many there are. `GuiEntity::Existing(handle)` draws a copy of a client entity
+  as it is this frame, with its position and rotations taken as zero.
 - What it draws joins your draw's vertices by your draw's rules. When the frame's entity batch is
   full at the call, it returns `Ok` and nothing is looked up, made or drawn; once the batch fills
   during the draw, a renderer's and layer's quads are refused and the vanilla model is trimmed. In
-  a hand a renderer's or layer's `textured_quad` returns false, as yours does.
+  a hand a renderer's or layer's `textured_quad` returns false, as yours does. An entity drawn
+  inside a glowing entity's draw is not outlined with it.
 - It draws as in the world: a mod's `register_entity_renderers` renderer in place of its model,
   else the vanilla model and layers (the blocks it wears, holds or carries too: an enderman's
   block, a snow golem's pumpkin), then the `register_entity_layers` layers. Its name tag, score,

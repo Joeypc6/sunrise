@@ -170,6 +170,7 @@ impl crate::game::ClientGame<'_> {
             return;
         }
         let entity_start = out.len();
+        let nested_mark = crate::game::native_block_entity_draw::nested_draws_mark();
         self.mark_motion(entity_start, (1 << 32) | u64::from(mob.id));
         self.mark_entity(entity_start, &mob.kind.id);
         self.client
@@ -396,7 +397,7 @@ impl crate::game::ClientGame<'_> {
         }
         self.mod_render_post(mob, who, model, alpha as f32, camera, packed, out);
         if let Some(rgb) = outline {
-            self.mark_outline(&out[entity_start..], rgb);
+            self.mark_entity_outline(out, entity_start, nested_mark, rgb);
             if let Some(((first, _, _), _)) = skinned {
                 let color = sunrise_client::mobs::render::abgr(rgb);
                 self.client

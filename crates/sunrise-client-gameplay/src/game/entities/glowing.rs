@@ -56,6 +56,31 @@ impl crate::game::ClientGame<'_> {
         self.entity_outline(m.id, &m.kind.id, vanilla)
     }
 
+    /// [`Self::mark_outline`] of `out[start..]`, a glowing entity's draw, leaving out the
+    /// entities its renderer or layers nested in it (`BlockEntityDrawContext::entity`, recorded
+    /// since `mark`): they take their own outline colour, none, as `EntityRenderDispatcher
+    /// .submit` takes the nested render state's `outlineColor`.
+    pub(in crate::game::client_side) fn mark_entity_outline(
+        &self,
+        out: &[Vertex],
+        start: usize,
+        mark: usize,
+        rgb: u32,
+    ) {
+        let mut nested = crate::game::native_block_entity_draw::nested_draws_since(mark);
+        nested.sort_unstable();
+        let end = out.len();
+        let mut at = start.min(end);
+        for (from, to) in nested {
+            let (from, to) = (from.clamp(at, end), to.min(end));
+            if from > at {
+                self.mark_outline(&out[at..from], rgb);
+            }
+            at = at.max(to);
+        }
+        self.mark_outline(&out[at..], rgb);
+    }
+
     /// Adds one glowing entity's geometry to the outline pass in `rgb`, the textures'
     /// alpha kept (`OutlineBufferSource`'s team-coloured copy of each draw).
     pub(in crate::game::client_side) fn mark_outline(&self, vertices: &[Vertex], rgb: u32) {

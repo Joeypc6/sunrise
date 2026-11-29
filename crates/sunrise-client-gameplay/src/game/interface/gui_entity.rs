@@ -23,7 +23,7 @@
 use super::mob_blocks::MobView;
 use super::native_block_entity_draw::{
     ADDITIVE_PASS, BlockEntityDraw, KEPT_FOR, additive_pass_routed, additive_quads_during,
-    release_additive, under_rules,
+    count_tagged_quads, record_nested_draw, release_additive, under_rules,
 };
 use super::stock_layer_mask::StockLayerMask;
 use crate::game::ClientGame;
@@ -375,8 +375,8 @@ impl ClientGame<'_> {
     /// get draws that keep its batch budget and, in a hand, its refusal of dynamic-texture
     /// quads. With no room left in the batch it returns `Ok` before anything is looked up, made
     /// or drawn. An entity of a type already being drawn on this thread (its renderer or a layer
-    /// drawing one again, directly or through other entities) is refused, so nesting ends
-    /// within as many levels as there are living types. The dragon is refused where no
+    /// drawing one again, directly or through other entities) is refused, so there is at most
+    /// one level per living type below the first entity. The dragon is refused where no
     /// additive pass follows (a hand, a screen, a scene).
     #[inline(always)]
     pub(in crate::game) fn native_draw_world_entity(
@@ -404,7 +404,7 @@ impl ClientGame<'_> {
         let mut out = std::mem::take(draw.vertices_mut());
         let mut added = 0;
         // A dragon drawn by a renderer this draw dispatched adds to the additive pass too.
-        let (drawn, mut nested) = additive_quads_during(|| {
+        let (drawn, nested) = additive_quads_during(|| {
             under_rules(rules, || {
                 let view = draw.view();
                 self.world_entity_geometry(entity, view, light, additive, &mut out, &mut added)
@@ -421,22 +421,22 @@ impl ClientGame<'_> {
         // finite, is left out, as every draw's is.
         draw.quad_scope().retain_valid_since(start);
         if added + nested > 0 {
+            // What is left of the additive quads (a pose that is not finite drops them all):
+            // the nested draws' reservation is replaced by one for exactly these.
+            release_additive(nested);
+            let mut present = count_tagged_quads(&draw.vertices_mut()[start..]);
             // Until the frame moves them, the batch holds the additive quads twice: a dragon
             // with no room for both is left out whole.
             let quads = (draw.vertices_len() - start) / 4;
-            if quads + added + nested > room {
+            if quads + present > room {
                 draw.vertices_mut().truncate(start);
-                // The nested draws' additive quads went with it: so does their reservation.
-                release_additive(nested);
-                (added, nested) = (0, 0);
+                present = 0;
             }
-            if added > 0 {
-                draw.begin_additive_pass(added);
-            }
-            if nested > 0 {
-                draw.hold_additive(nested);
+            if present > 0 {
+                draw.begin_additive_pass(present);
             }
         }
+        record_nested_draw(start, draw.vertices_len());
         Ok(())
     }
 
@@ -474,7 +474,7 @@ impl ClientGame<'_> {
                 let made = self.world_made_entity(kind, ty, data, view.game_time)?;
                 let mut mob = made.borrow_mut();
                 stand_still(&mut mob);
-                self.world_mob_geometry(&mob, view, light, DVec3::ZERO, out);
+                self.world_mob_geometry(&mob, view, light, out);
             }
             GuiEntity::Existing(handle) => match self.native_entity_read_target(*handle) {
                 Some(Target::Dragon(id)) => {
@@ -492,22 +492,14 @@ impl ClientGame<'_> {
                     *added = self.world_dragon_geometry(preview, Some(dragon), partial, light, out);
                 }
                 Some(target) => {
-                    // The client's entity itself, not a copy: seen from its feet, at the
-                    // origin, with its body's turn (`180 - yBodyRot`) undone after.
-                    let mob = self.existing_gui_mob_ref(target)?;
+                    let mut mob = self.existing_gui_mob(target)?;
                     let Some(_drawing) = Drawing::enter(&mob.kind) else {
                         return Err(GuiEntityError::Nested);
                     };
-                    let feet = mob.previous.lerp(mob.position, f64::from(partial));
-                    let start = out.len();
-                    let feet = DVec3::new(feet.x, feet.y, feet.z);
-                    self.world_mob_geometry(mob, view, light, feet, out);
-                    let body = sunrise_sim::mobs::anim::body_rot(mob, partial);
-                    let turn = Mat4::from_rotation_y(body.to_radians());
-                    let normals = FaceNormals::new(turn);
-                    for v in &mut out[start..] {
-                        *v = posed_vertex(*v, turn, &normals);
-                    }
+                    // A copy posed standing nowhere, as vanilla extracts one render state per
+                    // draw (`createRenderState`).
+                    stand_still(&mut mob);
+                    self.world_mob_geometry(&mob, view, light, out);
                 }
                 None => return Err(GuiEntityError::NoEntity),
             },
@@ -526,7 +518,6 @@ impl ClientGame<'_> {
         mob: &Mob,
         view: &mod_api::WorldRenderView<'_>,
         light: u32,
-        feet: DVec3,
         out: &mut Vec<Vertex>,
     ) {
         let lit = Lit {
@@ -534,7 +525,7 @@ impl ClientGame<'_> {
             in_world: true,
         };
         sunrise_client::mobs::render::without_overlay(|| {
-            self.mob_geometry_lit(mob, view.partial_tick, feet, Some(view), lit, out);
+            self.mob_geometry_lit(mob, view.partial_tick, DVec3::ZERO, Some(view), lit, out);
         });
     }
 
@@ -657,12 +648,6 @@ impl ClientGame<'_> {
 
     #[inline(always)]
     fn existing_gui_mob(&self, target: Target) -> Result<Mob, GuiEntityError> {
-        Ok(self.existing_gui_mob_ref(target)?.clone())
-    }
-
-    /// The client's living entity `target` names, as it is this frame.
-    #[inline(always)]
-    fn existing_gui_mob_ref(&self, target: Target) -> Result<&Mob, GuiEntityError> {
         let found = match target {
             Target::Mob(id) => self
                 .common
@@ -673,7 +658,7 @@ impl ClientGame<'_> {
             Target::Player => self.client.player_model.as_ref(),
             _ => None,
         };
-        found.ok_or(GuiEntityError::NoEntity)
+        Ok(found.ok_or(GuiEntityError::NoEntity)?.clone())
     }
 
     /// A new entity of living type `kind` loaded from `data`, made for drawing only.
@@ -1251,7 +1236,13 @@ mod tests {
                     game.common.motion,
                     Position::ZERO,
                 ));
-                game.spawn_entity(21, "minecraft:zombie", [100.5, 64.0, -40.5], [0.0; 3]);
+                // Turned (body yaw, head pitch and yaw all off zero): the copy stands still.
+                game.spawn_entity(
+                    21,
+                    "minecraft:zombie",
+                    [100.5, 64.0, -40.5],
+                    [90.0, 10.0, 45.0],
+                );
                 let tracked = game.entity(21).expect("tracked zombie handle");
                 let (result, existing) =
                     drawn_in_world(game, &GuiEntity::existing(tracked), Mat4::IDENTITY);
@@ -1290,6 +1281,34 @@ mod tests {
                     .find(|m| m.id == 22)
                     .map(|m| (m.previous_swell, m.swell));
                 assert_eq!(swell, Some((15, 16)), "its swell stays");
+
+                // A sleeping villager keeps its bed's turn (`setupRotations`' sleep branch),
+                // whatever its body yaw: one turned and one not draw alike, and not as awake.
+                game.spawn_entity(
+                    30,
+                    "minecraft:villager",
+                    [80.5, 64.0, -40.5],
+                    [90.0, 20.0, 60.0],
+                );
+                game.spawn_entity(31, "minecraft:villager", [70.5, 64.0, -40.5], [0.0; 3]);
+                game.common.entities.mobs.for_each_mut(|m| {
+                    if m.id == 30 || m.id == 31 {
+                        // Asleep in a bed whose head points south.
+                        m.extra.ints[1] = 2;
+                    }
+                });
+                let sleepers = [30, 31].map(|id| {
+                    let handle = game.entity(id).expect("tracked villager handle");
+                    let (result, drawn) =
+                        drawn_in_world(game, &GuiEntity::existing(handle), Mat4::IDENTITY);
+                    assert_eq!(result, Ok(()));
+                    drawn
+                });
+                assert_eq!(positions(&sleepers[0]), positions(&sleepers[1]));
+                let (result, awake) =
+                    drawn_in_world(game, &GuiEntity::kind("minecraft:villager"), Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                assert_ne!(positions(&sleepers[0]), positions(&awake), "the bed's pose");
                 game.remove_entity(21);
                 let (result, vertices) =
                     drawn_in_world(game, &GuiEntity::existing(tracked), Mat4::IDENTITY);
@@ -1487,6 +1506,21 @@ mod tests {
                     let expected = if drawn_whole { drawn.len() } else { 0 };
                     assert_eq!(vertices.len(), expected, "room {room}");
                 }
+
+                // A pose that is not finite leaves every quad out, and with them every
+                // reservation: the draw holds nothing additive.
+                crate::game::native_block_entity_draw::route_additive_pass(
+                    &mut [],
+                    &mut Vec::new(),
+                );
+                let reserved = game.entity_batch_reserved_quads();
+                let mut lost = crate::game::client_side::native_block_entity_draw::tests::draw();
+                lost.test_set_pose_light(Mat4::from_scale(Vec3::splat(f32::NAN)), WORLD_LIGHT);
+                let result = game.test_with_draw_context(&mut lost, |ctx| ctx.entity(&dragon));
+                assert_eq!(result, Ok(()));
+                assert!(!lost.test_additive());
+                assert!(lost.test_into_vertices_raw().is_empty());
+                assert_eq!(game.entity_batch_reserved_quads(), reserved);
 
                 // Dying at DragonDeathTime 100, partial 0: the body dissolves, white at alpha
                 // floor(0.5 * 255) = 127, and 22 rays of 3 quads join the additive pass.
@@ -2128,8 +2162,15 @@ mod tests {
                         .filter(|q| q.iter().all(|v| v.pos == q[0].pos))
                         .count();
                     assert_eq!(flat * 4, eyes, "each moved quad keeps its place");
+                    // Only the zombie's own draw is outlined: the renderer's two quads. The
+                    // entities it nests (the cow, the zombie, the dragon) take their own outline
+                    // colour, none, as `EntityRenderDispatcher.submit` does.
                     let glowing = game.client.glowing_vertices.get_mut();
-                    assert!(!glowing.is_empty(), "the zombie is outlined");
+                    assert_eq!(
+                        glowing.len(),
+                        8,
+                        "the zombie is outlined, not what it nests"
+                    );
                     assert!(
                         glowing
                             .iter()

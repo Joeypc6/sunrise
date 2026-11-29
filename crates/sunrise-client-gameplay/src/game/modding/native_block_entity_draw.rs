@@ -44,6 +44,11 @@ thread_local! {
     /// The world frame's entity pass is running on this thread ([`AdditivePassRouted`]): what it
     /// draws reaches the frame's entities, whose [`ADDITIVE_PASS`] quads it moves.
     static ADDITIVE_ROUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The vertex ranges of the frame's entities that world entity draws
+    /// (`BlockEntityDrawContext::entity`) drew in this entity pass, in order: a glowing entity's
+    /// outline leaves out the entities it nests, which take their own outline (none).
+    static NESTED_DRAWN: std::cell::RefCell<Vec<(usize, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The world frame's entity pass (`Game::entity_geometry`) while this lives: the draws it runs
@@ -52,7 +57,11 @@ pub(in crate::game) struct AdditivePassRouted(bool);
 
 impl AdditivePassRouted {
     pub(in crate::game) fn enter() -> Self {
-        Self(ADDITIVE_ROUTED.replace(true))
+        let outer = ADDITIVE_ROUTED.replace(true);
+        if !outer {
+            NESTED_DRAWN.with_borrow_mut(Vec::clear);
+        }
+        Self(outer)
     }
     /// A stretch of the entity pass whose geometry leaves the frame's entities before the pass
     /// moves their additive quads (the first-person body the shadow pass alone draws): draws in
@@ -85,6 +94,63 @@ pub(in crate::game) fn route_additive_pass(entities: &mut [Vertex], additive: &m
     }
 }
 
+/// Records `start..end` of the frame's entities as drawn by a world entity draw, in the world
+/// frame's entity pass.
+pub(in crate::game) fn record_nested_draw(start: usize, end: usize) {
+    if ADDITIVE_ROUTED.get() && start < end {
+        NESTED_DRAWN.with_borrow_mut(|drawn| drawn.push((start, end)));
+    }
+}
+
+/// Where the nested draws recorded from now on start: an entity's draw takes it before it draws.
+pub(in crate::game) fn nested_draws_mark() -> usize {
+    NESTED_DRAWN.with_borrow(Vec::len)
+}
+
+/// The ranges world entity draws recorded since `mark`, forgetting them: empty, with nothing
+/// allocated, when there are none.
+pub(in crate::game) fn nested_draws_since(mark: usize) -> Vec<(usize, usize)> {
+    NESTED_DRAWN.with_borrow_mut(|drawn| {
+        if drawn.len() <= mark {
+            return Vec::new();
+        }
+        drawn.split_off(mark)
+    })
+}
+
+/// Clears the [`ADDITIVE_PASS`] quads of `vertices`, a span hidden from the camera (an
+/// occlusion-culled entity a pack's shadow pass still draws, a shadow-only block entity, a
+/// first-person body), so the frame moves none of them into the camera's additive pass: each
+/// is left as a quad of no area, untagged, and its reservation is given back.
+pub(in crate::game) fn hide_additive(vertices: &mut [Vertex]) {
+    if ADDITIVE_QUADS.get() == 0 {
+        return;
+    }
+    let mut hidden = 0;
+    for quad in vertices.as_chunks_mut::<4>().0 {
+        if quad[0].layer & ADDITIVE_PASS == 0 {
+            continue;
+        }
+        let at = quad[0].pos;
+        for v in quad.iter_mut() {
+            v.pos = at;
+            v.layer &= !ADDITIVE_PASS;
+        }
+        hidden += 1;
+    }
+    release_additive(hidden);
+}
+
+/// The [`ADDITIVE_PASS`] quads among `vertices`, read whatever the frame's count.
+pub(in crate::game) fn count_tagged_quads(vertices: &[Vertex]) -> usize {
+    vertices
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|q| q[0].layer & ADDITIVE_PASS != 0)
+        .count()
+}
+
 /// The [`ADDITIVE_PASS`] quads among `vertices`: none read while no draw tagged one.
 fn tagged_quads(vertices: &[Vertex]) -> usize {
     if ADDITIVE_QUADS.get() == 0 {
@@ -112,9 +178,12 @@ pub(in crate::game) fn dropping_additive(
     edit: impl FnOnce(&mut Vec<Vertex>),
 ) {
     let before = tagged_quads(&out[start.min(out.len())..]);
+    let waiting = ADDITIVE_QUADS.get();
     edit(out);
     let after = tagged_quads(&out[start.min(out.len())..]);
-    release_additive(before.saturating_sub(after));
+    // What `edit` gave back itself (a span it hid, `hide_additive`) is not given back twice.
+    let given = waiting.saturating_sub(ADDITIVE_QUADS.get());
+    release_additive(before.saturating_sub(after).saturating_sub(given));
 }
 
 /// Runs `draw` and says how many [`ADDITIVE_PASS`] quads the draws inside it tagged: a draw that
@@ -1140,9 +1209,8 @@ impl<'v> BlockEntityDraw<'v> {
         self.hold_additive(quads);
     }
 
-    /// This draw holds `quads` [`ADDITIVE_PASS`] quads a draw nested in it tagged
-    /// ([`additive_quads_during`]): it reserves their copies and is not kept.
-    pub(in crate::game) fn hold_additive(&mut self, quads: usize) {
+    /// This draw holds `quads` [`ADDITIVE_PASS`] quads: it reserves their copies and is not kept.
+    fn hold_additive(&mut self, quads: usize) {
         self.additive = true;
         self.reserved_quads = self.reserved_quads.saturating_add(quads);
     }
@@ -3309,6 +3377,96 @@ pub mod tests {
             diffuse_lights(false),
             Vec::new(),
         )
+    }
+
+    /// A quad of `layer` at height `y`, one block wide.
+    #[cfg(test)]
+    fn tagged_quad(layer: u32, y: f32) -> [Vertex; 4] {
+        std::array::from_fn(|i| Vertex {
+            pos: [i as f32 % 2.0, y + (i / 2) as f32, 0.0],
+            uv: [0.0; 2],
+            layer,
+            color: 0xFFFF_FFFF,
+            light: 0,
+            normal: [0; 4],
+            glint_uv: [0.0; 2],
+        })
+    }
+
+    #[cfg(test)]
+    /// The world frame's entity pass turns the additive route on, a stretch whose geometry
+    /// leaves the frame's entities (`AdditivePassRouted::off`) turns it off inside, and each
+    /// comes back to what it was when it ends.
+    #[test]
+    fn the_additive_route_is_on_in_the_entity_pass_and_off_where_geometry_leaves_it() {
+        assert!(!additive_pass_routed());
+        let pass = AdditivePassRouted::enter();
+        assert!(additive_pass_routed());
+        {
+            let _off = AdditivePassRouted::off();
+            assert!(!additive_pass_routed());
+        }
+        assert!(additive_pass_routed());
+        drop(pass);
+        assert!(!additive_pass_routed());
+    }
+
+    #[cfg(test)]
+    /// An entity whose tagged quads are dropped (culled, outline only) gives back their
+    /// reservation, once, even when what dropped them hid them first; a span hidden from the
+    /// camera keeps its quads in place, untagged and of no area, so the route moves none of them.
+    #[test]
+    fn dropped_and_hidden_additive_quads_give_back_their_reservation() {
+        route_additive_pass(&mut [], &mut Vec::new());
+        let body = tagged_quad(0, 0.0);
+        let eye = tagged_quad(2 | ADDITIVE_PASS, 1.0);
+        let mut out: Vec<Vertex> = body.iter().chain(&eye).copied().collect();
+        let mut draw = draw();
+        draw.begin_additive_pass(1);
+        assert_eq!(ADDITIVE_QUADS.get(), 1);
+        dropping_additive(&mut out, 0, |out| out.truncate(0));
+        assert_eq!(ADDITIVE_QUADS.get(), 0, "a dropped quad reserves nothing");
+
+        let mut out: Vec<Vertex> = body.iter().chain(&eye).copied().collect();
+        draw.begin_additive_pass(1);
+        dropping_additive(&mut out, 0, |out| hide_additive(&mut out[4..]));
+        assert_eq!(ADDITIVE_QUADS.get(), 0, "given back once");
+        assert_eq!(out.len(), 8);
+        assert!(out[4..].iter().all(|v| v.pos == eye[0].pos && v.layer == 2));
+        let mut additive = Vec::new();
+        route_additive_pass(&mut out, &mut additive);
+        assert!(
+            additive.is_empty(),
+            "a hidden span adds nothing to the camera's pass"
+        );
+        assert!(
+            out[..4]
+                .iter()
+                .zip(&body)
+                .all(|(a, b)| a.pos == b.pos && a.layer == b.layer)
+        );
+    }
+
+    #[cfg(test)]
+    /// The ranges world entity draws record in the entity pass come back once from the mark an
+    /// entity took, and none are recorded outside the pass.
+    #[test]
+    fn nested_draws_are_recorded_in_the_entity_pass_from_a_mark() {
+        record_nested_draw(0, 4);
+        assert_eq!(
+            nested_draws_mark(),
+            0,
+            "outside the pass nothing is recorded"
+        );
+        let _pass = AdditivePassRouted::enter();
+        record_nested_draw(0, 4);
+        let mark = nested_draws_mark();
+        record_nested_draw(8, 16);
+        record_nested_draw(4, 20);
+        record_nested_draw(20, 20);
+        assert_eq!(nested_draws_since(mark), [(8, 16), (4, 20)]);
+        assert!(nested_draws_since(mark).is_empty());
+        assert_eq!(nested_draws_mark(), 1);
     }
 
     #[cfg(test)]

@@ -746,10 +746,9 @@ pub trait BlockEntityDrawContext {
     ///   level, loaded from `data`, and kept by `kind` and `data` while it is drawn, so each
     ///   entity drawn every frame is made once, however many are drawn; one not drawn for 100
     ///   game ticks is dropped, as kept block entity geometry is ([`Self::keep`]).
-    /// - [`GuiEntity::Existing`] draws a client-level entity as it is this frame (its equipment,
-    ///   its walk, its hurt, death and swell, with no overlay, its head's turn from its body),
-    ///   with its position and its body's turn taken as zero, as the spawner's display entity
-    ///   and a carried entity are. It is drawn from the entity itself, never copied.
+    /// - [`GuiEntity::Existing`] draws a copy of a client-level entity as it is this frame (its
+    ///   equipment, its walk, its hurt, death and swell, with no overlay), with its position and
+    ///   rotations taken as zero, as the spawner's display entity and a carried entity are.
     ///
     /// It is drawn as in the world, by a mod's `register_entity_renderers` renderer for its type
     /// in place of its model, else its vanilla model and layers (the blocks it wears, holds or
@@ -761,6 +760,9 @@ pub trait BlockEntityDrawContext {
     /// ([`HandDrawContext`]) the hand's rules hold, so a renderer's or layer's
     /// [`Self::textured_quad`] returns false there. With no room left at the call, it returns
     /// `Ok` and draws nothing before anything is looked up, so no refusal below is reported.
+    /// Drawn inside a glowing entity's draw, it is not outlined with it: it takes its own
+    /// outline colour, none, as `EntityRenderDispatcher.submit` takes the nested render state's
+    /// `outlineColor`.
     ///
     /// The ender dragon draws through its own renderer, as `EnderDragonRenderer.submit` does: with
     /// `yRot` 0, so its head points to `-z` (its model faces the other way from a living one's),
@@ -782,8 +784,8 @@ pub trait BlockEntityDrawContext {
     /// [`GuiEntityError::Nested`] for an entity of a type (by id) already being drawn by this
     /// call on this thread: one its renderer or a layer asks for, directly or through other
     /// entities' draws. Entities of other types nest freely, so there is at most one level per
-    /// living type below the first entity, whatever data a mod makes. A refused call draws nothing. A client's call: nothing
-    /// is made or drawn unless a mod calls it.
+    /// living type below the first entity, whatever data a mod makes. A refused call draws
+    /// nothing. A client's call: nothing is made or drawn unless a mod calls it.
     fn entity(&mut self, entity: &GuiEntity) -> Result<(), GuiEntityError>;
 }
 /// What a [`BlockScreenEffectRenderer`](crate::BlockScreenEffectRenderer) draws with: quads in

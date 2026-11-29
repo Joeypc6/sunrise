@@ -852,10 +852,10 @@ impl crate::game::ClientGame<'_> {
         self.mark_motion(start, sunrise_gameplay_common::game::MOTION_OWN_PLAYER);
         let shadow_only = self.client.pack_ids.is_none() && !body_in_view;
         {
-            // The shadow pass's copy leaves the entities before the frame moves their
-            // additive quads: a dragon a mod draws on it there is refused, not left tagged.
-            let _off =
-                shadow_only.then(crate::game::native_block_entity_draw::AdditivePassRouted::off);
+            // A body out of the camera's view (the shadow pass's copy, or a pack's hidden span)
+            // has no additive pass of its own: a dragon a mod draws on it is refused there.
+            let _off = (!body_in_view)
+                .then(crate::game::native_block_entity_draw::AdditivePassRouted::off);
             self.player_model_geometry(camera, self.common.clock.camera_fraction(), out);
         }
         // A native pack's shadow pass alone gets the first-person model (no per-entity draws).
@@ -891,6 +891,7 @@ impl crate::game::ClientGame<'_> {
         let atlas = &self.client.gui.atlas;
         let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         let start = out.len();
+        let nested_mark = crate::game::native_block_entity_draw::nested_draws_mark();
         let body = self.own_body_visible();
         // The mods' pre hooks (`render_player_pre`, then `render_living_pre`), as for the other
         // players: a cancel skips the rest of this player's drawing and its post hooks, and the
@@ -1032,7 +1033,7 @@ impl crate::game::ClientGame<'_> {
                 );
                 self.mark_outline(&silhouette, color);
             }
-            self.mark_outline(&out[start..], color);
+            self.mark_entity_outline(out, start, nested_mark, color);
         }
     }
     /// `extractEntityInInventoryFollowsMouse`: the player in the box

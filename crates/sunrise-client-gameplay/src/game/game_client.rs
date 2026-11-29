@@ -1121,6 +1121,9 @@ impl crate::game::ClientGame<'_> {
                             |pos, _, start, out| {
                                 if shadow_only_at.contains(&pos) {
                                     self.hide_spans_from(start, out.len());
+                                    crate::game::native_block_entity_draw::hide_additive(
+                                        &mut out[start..],
+                                    );
                                 }
                             },
                         );
