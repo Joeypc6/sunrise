@@ -50,6 +50,7 @@ impl crate::game::ClientGame<'_> {
                 culler.record_entity_vertices_culled(vertices.len().saturating_sub(start));
             }
             vertices.truncate(start);
+            crate::game::native_block_entity_draw::forget_nested_draws_from(start);
         }
         hidden
     }

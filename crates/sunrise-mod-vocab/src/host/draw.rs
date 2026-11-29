@@ -761,8 +761,8 @@ pub trait BlockEntityDrawContext {
     /// [`Self::textured_quad`] returns false there. With no room left at the call, it returns
     /// `Ok` and draws nothing before anything is looked up, so no refusal below is reported.
     /// Drawn inside a glowing entity's draw, it is not outlined with it: it takes its own
-    /// outline colour, none, as `EntityRenderDispatcher.submit` takes the nested render state's
-    /// `outlineColor`.
+    /// outline colour, none, as `LivingEntityRenderer.submit` submits each model with its own
+    /// render state's `outlineColor` (which `EntityRenderDispatcher.submit` passes on).
     ///
     /// The ender dragon draws through its own renderer, as `EnderDragonRenderer.submit` does: with
     /// `yRot` 0, so its head points to `-z` (its model faces the other way from a living one's),

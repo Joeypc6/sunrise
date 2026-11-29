@@ -526,6 +526,8 @@ impl crate::game::ClientGame<'_> {
                 Ok(Err(error)) => {
                     *out = surface.into_vertices();
                     out.truncate(start);
+                    // What the renderer nested went with its geometry.
+                    super::native_block_entity_draw::forget_nested_draws_from(start);
                     match owner {
                         Some(owner) => log::warn!(
                             "Sunrise: mod {}'s {kind} for {entity_type} failed ({error}); skipping this draw",
@@ -540,6 +542,8 @@ impl crate::game::ClientGame<'_> {
                 Err(error) => {
                     *out = surface.into_vertices();
                     out.truncate(start);
+                    // What the renderer nested went with its geometry.
+                    super::native_block_entity_draw::forget_nested_draws_from(start);
                     if owner.is_none() {
                         log::error!(
                             "Sunrise: {kind} for {entity_type} panicked ({error}); skipping this draw"

@@ -41,39 +41,54 @@ thread_local! {
     /// and its copy in the additive stream), so later draws reserve them
     /// ([`Game::entity_batch_reserved_quads`]).
     static ADDITIVE_QUADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The world frame's entity pass is running on this thread ([`AdditivePassRouted`]): what it
-    /// draws reaches the frame's entities, whose [`ADDITIVE_PASS`] quads it moves.
+    /// The world frame's entity pass is running on this thread ([`AdditivePassRouted`]) and its
+    /// geometry stays in the frame's entities, whose [`ADDITIVE_PASS`] quads it moves.
     static ADDITIVE_ROUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The vertex ranges of the frame's entities that world entity draws
+    /// The world frame's entity pass is running on this thread, routed or not
+    /// ([`AdditivePassRouted::off`] leaves it set): world entity draws record their ranges.
+    static ENTITY_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The vertex ranges of the frame's entities that outermost world entity draws
     /// (`BlockEntityDrawContext::entity`) drew in this entity pass, in order: a glowing entity's
-    /// outline leaves out the entities it nests, which take their own outline (none).
+    /// outline leaves out the entities it nests, which take their own outline (none). A range
+    /// is dropped when the vertices it names are (`forget_nested_draws_from`), and the list
+    /// keeps its capacity across frames.
     static NESTED_DRAWN: std::cell::RefCell<Vec<(usize, usize)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The world frame's entity pass (`Game::entity_geometry`) while this lives: the draws it runs
 /// may tag [`ADDITIVE_PASS`] quads, which it moves to its additive stream when it ends.
-pub(in crate::game) struct AdditivePassRouted(bool);
+pub(in crate::game) struct AdditivePassRouted {
+    routed: bool,
+    pass: bool,
+}
 
 impl AdditivePassRouted {
     pub(in crate::game) fn enter() -> Self {
-        let outer = ADDITIVE_ROUTED.replace(true);
-        if !outer {
+        let pass = ENTITY_PASS.replace(true);
+        if !pass {
             NESTED_DRAWN.with_borrow_mut(Vec::clear);
         }
-        Self(outer)
+        Self {
+            routed: ADDITIVE_ROUTED.replace(true),
+            pass,
+        }
     }
     /// A stretch of the entity pass whose geometry leaves the frame's entities before the pass
-    /// moves their additive quads (the first-person body the shadow pass alone draws): draws in
-    /// it tag none.
+    /// moves their additive quads (the first-person body out of the camera's view): draws in
+    /// it tag none. Nested draws are still recorded for its outline.
     pub(in crate::game) fn off() -> Self {
-        Self(ADDITIVE_ROUTED.replace(false))
+        Self {
+            routed: ADDITIVE_ROUTED.replace(false),
+            pass: ENTITY_PASS.get(),
+        }
     }
 }
 
 impl Drop for AdditivePassRouted {
     fn drop(&mut self) {
-        ADDITIVE_ROUTED.set(self.0);
+        ADDITIVE_ROUTED.set(self.routed);
+        ENTITY_PASS.set(self.pass);
     }
 }
 
@@ -95,10 +110,16 @@ pub(in crate::game) fn route_additive_pass(entities: &mut [Vertex], additive: &m
 }
 
 /// Records `start..end` of the frame's entities as drawn by a world entity draw, in the world
-/// frame's entity pass.
-pub(in crate::game) fn record_nested_draw(start: usize, end: usize) {
-    if ADDITIVE_ROUTED.get() && start < end {
-        NESTED_DRAWN.with_borrow_mut(|drawn| drawn.push((start, end)));
+/// frame's entity pass, dropping the ranges recorded since `mark` (the draws nested in it, which
+/// lie inside it): only outermost draws are kept.
+pub(in crate::game) fn record_nested_draw(mark: usize, start: usize, end: usize) {
+    if ENTITY_PASS.get() {
+        NESTED_DRAWN.with_borrow_mut(|drawn| {
+            drawn.truncate(mark);
+            if start < end {
+                drawn.push((start, end));
+            }
+        });
     }
 }
 
@@ -107,36 +128,57 @@ pub(in crate::game) fn nested_draws_mark() -> usize {
     NESTED_DRAWN.with_borrow(Vec::len)
 }
 
-/// The ranges world entity draws recorded since `mark`, forgetting them: empty, with nothing
-/// allocated, when there are none.
-pub(in crate::game) fn nested_draws_since(mark: usize) -> Vec<(usize, usize)> {
+/// Runs `with` on the ranges world entity draws recorded since `mark`, sorted, then forgets
+/// them, in place.
+pub(in crate::game) fn with_nested_draws_since<R>(
+    mark: usize,
+    with: impl FnOnce(&[(usize, usize)]) -> R,
+) -> R {
     NESTED_DRAWN.with_borrow_mut(|drawn| {
-        if drawn.len() <= mark {
-            return Vec::new();
-        }
-        drawn.split_off(mark)
+        let since = &mut drawn[mark.min(drawn.len())..];
+        since.sort_unstable();
+        let result = with(since);
+        drawn.truncate(mark);
+        result
     })
 }
 
+/// Forgets the recorded ranges past `len`, the length the frame's entities were cut back to (a
+/// renderer's failed draw rolled back, a budget trim, a culled or outline-only entity), so the
+/// vertices drawn there next are not taken for nested ones.
+pub(in crate::game) fn forget_nested_draws_from(len: usize) {
+    NESTED_DRAWN.with_borrow_mut(|drawn| {
+        drawn.retain_mut(|(start, end)| {
+            *end = (*end).min(len);
+            *start < *end
+        });
+    });
+}
+
+/// One moved or hidden [`ADDITIVE_PASS`] quad's place among the frame's entities: a quad of no
+/// area at its first corner, untagged.
+fn collapse_tagged(quad: &mut [Vertex; 4]) {
+    let at = quad[0].pos;
+    for v in quad.iter_mut() {
+        v.pos = at;
+        v.layer &= !ADDITIVE_PASS;
+    }
+}
+
 /// Clears the [`ADDITIVE_PASS`] quads of `vertices`, a span hidden from the camera (an
-/// occlusion-culled entity a pack's shadow pass still draws, a shadow-only block entity, a
-/// first-person body), so the frame moves none of them into the camera's additive pass: each
-/// is left as a quad of no area, untagged, and its reservation is given back.
+/// occlusion-culled entity, kept for a pack's shadow pass or dropped, and a shadow-only block
+/// entity), so the frame moves none of them into the camera's additive pass: each is left as a
+/// quad of no area, untagged, and its reservation is given back.
 pub(in crate::game) fn hide_additive(vertices: &mut [Vertex]) {
     if ADDITIVE_QUADS.get() == 0 {
         return;
     }
     let mut hidden = 0;
     for quad in vertices.as_chunks_mut::<4>().0 {
-        if quad[0].layer & ADDITIVE_PASS == 0 {
-            continue;
+        if quad[0].layer & ADDITIVE_PASS != 0 {
+            collapse_tagged(quad);
+            hidden += 1;
         }
-        let at = quad[0].pos;
-        for v in quad.iter_mut() {
-            v.pos = at;
-            v.layer &= !ADDITIVE_PASS;
-        }
-        hidden += 1;
     }
     release_additive(hidden);
 }
@@ -154,14 +196,10 @@ pub(in crate::game) fn count_tagged_quads(vertices: &[Vertex]) -> usize {
 /// The [`ADDITIVE_PASS`] quads among `vertices`: none read while no draw tagged one.
 fn tagged_quads(vertices: &[Vertex]) -> usize {
     if ADDITIVE_QUADS.get() == 0 {
-        return 0;
+        0
+    } else {
+        count_tagged_quads(vertices)
     }
-    vertices
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|q| q[0].layer & ADDITIVE_PASS != 0)
-        .count()
 }
 
 /// Gives back the reservation of `quads` [`ADDITIVE_PASS`] quads that were dropped before the
@@ -171,7 +209,8 @@ pub(in crate::game) fn release_additive(quads: usize) {
 }
 
 /// Runs `edit` on `out`, which may drop vertices from `start` on (culling, an outline-only
-/// entity), and gives back the reservation of the [`ADDITIVE_PASS`] quads it dropped.
+/// entity), and gives back the reservation of the [`ADDITIVE_PASS`] quads it dropped and the
+/// nested-draw ranges past what is left.
 pub(in crate::game) fn dropping_additive(
     out: &mut Vec<Vertex>,
     start: usize,
@@ -184,6 +223,7 @@ pub(in crate::game) fn dropping_additive(
     // What `edit` gave back itself (a span it hid, `hide_additive`) is not given back twice.
     let given = waiting.saturating_sub(ADDITIVE_QUADS.get());
     release_additive(before.saturating_sub(after).saturating_sub(given));
+    forget_nested_draws_from(out.len());
 }
 
 /// Runs `draw` and says how many [`ADDITIVE_PASS`] quads the draws inside it tagged: a draw that
@@ -205,11 +245,7 @@ fn move_additive_pass(entities: &mut [Vertex], additive: &mut Vec<Vertex>) {
             layer: v.layer & !ADDITIVE_PASS,
             ..*v
         }));
-        let at = quad[0].pos;
-        for v in quad.iter_mut() {
-            v.pos = at;
-            v.layer &= !ADDITIVE_PASS;
-        }
+        collapse_tagged(quad);
     }
 }
 
@@ -1370,7 +1406,12 @@ impl<'v> BlockEntityDraw<'v> {
 
     fn finish_light(&mut self, level: Option<&LevelLight<'_>>) {
         let first = self.first_vertex;
+        let drawn = self.vertices.len();
         self.quad_scope().truncate_to_budget_since(first);
+        if self.vertices.len() < drawn {
+            // Nested entity draws past the trim name vertices that are gone.
+            forget_nested_draws_from(self.vertices.len());
+        }
         for e in &self.lit {
             let end = e.end.min(self.vertices.len());
             if e.start >= end {
@@ -3427,10 +3468,12 @@ pub mod tests {
         dropping_additive(&mut out, 0, |out| out.truncate(0));
         assert_eq!(ADDITIVE_QUADS.get(), 0, "a dropped quad reserves nothing");
 
+        // Another draw's quad stays reserved: the hidden one is given back once, not twice.
         let mut out: Vec<Vertex> = body.iter().chain(&eye).copied().collect();
-        draw.begin_additive_pass(1);
+        draw.begin_additive_pass(2);
         dropping_additive(&mut out, 0, |out| hide_additive(&mut out[4..]));
-        assert_eq!(ADDITIVE_QUADS.get(), 0, "given back once");
+        assert_eq!(ADDITIVE_QUADS.get(), 1, "given back once");
+        release_additive(1);
         assert_eq!(out.len(), 8);
         assert!(out[4..].iter().all(|v| v.pos == eye[0].pos && v.layer == 2));
         let mut additive = Vec::new();
@@ -3448,25 +3491,60 @@ pub mod tests {
     }
 
     #[cfg(test)]
-    /// The ranges world entity draws record in the entity pass come back once from the mark an
-    /// entity took, and none are recorded outside the pass.
+    /// Only outermost world entity draws are recorded, after their own trims, and only in the
+    /// entity pass (routed or not); they come back once from the mark an entity took.
     #[test]
     fn nested_draws_are_recorded_in_the_entity_pass_from_a_mark() {
-        record_nested_draw(0, 4);
+        let base = nested_draws_mark();
+        record_nested_draw(base, 0, 4);
         assert_eq!(
             nested_draws_mark(),
-            0,
+            base,
             "outside the pass nothing is recorded"
         );
         let _pass = AdditivePassRouted::enter();
-        record_nested_draw(0, 4);
+        assert_eq!(nested_draws_mark(), 0, "the pass starts with none");
+        record_nested_draw(0, 0, 4);
         let mark = nested_draws_mark();
-        record_nested_draw(8, 16);
-        record_nested_draw(4, 20);
-        record_nested_draw(20, 20);
-        assert_eq!(nested_draws_since(mark), [(8, 16), (4, 20)]);
-        assert!(nested_draws_since(mark).is_empty());
+        // A draw from 4 to 20 whose own nested draw recorded 8..16 keeps one range.
+        let inner = nested_draws_mark();
+        record_nested_draw(inner, 8, 16);
+        record_nested_draw(inner, 4, 20);
+        {
+            // The first-person body out of view: unrouted, still recorded.
+            let _off = AdditivePassRouted::off();
+            let at = nested_draws_mark();
+            record_nested_draw(at, 24, 28);
+            record_nested_draw(nested_draws_mark(), 28, 28);
+        }
+        let seen = with_nested_draws_since(mark, <[(usize, usize)]>::to_vec);
+        assert_eq!(seen, [(4, 20), (24, 28)]);
+        assert!(with_nested_draws_since(mark, <[(usize, usize)]>::is_empty));
         assert_eq!(nested_draws_mark(), 1);
+    }
+
+    #[cfg(test)]
+    /// Ranges past a cut-back length are forgotten, so what is drawn at those vertices next is
+    /// not taken for a nested draw: a draw's trim to its batch budget cuts a recorded range.
+    #[test]
+    fn a_trim_forgets_the_nested_draws_it_cuts() {
+        let _pass = AdditivePassRouted::enter();
+        let most = sunrise_client::gfx::EntityQuadCapacity::default_device().max_quads();
+        let mut tight = draw().with_quad_budget(
+            sunrise_client::gfx::EntityQuadCapacity::default_device(),
+            most - 1,
+        );
+        tight
+            .vertices_mut()
+            .extend(tagged_quad(0, 0.0).into_iter().chain(tagged_quad(0, 1.0)));
+        record_nested_draw(0, 4, 8);
+        record_nested_draw(1, 0, 8);
+        assert_eq!(tight.into_vertices().len(), 4, "one quad's room");
+        let seen = with_nested_draws_since(0, <[(usize, usize)]>::to_vec);
+        assert_eq!(seen, [(0, 4)], "cut back to what is left");
+        record_nested_draw(0, 4, 8);
+        forget_nested_draws_from(4);
+        assert_eq!(nested_draws_mark(), 0, "a range past the cut is gone");
     }
 
     #[cfg(test)]

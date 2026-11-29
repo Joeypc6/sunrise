@@ -58,8 +58,9 @@ impl crate::game::ClientGame<'_> {
 
     /// [`Self::mark_outline`] of `out[start..]`, a glowing entity's draw, leaving out the
     /// entities its renderer or layers nested in it (`BlockEntityDrawContext::entity`, recorded
-    /// since `mark`): they take their own outline colour, none, as `EntityRenderDispatcher
-    /// .submit` takes the nested render state's `outlineColor`.
+    /// since `mark`): they take their own outline colour, none, as `LivingEntityRenderer.submit`
+    /// submits each model with its own render state's `outlineColor` (`submitModel`), which
+    /// `EntityRenderDispatcher.submit` passes on unchanged.
     pub(in crate::game::client_side) fn mark_entity_outline(
         &self,
         out: &[Vertex],
@@ -67,17 +68,18 @@ impl crate::game::ClientGame<'_> {
         mark: usize,
         rgb: u32,
     ) {
-        let mut nested = crate::game::native_block_entity_draw::nested_draws_since(mark);
-        nested.sort_unstable();
         let end = out.len();
-        let mut at = start.min(end);
-        for (from, to) in nested {
-            let (from, to) = (from.clamp(at, end), to.min(end));
-            if from > at {
-                self.mark_outline(&out[at..from], rgb);
+        let at = crate::game::native_block_entity_draw::with_nested_draws_since(mark, |nested| {
+            let mut at = start.min(end);
+            for &(from, to) in nested {
+                let (from, to) = (from.clamp(at, end), to.min(end));
+                if from > at {
+                    self.mark_outline(&out[at..from], rgb);
+                }
+                at = at.max(to);
             }
-            at = at.max(to);
-        }
+            at
+        });
         self.mark_outline(&out[at..], rgb);
     }
 

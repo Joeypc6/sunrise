@@ -23,7 +23,7 @@
 use super::mob_blocks::MobView;
 use super::native_block_entity_draw::{
     ADDITIVE_PASS, BlockEntityDraw, KEPT_FOR, additive_pass_routed, additive_quads_during,
-    count_tagged_quads, record_nested_draw, release_additive, under_rules,
+    count_tagged_quads, nested_draws_mark, record_nested_draw, release_additive, under_rules,
 };
 use super::stock_layer_mask::StockLayerMask;
 use crate::game::ClientGame;
@@ -403,6 +403,7 @@ impl ClientGame<'_> {
         // posed after: the geometry is made around the entity's feet.
         let mut out = std::mem::take(draw.vertices_mut());
         let mut added = 0;
+        let mark = nested_draws_mark();
         // A dragon drawn by a renderer this draw dispatched adds to the additive pass too.
         let (drawn, nested) = additive_quads_during(|| {
             under_rules(rules, || {
@@ -436,7 +437,8 @@ impl ClientGame<'_> {
                 draw.begin_additive_pass(present);
             }
         }
-        record_nested_draw(start, draw.vertices_len());
+        // Recorded after its own trims, as one range over the draws nested in it.
+        record_nested_draw(mark, start, draw.vertices_len());
         Ok(())
     }
 
@@ -2164,7 +2166,8 @@ mod tests {
                     assert_eq!(flat * 4, eyes, "each moved quad keeps its place");
                     // Only the zombie's own draw is outlined: the renderer's two quads. The
                     // entities it nests (the cow, the zombie, the dragon) take their own outline
-                    // colour, none, as `EntityRenderDispatcher.submit` does.
+                    // colour, none: `LivingEntityRenderer.submit` submits each model with its own
+                    // render state's `outlineColor`.
                     let glowing = game.client.glowing_vertices.get_mut();
                     assert_eq!(
                         glowing.len(),
@@ -2177,6 +2180,30 @@ mod tests {
                             .all(|v| v.layer & ADDITIVE_PASS == 0 && v.layer & 0xffff != 2),
                         "no eye in the outline"
                     );
+
+                    // Invisible as well: drawn only as its outline (`getRenderType`). Its draw,
+                    // the dragons' eyes with it, is dropped before the frame moves them, and its
+                    // outline is still its own 8 vertices.
+                    game.common.entities.mobs.for_each_mut(|m| {
+                        if m.id == 21 {
+                            m.invisible = true;
+                        }
+                    });
+                    game.client.glowing_vertices.get_mut().clear();
+                    let mut additive = Vec::new();
+                    let (entities, _, _, _) = game.entity_geometry(
+                        DVec3::new(0.5, 65.62, 0.5),
+                        0.0,
+                        None,
+                        Vec::new(),
+                        &mut additive,
+                    );
+                    assert!(
+                        additive.is_empty(),
+                        "no eye of a body drawn only as its outline"
+                    );
+                    assert!(entities.iter().all(|v| v.layer & ADDITIVE_PASS == 0));
+                    assert_eq!(game.client.glowing_vertices.get_mut().len(), 8);
                 },
             );
         });
