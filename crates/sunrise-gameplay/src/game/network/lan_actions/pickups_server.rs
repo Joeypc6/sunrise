@@ -17,7 +17,8 @@ pub(in crate::game) enum OrbTaker {
 impl crate::game::ServerGame<'_> {
     /// `Player.aiStep` touching arrows in the guest's box grown by (1, 0.5, 1):
     /// `AbstractArrow.playerTouch` for a guest, as `touch_arrows` does for the
-    /// host's player. The guest's own client plays the pickup sound
+    /// host's player. `LivingEntity.take` sends the take to every guest tracking the arrow
+    /// (`ServerChunkCache.sendToTrackingPlayers`), whose client plays the pickup sound
     /// (`handleTakeItemEntity`).
     pub fn guest_arrows(&mut self, gi: usize) {
         use sunrise_sim::entities::arrows::Touch;
@@ -93,7 +94,7 @@ impl crate::game::ServerGame<'_> {
                 self.native_player_pickup_arrow(player, &name, shot.id, &arrow.pickup_item.item);
             }
             if let Some(host) = self.server.lan.as_ref() {
-                host.hub.take_item(shot.id as i32, id, 1, at);
+                host.hub.take_item_tracked(shot.id as i32, id, 1);
             }
         }
     }
@@ -122,7 +123,7 @@ impl crate::game::ServerGame<'_> {
             .lan
             .as_ref()
             .is_none_or(|host| host.play.get(&conn).is_some_and(|play| play.xp_delay > 0));
-        if unable || delayed {
+        if unable {
             return;
         }
         let area = match vehicle.and_then(|v| self.guest_target_box(gi, v as i32)) {
@@ -141,31 +142,28 @@ impl crate::game::ServerGame<'_> {
                 area.max_position().z,
             ],
         );
-        let touching: Vec<usize> = self
-            .common
-            .entities
-            .orbs
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| {
-                o.position.x + 0.25 > min[0]
-                    && o.position.x - 0.25 < max[0]
-                    && o.position.y + 0.5 > min[1]
-                    && o.position.y < max[1]
-                    && o.position.z + 0.25 > min[2]
-                    && o.position.z - 0.25 < max[2]
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if touching.is_empty() {
+        // `Util.getRandom(orbs, this.random)`, as the host's pass: the guest's own random, its
+        // body's, drawn whether or not takeXpDelay runs (`ExperienceOrb.playerTouch` then takes
+        // nothing). A guest with no body yet (before its first turn builds one) draws from a
+        // fresh entity random instead, as a new body's would be, and never from the level's.
+        let orbs = &self.common.entities.orbs;
+        let Some(host) = self.server.lan.as_mut() else {
             return;
-        }
-        let pick = self
-            .common
-            .world
-            .random
-            .next_int_bound(touching.len() as i32)
-            .unwrap_or(0) as usize;
+        };
+        let pick =
+            crate::game::server_side::item_entities::pick_touching_orb(orbs, (min, max), |count| {
+                use sunrise_core::random::RandomSource;
+                host.hub
+                    .guests
+                    .update(gi, |g| match g.motion.as_mut() {
+                        Some(body) => body.random.next_int_bound(count),
+                        None => sunrise_level::random_source::entity().next_int_bound(count),
+                    })
+                    .unwrap_or(0)
+            });
+        let Some(index) = pick.filter(|_| !delayed) else {
+            return;
+        };
         self.take_orb(
             OrbTaker::Guest {
                 conn,
@@ -173,7 +171,7 @@ impl crate::game::ServerGame<'_> {
                 player,
                 name,
             },
-            touching[pick],
+            index,
             false,
         );
     }
@@ -187,8 +185,8 @@ impl crate::game::ServerGame<'_> {
                 .as_ref()
                 .and_then(|host| host.play.get(conn))
                 .map_or(0, |play| play.xp_delay),
-            // The host's own, or the guest whose turn it is: in place.
-            _ => self.server.xp_delay,
+            // The guest whose turn it is, or the host's own: in place.
+            OrbTaker::Guest { .. } | OrbTaker::Host => self.server.xp_delay,
         }
     }
 
@@ -202,8 +200,8 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// `ExperienceOrb.playerTouch` for `taker` and the orb at `index`, the one sequence of the
-    /// host's hooked pass, the guests' pass and `touch_orb` (`api`): `pickup_xp` when a mod hears
-    /// it, then `takeXpDelay = 2`, `Player.take`, Mending with the orb's signed value and the
+    /// host's pass, the guests' pass and `touch_orb` (`api`): `pickup_xp` when a mod hears it,
+    /// then `takeXpDelay = 2`, `LivingEntity.take`, Mending with the orb's signed value and the
     /// rest as points, then one off the orb's count, discarding it at 0. After a listener ran,
     /// the taker's `takeXpDelay` and the orb are checked again, as the listener may have taken
     /// another orb or this one. True once the delay is set: the pickup has committed, whatever a
@@ -211,13 +209,16 @@ impl crate::game::ServerGame<'_> {
     /// orb is gone.
     ///
     /// From the start to the count's update the orb is in `touching_orbs`, so a `touch_orb` of
-    /// it from any callback on the way (`pickup_xp`, `player_exp_cooldown_change`, Mending's)
-    /// is refused (`player_touch_orb`): one count gives its value once.
+    /// it from any callback on the way (`pickup_xp`, `player_exp_cooldown_change`,
+    /// `player_item_mend`, `player_xp_change`), for any player, is refused (`player_touch_orb`):
+    /// one count gives its value once. A callback that discards the orb leaves its row until
+    /// removals flush; the check after Mending sees the discard and leaves the count alone.
     ///
-    /// The take goes to every guest tracking the orb (`Entity.take` through
-    /// `ServerChunkCache.broadcast`), wherever the collector stands, and is the pickup's sound
-    /// and animation (`ClientPacketListener.handleTakeItemEntity` plays them): no positional
-    /// sound is queued besides.
+    /// The take goes to every guest tracking the orb (`LivingEntity.take` through
+    /// `ServerChunkCache.sendToTrackingPlayers`), wherever the collector stands, the collector's
+    /// own client included (single player's owner is a placed guest too), and is the pickup's
+    /// sound and animation (`ClientPacketListener.handleTakeItemEntity` plays them): no
+    /// positional sound is queued besides.
     pub(in crate::game) fn take_orb(&mut self, taker: OrbTaker, index: usize, api: bool) -> bool {
         let orb_id = self.common.entities.orbs[index].id;
         self.server.touching_orbs.push(orb_id);
@@ -272,7 +273,7 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             // In the guest's own turn its `takeXpDelay` is in place; the turn's end saves it.
-            _ => self.server.xp_delay = 2,
+            OrbTaker::Guest { .. } | OrbTaker::Host => self.server.xp_delay = 2,
         }
         // `player_exp_cooldown_change` for a guest, and for the host's own player on
         // `touch_orb`. The host's own pass keeps its behaviour: its `tick_experience` never fires
@@ -370,16 +371,10 @@ impl crate::game::ServerGame<'_> {
             })
             .map(|d| d.id)
             .collect();
-        let mut taken = Vec::new();
+        // Each pickup sends its own take in order (`LivingEntity.take` after the Post notice,
+        // before the statistic and the criterion), to every guest tracking the item.
         for item_id in near.into_iter().rev() {
-            self.native_guest_pickup(conn, item_id, uuid, &mut taken, None);
-        }
-        // Entity.take: the clients play the pickup sound themselves
-        // (handleTakeItemEntity).
-        if let Some(host) = self.server.lan.as_ref() {
-            for (item, count) in taken {
-                host.hub.take_item(item as i32, id, count as i32, position);
-            }
+            self.native_guest_pickup(conn, item_id, uuid, id);
         }
     }
 }

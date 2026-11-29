@@ -382,9 +382,9 @@ impl Hub {
         );
     }
 
-    /// `Entity.take` through `ServerChunkCache.broadcast`: the take of the entity `item` by
-    /// `collector` to every placed guest tracking `item` (`send_to_tracking`), wherever the
-    /// collector stands.
+    /// `LivingEntity.take` through `ServerChunkCache.sendToTrackingPlayers`: the take of the
+    /// entity `item` by `collector` to every placed guest tracking `item` (`send_to_tracking`),
+    /// wherever the collector stands.
     pub fn take_item_tracked(&self, item: i32, collector: i32, count: i32) {
         self.send_to_tracking(
             item,

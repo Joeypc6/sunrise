@@ -6,7 +6,7 @@ the pinned server jar: `Player.tick`'s `takeXpDelay` countdown, `Player.aiStep`'
 `touch(Util.getRandom(orbs, this.random))` and the real `ExperienceOrb.playerTouch` with
 `repairPlayerItems` (Mending on a real enchantment registry), with the player's own random
 seeded per case. Its lines must equal the committed `tests/fixtures/orb_pickup_expected.txt`
-byte for byte. The Rust daily
+exactly. The Rust daily
 `native_item_entity_refs_server::tests::the_orb_passes_take_orbs_and_mend_as_vanilla_does` runs
 the same cases through the host's own pass (with and without a `pickup_xp` listener) and the
 guests' pass and asserts the same lines: per tick the delay, the takes and removals in order,
@@ -50,7 +50,8 @@ def main():
     output = build / 'vanilla.txt'
     dependencies = os.pathsep.join(map(str, [jars['server'], *libraries]))
     harness.java_run(build, classes, dependencies, 'VanillaOrbPickupOracle', [fixture, output], 'server')
-    if output.read_bytes() != golden.read_bytes():
+    # Line by line: a Windows checkout may end the committed lines with CRLF.
+    if output.read_text().splitlines() != golden.read_text().splitlines():
         raise AssertionError(f'{golden} differs from vanilla ({output})')
     lines = len(golden.read_text().splitlines())
     ran = 'vanilla only'

@@ -15,7 +15,6 @@ enum PickupSlot<'a> {
     Resident {
         conn: u32,
         item_id: u32,
-        taken: &'a mut Vec<(u32, u32)>,
     },
 }
 
@@ -140,41 +139,37 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// `ItemEntity.playerTouch` for guest `conn` touching resident item `item_id`
-    /// in `self.common.entities.dropped`: same Pre/insert/Post/stat/criterion sequence as the
-    /// host player, appending `(item_id, taken)` to `taken` when a take packet
-    /// should be broadcast; `take_to`, `touch_item`'s collector, sends its own take in order.
+    /// `ItemEntity.playerTouch` for guest `conn` (UUID `player`, entity `collector`) touching
+    /// resident item `item_id` in `self.common.entities.dropped`: the same
+    /// Pre/insert/Post/take/stat/criterion sequence as the host player, the take of the guest's
+    /// pass and of `touch_item` alike sent in order to every guest tracking the item.
     pub(in crate::game) fn native_guest_pickup(
         &mut self,
         conn: u32,
         item_id: u32,
         player: [i32; 4],
-        taken: &mut Vec<(u32, u32)>,
-        take_to: Option<i32>,
+        collector: i32,
     ) -> ItemTouch {
         self.native_touch_item_entity(
-            PickupSlot::Resident {
-                conn,
-                item_id,
-                taken,
-            },
+            PickupSlot::Resident { conn, item_id },
             player,
-            take_to,
+            Some(collector),
         )
     }
 
     /// `ItemEntity.playerTouch` now, for the player in place (the host's own, or the guest whose
     /// turn it is), on the resident item `id`: the pickup the pass runs, with its hooks and its
     /// statistic: `accepted` is the count `Inventory.add` took, whatever a `Post` listener then
-    /// does with the rest. One take of the `shown` count goes to every guest tracking the item
-    /// (`Entity.take` through `ServerChunkCache.broadcast`), wherever the collector stands, unless
-    /// it is 0 (a Post discard, or a Pre replacement the ground keeps). The take goes out after
+    /// does with the rest. One take of the `shown` count, the stack's count before
+    /// `Inventory.add` (`orgCount`), goes to every guest tracking the item (`LivingEntity.take`
+    /// through `ServerChunkCache.sendToTrackingPlayers`), wherever the collector stands, unless it
+    /// is 0 (a Post discard, or a Pre replacement the ground keeps). The take goes out after
     /// `item_picked_up_post` and before the discard, the statistic and the criterion.
     pub(in crate::game) fn native_touch_item_now(&mut self, id: u32) -> ItemTouch {
         if !self.common.entities.dropped.iter().any(|d| d.id == id) {
             return ItemTouch::NONE;
         }
-        let collector = Some(self.own_entity_id());
+        let collector = self.own_entity_id();
         let touched = if let Some(conn) = self.server.lan_acting {
             let Some(uuid) = self
                 .server
@@ -185,9 +180,7 @@ impl crate::game::ServerGame<'_> {
             else {
                 return ItemTouch::NONE;
             };
-            // The pass's near-collector takes are left unsent: the sequence sends the tracked one.
-            let mut taken = Vec::new();
-            self.native_guest_pickup(conn, id, uuid, &mut taken, collector)
+            self.native_guest_pickup(conn, id, uuid, collector)
         } else {
             if self.common.player.is_none() {
                 return ItemTouch::NONE;
@@ -202,7 +195,7 @@ impl crate::game::ServerGame<'_> {
                         index: &mut index,
                     },
                     own,
-                    collector,
+                    Some(collector),
                 ),
                 None => ItemTouch::NONE,
             };
@@ -438,9 +431,9 @@ impl crate::game::ServerGame<'_> {
                     && item.stack.count > 0
                     && &*item.stack.item != "minecraft:air"
             };
-            let keep = match &slot {
+            let keeps = |game: &Self, slot: &PickupSlot<'_>| match slot {
                 PickupSlot::Lifted { items, index } => keeps_replacement(&items[**index]),
-                PickupSlot::Resident { .. } => self
+                PickupSlot::Resident { .. } => game
                     .common
                     .entities
                     .dropped
@@ -450,11 +443,14 @@ impl crate::game::ServerGame<'_> {
             };
             // A surviving replacement shows no take: the client would count it off the
             // replacement it tracks under the same entity.
-            let shown = if keep { 0 } else { before };
-            // ItemEntity.playerTouch: `Player.take` before the discard, the statistic and
-            // `onItemPickup`'s criterion.
+            let shown = if keeps(self, &slot) { 0 } else { before };
+            // ItemEntity.playerTouch: `LivingEntity.take(this, orgCount)` before the discard, the
+            // statistic and `onItemPickup`'s criterion.
             self.send_item_take(take_to, id, shown);
             self.record_item_pickup(&slot, &kind, before, &captured, thrower);
+            // The statistic and the criterion can run mod code that edits the item: whether
+            // the ground keeps it is decided after them, as it was before the take moved first.
+            let keep = keeps(self, &slot);
             match slot {
                 PickupSlot::Lifted { items, index } => {
                     if keep {
@@ -469,16 +465,13 @@ impl crate::game::ServerGame<'_> {
                         );
                     }
                 }
-                PickupSlot::Resident { taken, .. } => {
-                    let mut amount = before;
-                    if let Some(at) = self.common.entities.dropped.iter().position(|d| d.id == id) {
-                        if keep {
-                            amount = 0;
-                        } else {
-                            self.remove_dropped(at);
-                        }
+                PickupSlot::Resident { .. } => {
+                    if !keep
+                        && let Some(at) =
+                            self.common.entities.dropped.iter().position(|d| d.id == id)
+                    {
+                        self.remove_dropped(at);
                     }
-                    taken.push((id, amount));
                 }
             }
             return ItemTouch { accepted, shown };
@@ -486,12 +479,14 @@ impl crate::game::ServerGame<'_> {
 
         let taken_count = before.saturating_sub(rem.count);
         // The ground keeps a Pre replacement no Post listener changed: no take shows for it.
+        // Otherwise `LivingEntity.take(this, orgCount)`: the count before `Inventory.add`, also
+        // when only part of it went in.
         let shown = if stack_replaced && !post_changed {
             0
         } else {
-            taken_count
+            before
         };
-        // `Player.take` before the ground stack, the statistic and the criterion.
+        // `LivingEntity.take` before the ground stack, the statistic and the criterion.
         self.send_item_take(take_to, id, shown);
         if (!stack_replaced && !listens_post) || post_changed {
             match &mut slot {
@@ -505,9 +500,6 @@ impl crate::game::ServerGame<'_> {
         }
         if taken_count > 0 {
             self.record_item_pickup(&slot, &kind, taken_count, &rem, thrower);
-            if let PickupSlot::Resident { taken, .. } = &mut slot {
-                taken.push((id, taken_count));
-            }
         }
         if let PickupSlot::Lifted { index, .. } = &mut slot {
             **index += 1;
@@ -515,9 +507,9 @@ impl crate::game::ServerGame<'_> {
         ItemTouch { accepted, shown }
     }
 
-    /// `Player.take` for `touch_item`: the take of `count` of the item entity `item` by the
-    /// entity `collector` to every guest tracking the item, when there is one to show. The
-    /// passes send their own (`take_to` None).
+    /// `LivingEntity.take` (`ServerChunkCache.sendToTrackingPlayers`): the take of `count` of the
+    /// item entity `item` by the entity `collector` to every guest tracking the item, when there
+    /// is one to show. The host's own pass sends none (`collector` None), as before.
     fn send_item_take(&self, collector: Option<i32>, item: u32, count: u32) {
         if count > 0
             && let Some(collector) = collector

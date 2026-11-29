@@ -1156,7 +1156,8 @@ pub struct ServerState {
     /// Item entities whose `ItemEntity.playerTouch` runs with a mod hearing it: a `touch_item`
     /// of one of them from its own listener takes nothing.
     pub(in crate::game) touching_items: Vec<u32>,
-    /// Orbs whose `pickup_xp` runs: a `touch_orb` of one of them from the listener is refused.
+    /// Orbs whose `ExperienceOrb.playerTouch` runs: a `touch_orb` of one of them from any of its
+    /// callbacks, for any player, is refused.
     pub(in crate::game) touching_orbs: Vec<u32>,
     /// What the boats' and minecarts' ticks know about the mobs: their box reach
     /// (`vehicle_mob_reach`) and a grid of their boxes (`mobs_meeting`).

@@ -931,7 +931,13 @@ impl crate::game::ServerGame<'_> {
         // whether or not takeXpDelay runs; ExperienceOrb.playerTouch then takes nothing while
         // it does.
         let touched = bounds
-            .and_then(|reach| self.pick_touching_orb(&orbs, reach))
+            .zip(self.common.player.as_mut())
+            .and_then(|(reach, player)| {
+                pick_touching_orb(&orbs, reach, |count| {
+                    sunrise_core::random::RandomSource::next_int_bound(&mut player.random, count)
+                        .unwrap_or(0)
+                })
+            })
             .map(|i| orbs[i].join);
         self.common
             .entities
@@ -943,95 +949,13 @@ impl crate::game::ServerGame<'_> {
         let Some(index) = touched.and_then(|join| self.common.entities.orbs.locate(join)) else {
             return;
         };
-        // A `pickup_xp` listener takes the hook's sequence, with its checks after the listener
-        // and the take to the orb's tracking guests.
-        if self.host_hears_pickup_xp() {
-            self.take_orb(
-                crate::game::server_side::lan_actions_server::pickups::OrbTaker::Host,
-                index,
-                false,
-            );
-            return;
-        }
-        // ExperienceOrb.playerTouch: takeXpDelay = 2, the take, Mending with the orb's signed
-        // value and the rest as points, then one off the count, discarding it at 0.
-        let (join, id, value) = {
-            let o = &self.common.entities.orbs[index];
-            (o.join, o.id, o.value)
-        };
-        self.server.xp_delay = 2;
-        // Player.take: the tracking guests' handleTakeItemEntity plays the sound and the
-        // animation, wherever the player stands.
-        if let Some(host) = self.server.lan.as_ref() {
-            host.hub
-                .take_item_tracked(id as i32, self.own_entity_id(), 1);
-        }
-        let rest = self.mending(value);
-        if rest > 0 {
-            self.give_experience_points(rest);
-        }
-        // The row is where it was unless a Mending callback moved the list: no search then.
-        let index = if self
-            .common
-            .entities
-            .orbs
-            .get(index)
-            .is_some_and(|o| o.join == join)
-        {
-            Some(index)
-        } else {
-            self.common.entities.orbs.locate(join)
-        };
-        if let Some(index) = index {
-            if self.common.entities.orbs[index].count <= 1 {
-                self.remove_orb(index);
-            } else {
-                self.common.entities.orbs[index].count -= 1;
-            }
-        }
-    }
-
-    /// `Player.aiStep`'s `Util.getRandom(orbs, this.random)` over the orbs of `orbs` whose box
-    /// meets the pickup area `(min, max)`: the index of the one at `random.nextInt(count)` in
-    /// the list's order, drawn from the player's own random. The orbs are counted, then the
-    /// chosen one is found again, so no list is made.
-    fn pick_touching_orb(
-        &mut self,
-        orbs: &JoinList<sunrise_sim::entities::ExperienceOrb>,
-        (min, max): ([f64; 3], [f64; 3]),
-    ) -> Option<usize> {
-        let touching = |o: &sunrise_sim::entities::ExperienceOrb| {
-            o.position.x + 0.25 > min[0]
-                && o.position.x - 0.25 < max[0]
-                && o.position.y + 0.5 > min[1]
-                && o.position.y < max[1]
-                && o.position.z + 0.25 > min[2]
-                && o.position.z - 0.25 < max[2]
-        };
-        let count = orbs.iter().filter(|o| touching(o)).count();
-        if count == 0 {
-            return None;
-        }
-        let random = &mut self.common.player.as_mut()?.random;
-        let pick = sunrise_core::random::RandomSource::next_int_bound(random, count as i32)
-            .unwrap_or(0) as usize;
-        orbs.iter()
-            .enumerate()
-            .filter(|(_, o)| touching(o))
-            .nth(pick)
-            .map(|(i, _)| i)
-    }
-
-    /// Whether the host's own pickup asks `pickup_xp`: on a server (the guests' pass asks the
-    /// same) and only when a mod hears it.
-    fn host_hears_pickup_xp(&self) -> bool {
-        mod_api::__private::listened(mod_api::HookId::PickupXp)
-            // A disabled or poisoned subscriber hears nothing: only an eligible one selects it.
-            && mod_api::__private::enabled_listened(mod_api::HookId::PickupXp)
-            && (self.common.is_logical_server()
-                || self.server.serving.is_some()
-                || self.common.options.dedicated.is_some())
-            && self.common.native_lifecycle.epoch().is_some()
+        // The pass's sequence is `take_orb`'s, with or without a `pickup_xp` listener: the orb is
+        // in `touching_orbs` until its count is updated, and it is checked again after Mending.
+        self.take_orb(
+            crate::game::server_side::lan_actions_server::pickups::OrbTaker::Host,
+            index,
+            false,
+        );
     }
 
     /// `ExperienceOrb.playerTouch` now, for the player in place (the host's own, or the guest
@@ -1420,8 +1344,37 @@ use sunrise_gameplay_common::game::entity_common::EntityCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
 
+/// `Player.aiStep`'s `Util.getRandom(orbs, this.random)` over the orbs of `orbs` whose box meets
+/// the pickup area `(min, max)`: the index of the one at `draw(count)` in the list's order, where
+/// `draw` is `random.nextInt(count)` on the touching player's own random (`Entity.random`),
+/// called only when an orb is in reach. The host's pass and the guests' pass both pick with it.
+/// The orbs are counted, then the chosen one is found again, so no list is made: two scans of
+/// the orb list and one draw a tick while an orb is in reach, one scan and no draw while none is.
+pub(in crate::game) fn pick_touching_orb(
+    orbs: &JoinList<sunrise_sim::entities::ExperienceOrb>,
+    (min, max): ([f64; 3], [f64; 3]),
+    draw: impl FnOnce(i32) -> i32,
+) -> Option<usize> {
+    let touching = |o: &sunrise_sim::entities::ExperienceOrb| {
+        o.position.x + 0.25 > min[0]
+            && o.position.x - 0.25 < max[0]
+            && o.position.y + 0.5 > min[1]
+            && o.position.y < max[1]
+            && o.position.z + 0.25 > min[2]
+            && o.position.z - 0.25 < max[2]
+    };
+    let count = orbs.iter().filter(|o| touching(o)).count();
+    if count == 0 {
+        return None;
+    }
+    let pick = draw(count as i32) as usize;
+    orbs.iter()
+        .enumerate()
+        .filter(|(_, o)| touching(o))
+        .nth(pick)
+        .map(|(i, _)| i)
+}
+
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_ticks::NativeTicksGameExt1 as _;
-
-use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
