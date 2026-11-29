@@ -2701,7 +2701,9 @@ impl crate::game::ServerGame<'_> {
         let raw = if p.kind.is_throwable_item() {
             self.common.persist.raw.get(&p.id).cloned()
         } else {
-            anon_raw(&self.common.persist, p.kind.id(), p.position)
+            // Found by the type it was loaded as: a spectral arrow's or a content mod's
+            // arrow type's own, not its kind's `minecraft:arrow`.
+            anon_raw(&self.common.persist, p.entity_type(), p.position)
         };
         let uuid = saved_uuid(&self.common.persist, p.id);
         let in_block = p

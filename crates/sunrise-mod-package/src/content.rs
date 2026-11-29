@@ -2123,7 +2123,7 @@ impl Content {
                 // attack is its `minecraft:attack_damage`.
                 if file.item.is_some() || file.damage != 0.0 || file.base_damage.is_some() {
                     return Err(format!(
-                        "{name}: a living type has no item or damage (its template is {})",
+                        "{name}: a living type has no item, damage or base_damage (its template is {})",
                         file.template
                     ));
                 }
@@ -4105,7 +4105,8 @@ capabilities = ["registries"]
             (
                 "living-base-damage",
                 r#"{"template": "minecraft:zombie", "base_damage": 2.0}"#.to_owned(),
-                "a living type has no item or damage (its template is minecraft:zombie)".to_owned(),
+                "a living type has no item, damage or base_damage (its template is minecraft:zombie)"
+                    .to_owned(),
             ),
             (
                 "arrow-attributes",
@@ -4232,12 +4233,12 @@ capabilities = ["registries"]
             (
                 "living-item",
                 zombie(r#", "item": "ruby:gem""#),
-                "a living type has no item or damage",
+                "a living type has no item, damage or base_damage",
             ),
             (
                 "living-damage",
                 zombie(r#", "damage": 2"#),
-                "a living type has no item or damage",
+                "a living type has no item, damage or base_damage",
             ),
             (
                 "living-attribute-id",

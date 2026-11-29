@@ -104,9 +104,10 @@ impl crate::game::ServerGame<'_> {
         ammo: &ItemStack,
         arrow: &mut Projectile,
     ) {
-        let mob_damage = match arrow.kind {
-            ProjectileKind::Arrow { base_damage, .. } => Some(base_damage),
-            _ => None,
+        let mob_damage = if let ProjectileKind::Arrow { base_damage, .. } = arrow.kind {
+            Some(base_damage)
+        } else {
+            None
         };
         Self::arrow_from_ammo(ammo, arrow);
         if let (Some(mob_damage), ProjectileKind::Arrow { base_damage, .. }) =

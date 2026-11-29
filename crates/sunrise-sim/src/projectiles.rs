@@ -202,6 +202,7 @@ pub fn thrown_by_item(item: &str) -> Option<&'static ThrownType> {
 /// with its own entity type, ammo item and base damage: what a mod's
 /// `ArrowItem` subclass makes in `createArrow`.
 #[derive(Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ArrowType {
     /// `<mod id>:<path>`.
     pub id: &'static str,
@@ -228,6 +229,11 @@ pub fn is_abstract_arrow(kind: &str) -> bool {
 static ARROW_TYPES: std::sync::OnceLock<Vec<ArrowType>> = std::sync::OnceLock::new();
 /// registers the content mods' arrow types, `(id, item, base damage)`, a
 /// list set once per process (false when it already was).
+///
+/// # Panics
+///
+/// On an id with no namespace: the content checks (`sunrise-mod-package`)
+/// refuse one before it gets here.
 pub fn register_arrow_types(types: impl IntoIterator<Item = (String, String, f64)>) -> bool {
     if ARROW_TYPES.get().is_some() {
         return false;
@@ -1263,8 +1269,8 @@ impl Projectile {
     /// `ArrowItem.createArrow` for `item`: the arrow carries it as its pickup
     /// item (`AbstractArrow`'s constructor, [`ArrowState::set_item`]), and a
     /// content mod's arrow item makes that mod's type ([`arrow_by_item`]),
-    /// starting from its base damage. Nothing changes for a kind that is not
-    /// an arrow.
+    /// starting from its base damage. A projectile with no arrow state is left
+    /// as it is, and only a [`ProjectileKind::Arrow`] becomes a mod's type.
     ///
     /// [`ArrowState::set_item`]: crate::entities::arrows::ArrowState::set_item
     pub fn set_arrow_item(&mut self, item: &crate::items::ItemStack) {
@@ -1272,13 +1278,14 @@ impl Projectile {
             return;
         };
         a.set_item(item);
+        let ProjectileKind::Arrow { base_damage, .. } = &mut self.kind else {
+            return;
+        };
         let Some(t) = arrow_by_item(&item.item) else {
             return;
         };
         a.mod_type = Some(t);
-        if let ProjectileKind::Arrow { base_damage, .. } = &mut self.kind {
-            *base_damage = t.base_damage;
-        }
+        *base_damage = t.base_damage;
     }
     /// `Arrow.ID_EFFECT_COLOR` (`updateColor`): `PotionContents.getColor` of
     /// the contents the arrow carries, from its pickup item, or the effect a

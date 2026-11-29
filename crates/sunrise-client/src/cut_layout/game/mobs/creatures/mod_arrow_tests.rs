@@ -277,7 +277,8 @@ fn a_summoned_mod_arrow_flies_and_hits_with_its_own_base_damage() {
 /// ground (`AbstractArrow.playerTouch`, `ALLOWED`) takes its item, the shaft. `/data merge`
 /// loads its compound over it as `Entity.load` does, which keeps its type and takes the
 /// merged `damage`. Before, the summon failed, a saved `ruby:dart` loaded as nothing, and
-/// a merge made it a `minecraft:arrow`.
+/// a merge made it a `minecraft:arrow`, and a reloaded one lost the keys only its loaded
+/// compound keeps (`data`).
 #[test]
 #[ignore = "daily"]
 fn a_mod_arrow_saves_and_loads_under_its_id_and_is_picked_up_as_its_item() {
@@ -295,10 +296,20 @@ fn a_mod_arrow_saves_and_loads_under_its_id_and_is_picked_up_as_its_item() {
             assert_eq!(tag.get("damage"), Some(&Tag::Double(3.5f64.to_bits())));
             assert!(game.kill_target(Target::Projectile(id)));
             assert!(game.entities.projectiles.is_empty());
-            game.world.queue_entity_nbt((0, 0), vec![tag]);
+            // The chunk's copy also carries `data`, which only the loaded compound keeps.
+            let queued = sunrise_sim::data_cmd::merged(
+                &tag,
+                &Tag::compound([("data", Tag::compound([("kept", Tag::Byte(1))]))]),
+            );
+            game.world.queue_entity_nbt((0, 0), vec![queued.clone()]);
             game.spawn_loaded_entities();
             let arrow = only_projectile(game);
             assert_eq!(game.persist.uuid_of(arrow.id), Some(UUID));
+            // Saved again, it is the compound it was loaded from, `data` included: the
+            // loaded compound is found again under its own type.
+            let (_, again) = game.save_projectile(0, &keys).unwrap();
+            assert_eq!(again, queued);
+            let arrow = only_projectile(game);
             assert_eq!(arrow.entity_type(), "ruby:dart");
             assert_eq!(base_damage(arrow), 3.5);
             let state = arrow.arrow.as_ref().unwrap();

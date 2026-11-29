@@ -1,4 +1,4 @@
-use sunrise_gameplay_common::game::lan_actions::attack_checks::arrow_attackable;
+use sunrise_gameplay_common::game::lan_actions::attack_checks::arrow_kind_attackable;
 use sunrise_protocol::text::translatable;
 
 impl crate::game::ServerGame<'_> {
@@ -93,16 +93,12 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// `AbstractArrow.isAttackable` for an entity of type `kind`, None for a type that is no
-    /// arrow (an arrow, a spectral arrow, a trident or a content mod's arrow type).
+    /// arrow ([`arrow_kind_attackable`]).
     fn arrow_attackable(&self, kind: &str) -> Option<bool> {
-        if !sunrise_sim::projectiles::is_abstract_arrow(kind) {
-            return None;
-        }
         let sync = self.server.lan.as_ref()?.hub.lan.shared.sync();
-        Some(arrow_attackable(
-            &sync.tags,
-            sync.id("minecraft:entity_type", kind),
-        ))
+        arrow_kind_attackable(&sync.tags, kind, |kind| {
+            sync.id("minecraft:entity_type", kind)
+        })
     }
     /// The main-hand stack has `minecraft:piercing_weapon` (a spear's).
     pub(in crate::game::server_side) fn holds_piercing_weapon(&self) -> bool {
