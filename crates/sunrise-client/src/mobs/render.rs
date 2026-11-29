@@ -1441,6 +1441,11 @@ pub fn without_overlay<R>(draw: impl FnOnce() -> R) -> R {
     let _restore = Restore(NO_OVERLAY.replace(true));
     draw()
 }
+/// Whether the entities drawn now take their overlays: false inside [`without_overlay`], where
+/// the blocks a mob wears or carries take `OverlayTexture.NO_OVERLAY` too.
+pub fn overlays_shown() -> bool {
+    !NO_OVERLAY.get()
+}
 /// LivingEntityRenderer.getOverlayCoords for the body: the hurt red, or a
 /// swelling creeper's white flash. Layers take the red only (progress 0).
 fn body_overlay(m: &Mob, alpha: f32) -> u32 {

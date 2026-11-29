@@ -33,38 +33,58 @@ use sunrise_world::registry::BlockStateId;
 // The native block-entity draw helper submits the outline and fill as one material.
 const TEXT_OVER_OUTLINE: f32 = 0.05;
 
-/// A bit of `Vertex::layer`, above the overlay, the HDR tier, `gfx::OIT_ENTITY` and
-/// `gfx::TRANSLUCENT_DRAW_FLIP`: the quad belongs to the frame's additive pass (an entity's
-/// `RenderTypes.eyes` and `dragonRays`, which `EnderDragonRenderer` submits beside its body).
-/// A draw's vertices are one list, placed and turned after it submits, so its additive quads
-/// ride in it tagged until the world frame moves them ([`route_additive_pass`]).
-pub(in crate::game) const ADDITIVE_PASS: u32 = 1 << 26;
+pub(in crate::game) use sunrise_client::gfx::ADDITIVE_PASS;
 
 thread_local! {
-    /// A draw on this thread tagged quads [`ADDITIVE_PASS`] since the last world frame looked.
-    static ADDITIVE_DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The quads draws on this thread tagged [`ADDITIVE_PASS`] since the world frame last moved
+    /// them: the frame's entity batch holds each twice until then (its place in the entities
+    /// and its copy in the additive stream), so later draws reserve them
+    /// ([`Game::entity_batch_reserved_quads`]).
+    static ADDITIVE_QUADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The world frame's entity pass is running on this thread ([`AdditivePassRouted`]): what it
+    /// draws reaches the frame's entities, whose [`ADDITIVE_PASS`] quads it moves.
+    static ADDITIVE_ROUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The world frame's entity pass (`Game::entity_geometry`) while this lives: the draws it runs
+/// may tag [`ADDITIVE_PASS`] quads, which it moves to its additive stream when it ends.
+pub(in crate::game) struct AdditivePassRouted(bool);
+
+impl AdditivePassRouted {
+    pub(in crate::game) fn enter() -> Self {
+        Self(ADDITIVE_ROUTED.replace(true))
+    }
+}
+
+impl Drop for AdditivePassRouted {
+    fn drop(&mut self) {
+        ADDITIVE_ROUTED.set(self.0);
+    }
+}
+
+/// Whether the draws running now reach a frame stream whose [`ADDITIVE_PASS`] quads are moved
+/// to the additive pass: the world frame's entity pass, not a hand, a screen or a scene.
+pub(in crate::game) fn additive_pass_routed() -> bool {
+    ADDITIVE_ROUTED.get()
 }
 
 /// Moves the quads a draw tagged [`ADDITIVE_PASS`] from the frame's `entities` to its
 /// `additive` stream, untagged. Each moved quad keeps its place in `entities` as a quad of no
-/// area, so the spans and prepared copies that count vertices up to it stay right. Nothing is
-/// read unless a draw tagged a quad.
+/// area, so the spans and prepared copies that count vertices up to it stay right; the draw
+/// that tagged it reserved room for both. Nothing is read unless a draw tagged a quad.
 #[inline(always)]
 pub(in crate::game) fn route_additive_pass(entities: &mut [Vertex], additive: &mut Vec<Vertex>) {
-    if ADDITIVE_DRAWN.replace(false) {
+    if ADDITIVE_QUADS.replace(0) > 0 {
         move_additive_pass(entities, additive);
     }
 }
 
-/// Runs `draw` and says whether a draw inside it began an additive pass
-/// ([`BlockEntityDraw::begin_additive_pass`]): a draw that nests others (an entity drawn in a
-/// block, whose renderer draws the dragon) takes their additive quads as its own.
-pub(in crate::game) fn additive_pass_during<R>(draw: impl FnOnce() -> R) -> (R, bool) {
-    let before = ADDITIVE_DRAWN.replace(false);
+/// Runs `draw` and says how many [`ADDITIVE_PASS`] quads the draws inside it tagged: a draw that
+/// nests others (an entity drawn in a block, whose renderer draws the dragon) holds them too.
+pub(in crate::game) fn additive_quads_during<R>(draw: impl FnOnce() -> R) -> (R, usize) {
+    let before = ADDITIVE_QUADS.get();
     let drawn = draw();
-    let during = ADDITIVE_DRAWN.get();
-    ADDITIVE_DRAWN.set(before || during);
-    (drawn, during)
+    (drawn, ADDITIVE_QUADS.get().saturating_sub(before))
 }
 
 #[cold]
@@ -95,6 +115,13 @@ pub(in crate::game) struct SubmitRules {
     quad_capacity: sunrise_client::gfx::EntityQuadCapacity,
     reserved_quads: usize,
     first_person: bool,
+}
+
+impl SubmitRules {
+    /// A first-person hand or arm draw's rules.
+    pub(in crate::game) fn first_person(self) -> bool {
+        self.first_person
+    }
 }
 
 thread_local! {
@@ -1066,12 +1093,20 @@ impl<'v> BlockEntityDraw<'v> {
         self.vertices.len()
     }
 
-    /// The quads tagged [`ADDITIVE_PASS`] that this draw adds next are the frame's additive pass:
-    /// in a world frame they draw there, after the entities, as `RenderTypes.eyes` and
-    /// `dragonRays` do; elsewhere (a screen's scene, a hand) they draw with the rest.
-    pub(in crate::game) fn begin_additive_pass(&mut self) {
+    /// This draw added `quads` quads tagged [`ADDITIVE_PASS`]: the world frame moves them to its
+    /// additive pass after the entities, as `RenderTypes.eyes` and `dragonRays` draw. The batch
+    /// holds each twice until then, so this draw and every later one reserve them, and this
+    /// draw is not kept.
+    pub(in crate::game) fn begin_additive_pass(&mut self, quads: usize) {
+        ADDITIVE_QUADS.set(ADDITIVE_QUADS.get().saturating_add(quads));
+        self.hold_additive(quads);
+    }
+
+    /// This draw holds `quads` [`ADDITIVE_PASS`] quads a draw nested in it tagged
+    /// ([`additive_quads_during`]): it reserves their copies and is not kept.
+    pub(in crate::game) fn hold_additive(&mut self, quads: usize) {
         self.additive = true;
-        ADDITIVE_DRAWN.set(true);
+        self.reserved_quads = self.reserved_quads.saturating_add(quads);
     }
 
     /// This frame on the client's animation clock (`Game::animation_time`),
@@ -2106,6 +2141,8 @@ impl crate::game::ClientGame<'_> {
         self.client
             .frame_batch_reserved_quads
             .get()
+            // The additive copies of quads still waiting in the entities (`ADDITIVE_PASS`).
+            .saturating_add(ADDITIVE_QUADS.get())
             .saturating_add(posed)
             .saturating_add(outlined)
             .saturating_add(see_through)
@@ -6435,6 +6472,10 @@ impl BlockEntityDraw<'_> {
     }
     pub fn test_vertices(&self) -> &[Vertex] {
         &self.vertices
+    }
+    /// Whether this draw holds additive-pass quads (`begin_additive_pass`, `hold_additive`).
+    pub fn test_additive(&self) -> bool {
+        self.additive
     }
     pub fn test_set_pose_light(&mut self, pose: Mat4, light: u32) {
         self.pose = pose;

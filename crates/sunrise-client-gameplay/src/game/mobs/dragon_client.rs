@@ -7,7 +7,8 @@ use sunrise_core::{
     random::{LegacyRandom, RandomSource},
 };
 use sunrise_gameplay_common::game::dragon_common::{
-    Dragon, PART_SIZES, Phase, dragon_part_id, dragon_part_index, saved_dragon_phase, wrap,
+    Dragon, PART_SIZES, Phase, dragon_part_id, dragon_part_index, saved_dragon_death_time,
+    saved_dragon_phase, wrap,
 };
 use sunrise_level::particle_options::{ParticleOptions, ParticleType};
 use sunrise_protocol::entity_data::Value;
@@ -111,10 +112,10 @@ impl DragonPreview {
             saved_dragon_phase(data.get(&sunrise_core::nbt::JavaString::from("DragonPhase")))
                 .unwrap_or(Phase::Hover { target: None });
         // `EnderDragon.readAdditionalSaveData`: `getIntOr("DragonDeathTime", 0)`.
-        let death_time = sunrise_game_data::nbt_value::number(
+        let death_time = saved_dragon_death_time(
             data.get(&sunrise_core::nbt::JavaString::from("DragonDeathTime")),
         )
-        .map_or(0, |t| t as i32);
+        .unwrap_or(0);
         Self {
             flap: 0.0,
             sitting: phase.sitting(),
@@ -204,7 +205,9 @@ impl ClientGame<'_> {
     /// while dying) goes to `out`; the eyes (`RenderTypes.eyes`) and, while dying, the death rays
     /// (`RenderTypes.dragonRays`) go to `additive`, marked as the world dragon's are. A client
     /// dragon (`existing`) flaps at its flap lerped to `partial`, and with a nearest crystal its
-    /// healing beam (`submitCrystalBeams`, its `beamOffset` from the dragon) goes to `out`.
+    /// healing beam (`submitCrystalBeams`, its `beamOffset` from the dragon) goes to `out`,
+    /// scrolled by the dragon's `ageInTicks` (its tick count plus `partial`). The beam's light
+    /// is the world beam's (its sprite's wrap, full bright), not the render state's light.
     #[inline(always)]
     pub(in crate::game) fn posed_dragon_geometry(
         &self,
@@ -215,7 +218,8 @@ impl ClientGame<'_> {
         out: &mut Vec<Vertex>,
         additive: &mut Vec<Vertex>,
     ) {
-        // extractRenderState: `deathTime = dragonDeathTime > 0 ? dragonDeathTime + partialTicks : 0`.
+        // extractRenderState:
+        // `deathTime = dragonDeathTime > 0 ? dragonDeathTime + partialTicks : 0`.
         let death = if preview.death_time > 0 {
             preview.death_time as f32 + partial
         } else {
@@ -252,8 +256,9 @@ impl ClientGame<'_> {
                 c.position.y + bob - at.y,
                 c.position.z - at.z,
             );
-            let time = self.visual_ticks() as f32 + partial;
-            self.crystal_beam(glam::DVec3::ZERO, offset, time, glam::DVec3::ZERO, out);
+            // `submitCrystalBeams(..., state.ageInTicks, ...)`: the dragon's own age.
+            let age = d.ticks as f32 + partial;
+            self.crystal_beam_quads(glam::DVec3::ZERO, offset, age, glam::DVec3::ZERO, out);
         }
     }
 
@@ -432,7 +437,8 @@ impl ClientGame<'_> {
             }
             _ => match posed {
                 Some(posed) => posed.light,
-                // `renderEntityInInventory`: LightTexture.FULL_BRIGHT.
+                // A screen's entity (`InventoryScreen.extractEntityInInventoryFollowsMouse`):
+                // LightTexture.FULL_BRIGHT.
                 None => sunrise_client::mobs::render::FULL_BRIGHT,
             },
         };
@@ -517,8 +523,23 @@ impl ClientGame<'_> {
             self.crystal_beam(pos, to - pos, self.visual_ticks() as f32 + a, camera, out);
         }
     }
-    /// `submitCrystalBeams`: an eight-sided scrolling beam tube from `from` (+2 up) along `delta`.
+    /// `submitCrystalBeams`: an eight-sided scrolling beam tube from `from` (+2 up) along `delta`,
+    /// in a stage of its own for shader packs.
     pub(in crate::game) fn crystal_beam(
+        &self,
+        from: glam::DVec3,
+        delta: glam::DVec3,
+        time: f32,
+        camera: glam::DVec3,
+        out: &mut Vec<Vertex>,
+    ) {
+        // Like the other layer-6 beams, this is a separate pack material from its body.
+        self.mark_stage(out.len(), "NONE");
+        self.crystal_beam_quads(from, delta, time, camera, out);
+    }
+    /// [`Self::crystal_beam`]'s quads with no stage mark: a draw that is not the frame's own
+    /// stream (`BlockEntityDrawContext::entity`) has no frame offset to mark.
+    pub(in crate::game) fn crystal_beam_quads(
         &self,
         from: glam::DVec3,
         delta: glam::DVec3,
@@ -536,8 +557,6 @@ impl ClientGame<'_> {
         else {
             return;
         };
-        // Like the other layer-6 beams, this is a separate pack material from its body.
-        self.mark_stage(out.len(), "NONE");
         let q = |v: f32| (v * 65535.0).round().clamp(0.0, 65535.0) as u32;
         let wrap_light = q(s.v0) | q(s.v1 - s.v0) << 16;
         let (dx, dy, dz) = (delta.x as f32, delta.y as f32, delta.z as f32);

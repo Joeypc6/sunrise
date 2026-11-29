@@ -751,12 +751,15 @@ pub trait BlockEntityDrawContext {
     ///   taken as zero, as the spawner's display entity and a carried entity are.
     ///
     /// It is drawn as in the world, by a mod's `register_entity_renderers` renderer for its type
-    /// in place of its model, else its vanilla model and layers, then the `register_entity_layers`
-    /// layers. Its name tag, score text, leash, shadow and flames are not drawn, and no
-    /// `render_living_pre` or `render_living_post` hook is called for it. What it draws joins
-    /// this draw's: by this draw's room in the frame's entity batch (with none left, nothing is
-    /// made or drawn and it returns `Ok`), and in a first-person hand ([`HandDrawContext`]) by
-    /// the hand's rules, so a renderer's or layer's [`Self::textured_quad`] returns false there.
+    /// in place of its model, else its vanilla model and layers (the blocks it wears, holds or
+    /// carries too), then the `register_entity_layers` layers. Its name tag, score text, leash,
+    /// shadow and flames are not drawn, and no `render_living_pre` or `render_living_post` hook
+    /// is called for it. What it draws joins this draw's, by this draw's room in the frame's
+    /// entity batch: a renderer's and a layer's quads are refused as they submit once it is
+    /// full, and the vanilla model, built whole, is trimmed to it. In a first-person hand
+    /// ([`HandDrawContext`]) the hand's rules hold, so a renderer's or layer's
+    /// [`Self::textured_quad`] returns false there. With no room left at the call, it returns
+    /// `Ok` and draws nothing before anything is looked up, so no refusal below is reported.
     ///
     /// The ender dragon draws through its own renderer, as `EnderDragonRenderer.submit` does: with
     /// `yRot` 0, so its head points to `-z` (its model faces the other way from a living one's),
@@ -765,19 +768,22 @@ pub trait BlockEntityDrawContext {
     /// an `Existing` dragon's healing beam to its nearest crystal. `data` may give its
     /// `DragonPhase` (sitting or flying neck) and `DragonDeathTime` (dying, at that tick); an
     /// `Existing` dragon is drawn as it is this frame. A block entity draw that draws a dragon is
-    /// not kept ([`Self::keep`]). Outside the world (a screen's scene, a hand) the eyes and rays
-    /// draw with the body's blending.
+    /// not kept ([`Self::keep`]); with no room in the batch for its body and its eyes and rays
+    /// twice (in the entities until the frame moves them, and in the additive pass) the dragon
+    /// is left out whole. Only the world frame has the additive pass: in a first-person hand, a
+    /// screen or a screen's scene the dragon is refused with [`GuiEntityError::Unavailable`]
+    /// rather than drawn with the wrong blending.
     ///
     /// Returns [`GuiEntityError::UnknownType`] for a type that is unknown or not living,
     /// [`GuiEntityError::BadData`] for `data` naming another type or not loading as this one,
-    /// [`GuiEntityError::NoEntity`] for a stale or non-living handle (a dragon's part too), and
-    /// [`GuiEntityError::Nested`] when the entity is already being drawn: called from inside its
-    /// own draw, by its renderer or a layer, directly or through other entities' draws, so a
-    /// mod's recursion ends at the first entity it repeats. Other entities nest freely. A refused
-    /// call draws nothing. A client's call: nothing is made or drawn unless a mod calls it.
-    fn entity(&mut self, entity: &GuiEntity) -> Result<(), GuiEntityError> {
-        Err(GuiEntityError::Unavailable)
-    }
+    /// [`GuiEntityError::NoEntity`] for a stale or non-living handle (a dragon's part too),
+    /// [`GuiEntityError::Unavailable`] for the dragon where no additive pass follows, and
+    /// [`GuiEntityError::Nested`] for an entity of a type already being drawn on this thread:
+    /// one its renderer or a layer asks for, directly or through other entities' draws. Entities
+    /// of other types nest freely, so nesting ends within as many levels as there are living
+    /// types, whatever data a mod makes. A refused call draws nothing. A client's call: nothing
+    /// is made or drawn unless a mod calls it.
+    fn entity(&mut self, entity: &GuiEntity) -> Result<(), GuiEntityError>;
 }
 /// What a [`BlockScreenEffectRenderer`](crate::BlockScreenEffectRenderer) draws with: quads in
 /// camera space, in blocks, with `+x` right, `+y` up and the camera at the origin looking down `-z`. It is the

@@ -117,8 +117,9 @@ pub enum GuiEntityError {
     /// The context has no world to draw in (a drawing surface with no game).
     Unavailable,
     /// [`BlockEntityDrawContext::entity`](crate::BlockEntityDrawContext::entity) was asked for
-    /// an entity already being drawn: from inside its own draw (its renderer or a layer, directly
-    /// or through other entities' draws), so input a mod controls cannot recurse without end.
+    /// an entity of a type already being drawn: from inside the draw of one (its renderer or a
+    /// layer, directly or through other entities' draws), so input a mod controls cannot recurse
+    /// without end.
     Nested,
 }
 
@@ -130,7 +131,7 @@ impl std::fmt::Display for GuiEntityError {
             Self::NoEntity => "the handle names no living entity of the client's level",
             Self::BadView => "the view's box, size, offset or look is not drawable",
             Self::Unavailable => "no game to draw the entity in",
-            Self::Nested => "an entity drawn from inside its own draw",
+            Self::Nested => "an entity drawn inside the draw of an entity of its type",
         })
     }
 }
