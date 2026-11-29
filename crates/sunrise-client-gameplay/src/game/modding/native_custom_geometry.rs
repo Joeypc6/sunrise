@@ -2814,7 +2814,7 @@ mod tests {
                     assert_eq!(out.len(), 7 * 6 * 4);
                     let model = game.native_block_state_model(table).unwrap();
                     let slot = mod_api::__private::game::Fields::fields(&model).slot;
-                    assert!(!game.model_faces(slot).unwrap().is_empty());
+                    assert!(game.model_faces(slot).unwrap().iter().next().is_some());
                     assert_eq!(
                         game.client
                             .standalone_geometry

@@ -226,6 +226,51 @@ fn general_entity_tick_tells_each_part_of_the_row_in_order() {
 }
 
 #[test]
+fn general_entity_hurt_tells_each_part_in_order_and_keeps_every_answer() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    install_parts(Parts {
+        entities: vec![part(1, &calls), part(2, &calls)],
+        ..Parts::default()
+    });
+    let source = HurtSource {
+        damage_type: "minecraft:arrow",
+        position: None,
+    };
+    let (mut accepted, mut marked, mut game_event) = (false, false, false);
+    dispatch_general_entity_hurt(calls::GeneralEntityHurtCall {
+        kind: "mymod:robot",
+        subject: generated::mod_api::EntityServerScope(std::marker::PhantomData),
+        source: &source,
+        amount: 2.5,
+        accepted: &mut accepted,
+        mark_requested: &mut marked,
+        damage_event_requested: &mut game_event,
+    });
+    assert_eq!(*calls.lock().unwrap(), [1, 2]);
+    assert_eq!((accepted, marked, game_event), (true, true, true));
+}
+
+#[test]
+fn general_entity_hurt_without_parts_refuses() {
+    install_parts(Parts::default());
+    let source = HurtSource {
+        damage_type: "minecraft:arrow",
+        position: None,
+    };
+    let (mut accepted, mut marked, mut game_event) = (false, false, false);
+    dispatch_general_entity_hurt(calls::GeneralEntityHurtCall {
+        kind: "mymod:robot",
+        subject: generated::mod_api::EntityServerScope(std::marker::PhantomData),
+        source: &source,
+        amount: 2.5,
+        accepted: &mut accepted,
+        mark_requested: &mut marked,
+        damage_event_requested: &mut game_event,
+    });
+    assert_eq!((accepted, marked, game_event), (false, false, false));
+}
+
+#[test]
 fn general_entity_tick_without_parts_names_no_table() {
     let calls: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
     install_parts(Parts::default());

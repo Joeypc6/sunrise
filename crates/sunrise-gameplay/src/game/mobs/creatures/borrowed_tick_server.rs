@@ -1786,7 +1786,7 @@ impl mod_api::InsideEntityAccess for GameMobInsideAccess<'_, '_> {
     }
 
     #[inline]
-    fn velocity(&self) -> [f64; 3] {
+    fn delta_movement(&self) -> [f64; 3] {
         self.mob()
             .map_or([0.0; 3], |m| [m.velocity.x, m.velocity.y, m.velocity.z])
     }
@@ -1830,7 +1830,7 @@ impl mod_api::InsideEntityAccess for GameMobInsideAccess<'_, '_> {
     }
 
     #[inline]
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }

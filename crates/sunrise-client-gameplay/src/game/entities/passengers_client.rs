@@ -1,7 +1,9 @@
 use crate::game::ClientGame;
 use std::collections::HashMap;
 use sunrise_core::geometry::{Aabb, Vec3};
+use sunrise_gameplay_common::game::native_hooks::rider_position::GameHooks as _;
 use sunrise_gameplay_common::game::passengers_common::{Riders, player_box_top};
+use sunrise_gameplay_common::game::seats_common::Seat;
 use sunrise_sim::mobs::riders;
 
 impl ClientGame<'_> {
@@ -28,6 +30,22 @@ impl ClientGame<'_> {
             Vec3::new(x, y, z),
             yaw,
         ))
+    }
+
+    pub(in crate::game) fn remote_rider_position_override(
+        &self,
+        vehicle: u32,
+        rider: u32,
+    ) -> Option<Vec3> {
+        let slot = self
+            .client
+            .remote
+            .as_ref()?
+            .general
+            .rows
+            .get(&(vehicle as i32))?
+            .type_slot;
+        self.rider_position_override(slot, vehicle, rider)
     }
 
     /// Client-side non-steerable seat lookup (remote general row, armor stand, or kept entity).
@@ -94,7 +112,13 @@ impl ClientGame<'_> {
                 continue;
             };
             for &j in js {
-                seat.position_mob(&mut self.common.entities.mobs[j]);
+                let position =
+                    self.remote_rider_position_override(vehicle, self.common.entities.mobs[j].id);
+                let mob = &mut self.common.entities.mobs[j];
+                match position {
+                    Some(position) => Seat::place_mob(mob, position),
+                    None => seat.position_mob(mob),
+                }
             }
         }
     }
@@ -106,7 +130,10 @@ impl ClientGame<'_> {
         rider: u32,
     ) -> Option<Vec3> {
         if let Some(seat) = self.client_seat(vehicle) {
-            return Some(seat.passenger_position(0.0));
+            return Some(
+                self.remote_rider_position_override(vehicle, rider)
+                    .unwrap_or_else(|| seat.passenger_position(0.0)),
+            );
         }
         if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == vehicle) {
             let (index, count) = self.client_passenger_place(vehicle, rider);
@@ -276,8 +303,6 @@ impl ClientGame<'_> {
         self.common.seat_cart_mobs(&riders);
         self.common.seat_tnt_mobs(&riders);
         self.common.seat_cushion_mobs(&riders);
-        self.position_remote_general_passengers();
-        self.client_seat_static_mobs(&riders);
         let index: HashMap<u32, usize> = self
             .common
             .entities
@@ -286,6 +311,9 @@ impl ClientGame<'_> {
             .enumerate()
             .map(|(i, m)| (m.id, i))
             .collect();
+        // Seat non-mob-backed rows before mobs use them as vehicles.
+        self.position_remote_general_passengers(&index, false);
+        self.client_seat_static_mobs(&riders);
         // Riders of riders settle over a few passes.
         for _ in 0..3 {
             for i in 0..self.common.entities.mobs.len() {
@@ -392,8 +420,8 @@ impl ClientGame<'_> {
                 m.ai.nav.stop();
             }
         }
-        // General rows riding a mob that was just seated.
-        self.position_remote_general_passengers();
+        // Seat mob-backed rows only after the mobs have reached their seats.
+        self.position_remote_general_passengers(&index, true);
         let me = self.client.remote.as_ref().map(|r| r.entity_id as u32);
         let own_seat = self.common.player.as_ref().map(|p| {
             p.position

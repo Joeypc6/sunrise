@@ -83,7 +83,12 @@ impl BlockPart for Recorder {
             .lock()
             .unwrap()
             .push((event.entity.id(), event.entity.position(host)));
-        assert!(event.entity.set_velocity(host, [0.0, 0.5, 0.0]));
+        assert!(
+            event
+                .entity
+                .set_delta_movement(host, [0.0, 0.5, 0.0])
+                .is_ok()
+        );
     }
 }
 

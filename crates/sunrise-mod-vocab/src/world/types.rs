@@ -457,10 +457,86 @@ impl LevelRef {
     pub fn entity_by_uuid(self, host: &dyn ServerHost, uuid: EntityUuid) -> Option<EntityRef> {
         crate::backend::backend_of(host)?.level_entity_by_uuid(self, uuid)
     }
+    /// Side: both.
+    /// Check the block light at `pos` again (`LevelLightEngine.checkBlock`), at the level's
+    /// next light update, as an edit there is checked; checking the same position again before
+    /// then queues nothing. A block declaring `dynamic_light` is asked `light_emission` again
+    /// first: the light engine never asks on its own, so a part whose answer reads more than
+    /// the block's state (the block below, the depth, synced block-entity data) calls this
+    /// when that changes. On a server, clients take the new light from the server's light
+    /// update and ask their own parts again. On a client, it asks the client's `light_emission`
+    /// part again and queues on the client's own `light_edits` to relight locally; nothing goes
+    /// to the server. False, with nothing queued, off the level in place, for a stale handle,
+    /// for a viewed foreign client level, before client login, and for a position that isn't
+    /// loaded or is outside build height.
+    /// Pass the active server or client hook host, or borrow its `HostSide`.
+    pub fn check_light(self, host: &mut (impl HostSideMut + ?Sized), pos: [i32; 3]) -> bool {
+        match host.host_side_mut() {
+            HostSide::Server(host) => crate::backend::backend_mut_of(host)
+                .is_some_and(|backend| backend.level_check_light(self, pos)),
+            HostSide::Client(host) => crate::backend::client_backend_mut_of(host)
+                .is_some_and(|backend| backend.level_check_light(self, pos)),
+        }
+    }
     /// The open of the world the handle belongs to.
     pub fn epoch(self) -> WorldEpoch {
         self.epoch
     }
+}
+
+#[cfg(test)]
+#[test]
+fn check_light_uses_the_active_sides_backend() {
+    struct Stub {
+        server_calls: Vec<[i32; 3]>,
+        client_calls: Vec<[i32; 3]>,
+    }
+    impl Host for Stub {}
+    crate::impl_host_areas!(Stub);
+    impl ServerHost for Stub {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(BackendMutRef::of(self))
+        }
+    }
+    crate::impl_server_host_areas!(Stub);
+    impl BackendMut for Stub {}
+    crate::impl_backend_mut_areas!(Stub, except(level_light));
+    impl prelude::LevelLightBackendMut for Stub {
+        fn level_check_light(&mut self, _: LevelRef, pos: [i32; 3]) -> bool {
+            self.server_calls.push(pos);
+            true
+        }
+    }
+    impl ClientHost for Stub {
+        fn client_backend_mut(&mut self) -> Option<ClientBackendMutRef<'_>> {
+            Some(ClientBackendMutRef::of(self))
+        }
+    }
+    crate::impl_client_host_areas!(Stub);
+    impl ClientBackendMut for Stub {}
+    crate::impl_client_backend_mut_areas!(Stub, except(level_light));
+    impl prelude::LevelLightClientBackendMut for Stub {
+        fn level_check_light(&mut self, _: LevelRef, pos: [i32; 3]) -> bool {
+            self.client_calls.push(pos);
+            true
+        }
+    }
+
+    let level = LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD);
+    let mut stub = Stub {
+        server_calls: Vec::new(),
+        client_calls: Vec::new(),
+    };
+    assert!(level.check_light(&mut stub, [1, 64, 2]));
+    assert!(level.check_light(&mut stub as &mut dyn ServerHost, [3, 64, 4]));
+    let mut server_side = HostSide::Server(&mut stub);
+    assert!(level.check_light(&mut server_side, [5, 64, 6]));
+    let client: &mut dyn ClientHost = &mut stub;
+    assert!(level.check_light(client, [7, 64, 8]));
+    let mut client_side = HostSide::Client(client);
+    assert!(level.check_light(&mut client_side, [9, 64, 10]));
+    assert_eq!(stub.server_calls, [[1, 64, 2], [3, 64, 4], [5, 64, 6]]);
+    assert_eq!(stub.client_calls, [[7, 64, 8], [9, 64, 10]]);
 }
 
 /// A live watered area in one server level. Created by [`LevelRef::add_water_ticket`].

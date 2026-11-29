@@ -26,12 +26,12 @@ pub(crate) use visibility_plan::{MAX_RESIDENT_VISIBILITY_BYTES, capture_input};
 #[cfg(test)]
 #[path = "mesher/source_tests.rs"]
 pub(crate) mod source_tests;
-use crate::connected::{FaceNeighbours, Overlay, Pick, TileLayer};
+use crate::connected::{FaceNeighbours, Overlay, Pick, TileLayer, presented_state};
 use crate::{
     assets::{Assets, RenderAssets},
     biome::{Biomes, GrassModifier},
     blocks::{BlockFacts, RenderShape},
-    chunk::{Chunk, MIN_Y},
+    chunk::{Chunk, ConnectionCell, MIN_Y},
     graphics::LeafCullingMode,
     models::catalog::BakedFace,
 };
@@ -808,6 +808,9 @@ pub struct MeshTables {
     /// full block (`Info::face` 1): a face looking at it never shows.
     full_faces: Vec<u8>,
     pub visibility: FaceVisibility,
+    /// What the connected-texture rules that list neighbours join, by state (the client's synced
+    /// block tags replace the resources' own: [`Self::with_tag_rules`]).
+    connect_masks: crate::connected::ConnectMasks,
     water_still: u16,
     water_flow: u16,
     water_overlay: u16,
@@ -950,12 +953,25 @@ fn world_tint(tint: Tint, tints: &mut Tints, [x, y, z]: [i32; 3]) -> Option<u32>
     })
 }
 impl MeshTables {
-    /// Returns a copy of these mesh tables with a rebuilt [`FaceVisibility`] (for example
-    /// after synced block tags update tag-based face rules).
-    pub fn with_visibility(&self, visibility: FaceVisibility) -> Self {
+    /// Returns a copy of these mesh tables with any tables rebuilt after synced block tags change.
+    pub fn with_tag_rules(
+        &self,
+        visibility: Option<FaceVisibility>,
+        masks: Option<crate::connected::ConnectMasks>,
+    ) -> Self {
         let mut tables = self.clone();
-        tables.visibility = visibility;
+        if let Some(visibility) = visibility {
+            tables.visibility = visibility;
+        }
+        if let Some(masks) = masks {
+            tables.connect_masks = masks;
+        }
         tables
+    }
+
+    /// The compiled neighbours of the connected-texture rules that list them.
+    pub fn connect_masks(&self) -> &crate::connected::ConnectMasks {
+        &self.connect_masks
     }
 
     pub fn new(
@@ -1137,6 +1153,7 @@ impl MeshTables {
                 .collect(),
             info,
             visibility,
+            connect_masks: render.connected.masks(),
             water_still,
             water_flow,
             water_overlay,
@@ -2381,10 +2398,13 @@ pub struct Mesher<'a> {
     pub part_tables: &'a part_tables::PartTables,
 }
 /// A direct-indexed view using the same padded strides as states. The mask is
-/// independent of the ID, so both zero and every other u64 remain usable.
+/// independent of the ID, so both zero and every other u64 remain usable. A cell's published
+/// appearance sits beside its group; a mask of no sides presents nothing.
 struct GroupCells {
     values: Box<[u64; P * P * P]>,
     present: [u32; P * P],
+    appearance_states: Box<[u32; P * P * P]>,
+    appearance_faces: Box<[u8; P * P * P]>,
 }
 
 impl GroupCells {
@@ -2392,11 +2412,14 @@ impl GroupCells {
         Self {
             values: Box::new([0; P * P * P]),
             present: [0; P * P],
+            appearance_states: Box::new([0; P * P * P]),
+            appearance_faces: Box::new([0; P * P * P]),
         }
     }
 
     fn fill(&mut self, region: &[[Option<&Chunk>; 3]; 3], base_y: i32) {
         self.present.fill(0);
+        self.appearance_faces.fill(0);
         let span = -B..16 + B;
         for (dz, row) in region.iter().enumerate() {
             for (dx, chunk) in row.iter().enumerate() {
@@ -2411,21 +2434,20 @@ impl GroupCells {
                 // Sparse columns cost one visit per group; dense tall columns cost at
                 // most one hash lookup per padded cell, never one per face or rule.
                 if chunk.connection_groups.len() <= x.len() * y.len() * z.len() {
-                    for (&cell, &group) in &chunk.connection_groups {
+                    for (&cell, &value) in &chunk.connection_groups {
                         let (lx, wy, lz) = chunk.dynamic_cell_coords(cell);
                         let (xx, yy, zz) = (ox + i32::from(lx), wy - base_y, oz + i32::from(lz));
                         if x.contains(&xx) && y.contains(&yy) && z.contains(&zz) {
-                            self.put(pi(xx, yy, zz), group);
+                            self.put(pi(xx, yy, zz), value);
                         }
                     }
                 } else {
                     for yy in y {
                         for zz in z.clone() {
                             for xx in x.clone() {
-                                if let Some(group) =
-                                    chunk.connection_group(xx - ox, yy + base_y, zz - oz)
-                                {
-                                    self.put(pi(xx, yy, zz), group);
+                                let value = chunk.connection_cell(xx - ox, yy + base_y, zz - oz);
+                                if !value.is_empty() {
+                                    self.put(pi(xx, yy, zz), value);
                                 }
                             }
                         }
@@ -2435,9 +2457,22 @@ impl GroupCells {
         }
     }
 
-    fn put(&mut self, cell: usize, group: u64) {
-        self.values[cell] = group;
-        self.present[cell / P] |= 1 << (cell % P);
+    fn put(&mut self, cell: usize, value: ConnectionCell) {
+        if let Some(group) = value.group {
+            self.values[cell] = group;
+            self.present[cell / P] |= 1 << (cell % P);
+        }
+        if let Some(appearance) = value.appearance {
+            self.appearance_states[cell] = appearance.state;
+            self.appearance_faces[cell] = appearance.faces;
+        }
+    }
+
+    /// The cell's published appearance: its state and the sides it is presented toward.
+    #[inline]
+    fn appearance(&self, cell: usize) -> Option<(u32, u8)> {
+        let faces = self.appearance_faces[cell];
+        (faces != 0).then(|| (self.appearance_states[cell], faces))
     }
 
     #[inline]
@@ -2755,7 +2790,8 @@ impl Mesher<'_> {
         base_y: i32,
         cache: &'a mut Option<GroupCells>,
     ) -> Option<&'a GroupCells> {
-        if self.render.connected.has_group_rules()
+        // Appearances matter to any connected-texture rule, groups only to the rules gated on them.
+        if !self.render.connected.is_empty()
             && region
                 .iter()
                 .flatten()
@@ -2889,13 +2925,23 @@ impl Mesher<'_> {
         } else {
             let ctm_face = CtmFace::from_direction_index(q.facing as u8)
                 .expect("a model quad faces one of the six directions");
-            connected.pick(
+            connected.pick_with(
+                &self.tables.connect_masks,
                 id,
                 face.layer as u16,
                 ctm_face,
                 [world.x, world.y, world.z],
                 FaceNeighbours {
-                    state: neighbour,
+                    // A neighbour's published appearance stands in for its state when it is
+                    // presented toward the drawn block.
+                    state: |n: [i32; 3]| {
+                        let index = (cell as isize + step_index(n)) as usize;
+                        presented_state(
+                            pad.blocks[index],
+                            n,
+                            groups.and_then(|groups| groups.appearance(index)),
+                        )
+                    },
                     group: |n| {
                         groups
                             .and_then(|groups| groups.at((cell as isize + step_index(n)) as usize))

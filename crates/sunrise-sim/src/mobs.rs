@@ -1694,16 +1694,10 @@ pub enum MobEvent {
     /// The centre, the radius and the kind of the mob blowing up (it may be
     /// gone from the list by the time the blast is handled), and its `Silent`.
     Explode([f64; 3], f32, Species, bool),
-    /// `Creeper.spawnLingeringCloud`, right after its `Explode`: an `AreaEffectCloud` at the
-    /// creeper with its active effects `(id, remaining ticks, amplifier)`, in their mixed colour.
+    /// `Creeper.spawnLingeringCloud`, after its explosion: copy its active effects.
     LingeringCloud {
         at: [f64; 3],
-        effects: Vec<(&'static str, i32, i32)>,
-        /// The effects among them added hidden (`hideParticles`).
-        hidden: Vec<&'static str>,
-        /// The effects among them that are ambient.
-        ambient: Vec<&'static str>,
-        color: u32,
+        effects: Vec<crate::effects::EffectInstance>,
     },
     /// Damage that bypasses `EnchantmentHelper.doPostAttackEffects` (roars,
     /// beams, retaliation and hot-cube contact).
@@ -2442,7 +2436,11 @@ impl Mob {
     /// Entity.isOnFire: fire-immune mobs never count as burning, even on the
     /// tick a sun or fire check set their timer before `base_tick` clears it.
     pub fn is_on_fire(&self) -> bool {
-        self.fire_ticks > 0 && !self.fire_immune()
+        self.is_on_fire_with_synced(false)
+    }
+    /// `Entity.isOnFire` on a client, where the shared flag can show flames without a countdown.
+    pub fn is_on_fire_with_synced(&self, synced_on_fire: bool) -> bool {
+        (self.fire_ticks > 0 || synced_on_fire) && !self.fire_immune()
     }
     pub fn ignite_for_ticks(&mut self, ticks: i32) {
         if self.mod_fire_immune {
@@ -3764,6 +3762,7 @@ impl Mob {
         }
     }
     /// `Entity.makeBoundingBox(position)`.
+    #[inline]
     pub fn bounds_at(&self, position: Vec3) -> Aabb {
         // Shulker.makeBoundingBox: the lid's lift, not the dimensions.
         if self.kind.species == Species::Shulker {
@@ -4756,8 +4755,8 @@ impl Mob {
     pub fn has_effect(&self, effect: &str) -> bool {
         self.extra.effects.iter().any(|e| e.id == effect)
     }
-    /// `LivingEntity.isCurrentlyGlowing`: the Glowing effect or the `Glowing` tag (on a
-    /// server's client, `glowing` holds shared flag 6 instead).
+    /// `LivingEntity.isCurrentlyGlowing`: the Glowing effect or the saved `Glowing` tag.
+    /// Client rendering also reads shared flag 6 from its tracker.
     pub fn is_currently_glowing(&self) -> bool {
         self.glowing || self.has_effect("minecraft:glowing")
     }

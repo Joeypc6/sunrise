@@ -213,6 +213,34 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         Ok(world.connection_group(pos[0], pos[1], pos[2]))
     }
 
+    /// Read the mod-published appearance at `pos` (the connection group's cell), or `Ok(None)`
+    /// when unset, unloaded, or out of height. A state the API cannot name reads as unset.
+    fn level_appearance(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<Option<mod_api::Appearance>, mod_api::LevelReadError> {
+        use super::api_values::TryIntoApi as _;
+        let world = self.native_level_view_world(level).ok_or_else(|| {
+            if self.side_level_handle_current(level) {
+                mod_api::LevelReadError::Unavailable
+            } else {
+                mod_api::LevelReadError::Stale
+            }
+        })?;
+        Ok(world
+            .connection_cell(pos[0], pos[1], pos[2])
+            .appearance
+            .and_then(|appearance| {
+                Some(mod_api::Appearance {
+                    state: sunrise_world::registry::BlockStateId(appearance.state)
+                        .try_into_api()
+                        .ok()?,
+                    faces: appearance.faces,
+                })
+            }))
+    }
+
     fn level_get_enchant_power_bonus(
         &self,
         level: LevelRef,
@@ -451,8 +479,8 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     /// The entity's velocity in blocks per tick (`Entity.getDeltaMovement`).
-    fn entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
-        self.side_entity_velocity(entity)
+    fn entity_delta_movement(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        self.side_entity_delta_movement(entity)
     }
 
     /// The entity's eye height above its feet (`Entity.getEyeHeight`).

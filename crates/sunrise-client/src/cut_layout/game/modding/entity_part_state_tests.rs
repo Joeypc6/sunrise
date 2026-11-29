@@ -23,10 +23,10 @@ use sunrise_mod_runtime::attachments::{
 
 use sunrise_gameplay_common::game::Dim;
 
-fn i32_codec() -> AttachmentCodec<i32> {
-    AttachmentCodec {
-        encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-        decode: |saved: &Compound| match saved.get(&"n".into()) {
+fn i32_codec() -> mod_api::AttachmentCodec<i32> {
+    mod_api::AttachmentCodec {
+        encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |saved: &Compound, _| match saved.get(&"n".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(AttachmentError::Decode),
         },
@@ -38,8 +38,8 @@ static CHARGE: AttachmentType<i32> = AttachmentType {
     name: "charge",
     default: || 0,
     codec: Some(AttachmentCodec {
-        encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-        decode: |saved: &Compound| match saved.get(&"n".into()) {
+        encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |saved: &Compound, _| match saved.get(&"n".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(AttachmentError::Decode),
         },
@@ -359,7 +359,9 @@ fn entity_part_state_is_per_entity_through_edits_transactions_and_panics() {
         // An undecodable saved value refuses before the closure runs and keeps its bytes.
         let mut saved = Attachments::default();
         CHARGE.set(&mut saved, Holder::Level, 0).unwrap();
-        let mut raw = saved.try_to_nbt().unwrap();
+        let mut raw = saved
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap();
         let Some(Tag::Compound(names)) = raw.get_mut(&"part_state".into()) else {
             unreachable!()
         };
@@ -385,7 +387,12 @@ fn entity_part_state_is_per_entity_through_edits_transactions_and_panics() {
             Err(decode)
         );
         assert!(!ran);
-        assert_eq!(game.entity_attachments[&b.id()].try_to_nbt().unwrap(), raw);
+        assert_eq!(
+            game.entity_attachments[&b.id()]
+                .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                .unwrap(),
+            raw
+        );
 
         // A mob out of its list for its own tick can't be reached until it is back.
         let taken = game.entities.mobs.lift();

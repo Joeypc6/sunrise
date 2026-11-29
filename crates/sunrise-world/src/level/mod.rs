@@ -1071,6 +1071,19 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn before_smoke_source(&self, _state: BlockStateId, _smoke: &mut Option<bool>) {}
     /// `getBlockState`. Unloaded or out-of-bounds positions read as air.
     fn block_state(&self, pos: BlockPos) -> BlockStateId;
+    /// The six cardinal neighbour states around `pos` in `Direction::ALL` order
+    /// (`Down`, `Up`, `North`, `South`, `West`, `East`).
+    #[inline]
+    fn cardinal_blocks(&self, pos: BlockPos) -> [BlockStateId; 6] {
+        [
+            self.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+            self.block_state(BlockPos::new(pos.x, pos.y + 1, pos.z)),
+            self.block_state(BlockPos::new(pos.x, pos.y, pos.z - 1)),
+            self.block_state(BlockPos::new(pos.x, pos.y, pos.z + 1)),
+            self.block_state(BlockPos::new(pos.x - 1, pos.y, pos.z)),
+            self.block_state(BlockPos::new(pos.x + 1, pos.y, pos.z)),
+        ]
+    }
     /// Storage write (`LevelChunkSection.setBlockState`). Returns the previous
     /// state, or None when nothing could be stored (unloaded chunk).
     fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId>;

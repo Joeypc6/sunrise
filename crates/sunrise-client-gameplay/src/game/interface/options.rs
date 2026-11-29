@@ -132,6 +132,13 @@ impl crate::game::ClientGame<'_> {
     /// were opened: the recipe book's settings, World Options, the title or
     /// the pause menu.
     pub fn leave_options(&mut self) {
+        if let Some(crate::game::client_side::ParentScreen::Mod(parent_mod)) =
+            self.client.screen_parent_stack.pop()
+        {
+            self.apply_screen_keeping_parents(Screen::Mod, Some(&parent_mod));
+            self.show_calibration((0.0, 0.0));
+            return;
+        }
         let to_game = self.client.options_from_title;
         let back = if let Some(screen) = self.client.panel.recipes_settings_return.take() {
             screen
@@ -161,7 +168,6 @@ impl crate::game::ClientGame<'_> {
         // Gameplay keys must not stay held behind the options screen, where
         // bindings can also change before the physical key is released.
         self.clear_device_keys();
-        self.set_screen(Screen::Options);
         self.client.options_from_title = from_title;
         let minecart_improvements = self.minecart_improvements();
         let ui = &mut self.client.chat_ui.options;
@@ -169,6 +175,7 @@ impl crate::game::ClientGame<'_> {
         ui.capture_video_atlas(&self.client.settings);
         ui.minecart_improvements = minecart_improvements;
         ui.languages = lang::available(&[&self.common.pack.source]);
+        self.set_screen(Screen::Options);
         self.refresh_pack_lists();
         if let Page::NativeMod(index) = page {
             self.native_settings_refresh(index);
@@ -609,7 +616,7 @@ impl crate::game::ClientGame<'_> {
                     };
                     match mod_api::__private::create_config_screen(self, &id) {
                         Some(Ok(true)) => {
-                            self.client.native_mod_screen_parent = self.mod_screen_open(&id);
+                            self.mod_screen_open_child(&id);
                         }
                         Some(Err(reason)) => log::error!("mod {id}: {reason}"),
                         Some(Ok(false)) | None => {}
@@ -625,6 +632,9 @@ impl crate::game::ClientGame<'_> {
                 Event::Narrator => self.narrator_status_changed(),
             }
         }
+        // Settle any deferred Options subscreen transition immediately so input and drawing
+        // see the exact same identity, including the first click before the next draw.
+        self.settle_options_page();
         Ok(())
     }
     /// LanguageManager.setSelected + reload: translations, then re-wrap chat.

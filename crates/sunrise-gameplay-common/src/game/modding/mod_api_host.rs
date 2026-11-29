@@ -545,6 +545,7 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
             self.native_authoritative,
             self.part_state_index,
             self.attachment_query_scopes,
+            self.attachment_decode_context.clone(),
             entity,
             (namespace, name),
         )
@@ -706,6 +707,10 @@ impl mod_api::AttachmentHost for super::GameLevel<'_> {
             return Err(AttachmentError::MissingHolder);
         }
         world_attachment_ref(self.world, holder)
+    }
+    #[inline]
+    fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        self.attachment_decode_context.clone()
     }
     #[inline]
     fn attachment_changed(&mut self, holder: Holder, persist: bool, sync: bool) {

@@ -76,14 +76,14 @@ pub(crate) mod tests {
                         let mut scope = EntityServerScope::new(&mut access);
                         let result = scope.transaction(|scope, _| {
                             assert_eq!(
-                                scope.with_view(|mut view| view.set_velocity([7.0; 3])),
+                                scope.with_view(|mut view| view.set_delta_movement([7.0; 3])),
                                 Some(true)
                             );
                             scope
                                 .transaction(|scope, _| {
                                     scope
                                         .with_view(|mut view| {
-                                            assert!(view.set_velocity([8.0; 3]));
+                                            assert!(view.set_delta_movement([8.0; 3]));
                                             assert!(view.set_rotation(9.0, 10.0));
                                             view.reset_fall_distance();
                                         })

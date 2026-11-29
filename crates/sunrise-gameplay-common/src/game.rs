@@ -530,8 +530,6 @@ pub mod native_living_body;
 pub mod native_living_travel_tests;
 #[path = "game/modding/native_menu_refs_common.rs"]
 pub mod native_menu_refs_common;
-#[path = "game/modding/native_motion.rs"]
-pub mod native_motion;
 #[path = "game/modding/native_namespaced_id.rs"]
 pub mod native_namespaced_id;
 #[path = "game/modding/native_player_death.rs"]
@@ -861,11 +859,26 @@ impl Mining {
         (self.progress > 0.0).then(|| ((self.progress * 10.0) as u8).min(9))
     }
 }
-/// What a transform does beyond the swap: its `transform_type` and the `drop_strategy` its loot table's stacks pop with (both empty for a tool ability outside the table).
-#[derive(Clone, Debug, Default)]
+/// What a transform does beyond the swap: its `transform_type`, the `drop_strategy` its loot
+/// table's stacks pop with, whether the resulting state updates from neighbour shapes, and
+/// whether using the item consumes/damages it (`BlockTransformer.BlockTransformData`).
+#[derive(Clone, Debug)]
 pub struct TransformKind {
     pub transform_type: String,
     pub drop_strategy: String,
+    pub update_from_neighbors: bool,
+    pub consume_on_use: bool,
+}
+
+impl Default for TransformKind {
+    fn default() -> Self {
+        Self {
+            transform_type: String::new(),
+            drop_strategy: String::new(),
+            update_from_neighbors: true,
+            consume_on_use: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -937,6 +950,7 @@ pub struct GameLevel<'w> {
         >,
     >,
     pub attachment_query_scopes: &'w sunrise_mod_runtime::attachments::AttachmentQueryScopes,
+    pub attachment_decode_context: sunrise_mod_runtime::attachments::SharedCodecContext,
     pub positions: piston_carry_common::PositionState<'w>,
     pub border: &'w sunrise_core::geometry::border::BorderGeometry,
     pub world: &'w mut World,
@@ -3087,12 +3101,32 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         String,
         TransformKind,
     )> {
+        let mut random = self.world.random.clone();
+        self.block_transform_with_random(stack, hit, sneaking, &mut random)
+    }
+
+    /// Like [`Self::block_transform`], drawing from `random` so authoritative
+    /// actions advance the level's own `LevelRandom`.
+    fn block_transform_with_random(
+        &self,
+        stack: &ItemStack,
+        hit: &Hit,
+        sneaking: bool,
+        random: &mut sunrise_core::random::LevelRandom,
+    ) -> Option<(
+        BlockStateId,
+        String,
+        Option<String>,
+        u32,
+        String,
+        TransformKind,
+    )> {
         let blocking = self
             .offhand
             .as_ref()
             .is_some_and(|s| self.blocks_attacks(s).is_some())
             && !sneaking;
-        self.block_transform_in(
+        self.block_transform_in_with_random(
             stack,
             hit,
             TransformContext {
@@ -3102,6 +3136,7 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 blocking,
                 simulated: false,
             },
+            random,
         )
     }
 
@@ -3118,7 +3153,26 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         String,
         TransformKind,
     )> {
+        let mut random = context.world.random.clone();
+        self.block_transform_in_with_random(stack, hit, context, &mut random)
+    }
+
+    fn block_transform_in_with_random(
+        &self,
+        stack: &ItemStack,
+        hit: &Hit,
+        context: TransformContext<'_>,
+        random: &mut sunrise_core::random::LevelRandom,
+    ) -> Option<(
+        BlockStateId,
+        String,
+        Option<String>,
+        u32,
+        String,
+        TransformKind,
+    )> {
         use sunrise_sim::block_transform::Around;
+        use sunrise_world::worldgen::anchor::WorldGenerationContext;
         let TransformContext {
             world,
             player,
@@ -3131,22 +3185,33 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             world: &'w World,
             registry: &'w sunrise_world::registry::BlockRegistry,
             pos: [i32; 3],
+            sea_level: i32,
         }
         impl Around for Column<'_> {
             fn state(&self, o: [i32; 3]) -> sunrise_world::chunk::BlockState {
-                let id =
-                    self.world
-                        .block(self.pos[0] + o[0], self.pos[1] + o[1], self.pos[2] + o[2]);
-                self.registry.state(id).cloned().unwrap_or_else(|| {
-                    sunrise_world::chunk::BlockState {
-                        name: "minecraft:air".into(),
-                        properties: Default::default(),
-                    }
-                })
+                let air = || sunrise_world::chunk::BlockState {
+                    name: "minecraft:air".into(),
+                    properties: Default::default(),
+                };
+                let (Some(x), Some(y), Some(z)) = (
+                    self.pos[0].checked_add(o[0]),
+                    self.pos[1].checked_add(o[1]),
+                    self.pos[2].checked_add(o[2]),
+                ) else {
+                    return air();
+                };
+                let id = self.world.block(x, y, z);
+                self.registry.state(id).cloned().unwrap_or_else(air)
+            }
+            fn origin(&self) -> [i32; 3] {
+                self.pos
+            }
+            fn bounds(&self) -> WorldGenerationContext {
+                let layout = self.world.layout();
+                WorldGenerationContext::new(layout.min_y(), layout.height(), self.sea_level)
             }
         }
         let id = self
-            .res
             .items()
             .get(&stack.item)
             .and_then(|i| i.block_transformer.clone())?;
@@ -3169,17 +3234,18 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             world,
             registry,
             pos,
+            sea_level: self.dim.sea_level(),
         };
         let fallback;
-        let transformers = match <Self::State as Side>::world_tables(self.side_state()) {
-            Some(tables) => &*tables.transformers,
+        let transformers = match self.side_transformers() {
+            Some(transformers) => transformers,
             None => {
                 fallback = self.res.transformers();
                 &*fallback
             }
         };
         let vanilla = transformers
-            .apply(self.items(), registry, &id, face_name, &around)
+            .apply_with_random(self.items(), registry, &id, face_name, &around, random)
             .and_then(|(_, t, state)| Some((registry.resolve(&state).ok()?, t)));
         let result = |new, t: &sunrise_sim::block_transform::Transform| {
             (
@@ -3191,14 +3257,12 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 TransformKind {
                     transform_type: t.transform_type.clone(),
                     drop_strategy: t.drop_strategy.clone(),
+                    update_from_neighbors: t.update_from_neighbors,
+                    consume_on_use: t.consume_on_use,
                 },
             )
         };
-        let mapped = self.axe_mapped(&id, block);
         if mod_api::__private::mods().is_empty() {
-            if let Some((new, ability)) = mapped {
-                return Some(waxing_common::tool_ability_result(new, ability));
-            }
             let (new, t) = vanilla?;
             return Some(result(new, t));
         }
@@ -3210,13 +3274,10 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             _ => return vanilla.map(|(new, t)| result(new, t)),
         };
         for &ability in actions {
-            let mut state = match mapped {
-                Some((new, from)) => (from == ability).then_some(new),
-                None => vanilla
-                    .as_ref()
-                    .and_then(|(state, t)| vanilla_tool_state(&id, &t.particle, ability, *state)),
-            };
-            let matches_vanilla = state.is_some() && mapped.is_none();
+            let mut state = vanilla
+                .as_ref()
+                .and_then(|(state, t)| vanilla_tool_state(&id, &t.particle, ability, *state));
+            let matches_vanilla = state.is_some();
             let mut cancel = false;
             let tool = mod_api::ToolUse::from(mod_api::__private::built::ToolUse {
                 player,

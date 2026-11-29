@@ -113,6 +113,7 @@ impl crate::game::ServerGame<'_> {
         }
         self.common.adv.tree = advancements;
         self.common.adv.reset_tree();
+        self.refresh_attachment_codec_context();
         self.announce_data_bound(mod_api::TagsUpdateCause::ServerDataLoad { reload: true });
         self.announce_data_maps_updated(mod_api::DataMapsUpdateCause::ServerReload);
     }
@@ -205,6 +206,7 @@ impl crate::game::ServerGame<'_> {
         self.sync_test_registry_ids();
         // Publish wire snapshots only after every fallible open step succeeded.
         sunrise_sim::datapack_net::serve(self.common.mods.datapack_registries.clone());
+        self.refresh_attachment_codec_context();
         sunrise_sim::data_map_net::serve(
             self.server
                 .world_tables
@@ -869,7 +871,7 @@ impl crate::game::ServerGame<'_> {
         if reload {
             items.retain_unbound_tags(self.items());
         }
-        let transformers = Arc::new(transformers?);
+        let transformers = transformers?;
         let sources = sources?;
         let (mut loot, context) = loot?;
         let recipes = Recipes::from_resolved(root, &items, &overlay, &sources)?;
@@ -976,6 +978,29 @@ impl crate::game::ServerGame<'_> {
         let block_id = |block: &str| table.block_by_name(block).map(|id| u32::from(id.0));
         let block_maps =
             crate::game::server_side::neoforge_block_maps::load(&overlay, &registries, block_id);
+        let named_providers: HashMap<String, &serde_json::Value> = packed_registry_definitions
+            .validated("minecraft:worldgen/block_state_provider")
+            .into_iter()
+            .collect();
+        let sound_exists = |id: &str| {
+            items
+                .component_registry
+                .ids("minecraft:sound_event")
+                .binary_search_by(|sound| sound.as_str().cmp(id))
+                .is_ok()
+        };
+        let transform_maps = neoforge_block_maps::load_transform_maps(
+            &overlay,
+            &registries,
+            self.common.pack.assets.registry,
+            Some(&items.block_tags),
+            block_maps.as_deref(),
+            &|id| named_providers.get(id).copied(),
+            &sound_exists,
+        );
+        let transformers = Arc::new(
+            transformers.with_extra(transform_maps.extra_transformers, Some(&items.block_tags)),
+        );
         let data_maps = DataMaps::load(
             mod_api::__private::installed_data_maps(),
             &overlay,
@@ -983,6 +1008,7 @@ impl crate::game::ServerGame<'_> {
         )
         .with_builtins(builtin)
         .with_block_maps(block_maps.as_deref())
+        .with_transform_maps(transform_maps.values)
         .with_biome_keys(mod_api::__private::BiomeKeys::new(
             next_biome_keys_session(),
             biomes.table.registered_keys().iter().cloned(),

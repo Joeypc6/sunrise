@@ -224,6 +224,7 @@ impl crate::game::ClientGame<'_> {
             if let Some(t) = self.common.entities.tnts.iter_mut().find(|t| t.id == id) {
                 // PrimedTnt.DATA_FUSE_ID and DATA_BLOCK_STATE_ID.
                 match (index, value) {
+                    (5, Value::Bool(no_gravity)) => t.no_gravity = *no_gravity,
                     (8, Value::Int(fuse)) => t.fuse = *fuse,
                     (9, Value::Id(raw)) => {
                         t.block_state = tnt_block_state(
@@ -235,12 +236,15 @@ impl crate::game::ClientGame<'_> {
                 }
             } else if let Some(i) = self.common.entities.falling.iter().position(|f| f.id == id) {
                 // FallingBlockEntity.DATA_START_POS (the model's seed).
-                if let (8, Value::Pos(p)) = (index, value) {
-                    self.common
-                        .entities
-                        .falling
-                        .update(i, |f| f.start_pos = BlockPos::new(p[0], p[1], p[2]));
-                }
+                match (index, value) {
+                    (5, Value::Bool(no_gravity)) => self.common.entities.falling.update(i, |f| {
+                        f.no_gravity = *no_gravity;
+                    }),
+                    (8, Value::Pos(p)) => self.common.entities.falling.update(i, |f| {
+                        f.start_pos = BlockPos::new(p[0], p[1], p[2]);
+                    }),
+                    _ => {}
+                };
             } else if let Some(c) = self
                 .common
                 .entities
@@ -264,8 +268,7 @@ impl crate::game::ClientGame<'_> {
                 // AbstractArrow.ID_FLAGS (no physics) and IN_GROUND, and
                 // ThrownTrident.ID_LOYALTY.
                 match (index, value) {
-                    // Clients retain the server's fire flag until the next update.
-                    (0, Value::Byte(flags)) => t.fire_ticks = i32::from(flags & 1),
+                    (5, Value::Bool(no_gravity)) => t.no_gravity = *no_gravity,
                     (8, Value::Byte(flags)) => t.no_physics = flags & 2 != 0,
                     (10, Value::Bool(in_ground)) => t.in_ground = *in_ground,
                     (11, Value::Byte(loyalty)) => t.loyalty = u32::from(*loyalty as u8),
@@ -298,7 +301,7 @@ impl crate::game::ClientGame<'_> {
                                 a.no_physics = flags & 2 != 0;
                             }
                         }
-                        (ProjectileKind::Arrow { .. }, 5, Value::Bool(no_gravity)) => {
+                        (_, 5, Value::Bool(no_gravity)) => {
                             p.no_gravity = *no_gravity;
                         }
                         (ProjectileKind::Arrow { .. }, 10, Value::Bool(in_ground)) => {
@@ -1001,7 +1004,7 @@ impl crate::game::ClientGame<'_> {
                 age: 0,
                 no_gravity: false,
                 portal: Default::default(),
-                drop_item: false,
+                drop_item: true,
                 fall_distance: 0.0,
                 ground: Default::default(),
                 fire_ticks: 0,

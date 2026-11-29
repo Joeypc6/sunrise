@@ -161,7 +161,7 @@ impl ClientGame<'_> {
         let Some([x, y, z]) = self.entity_position(entity) else {
             return false;
         };
-        let Some([vx, vy, vz]) = self.entity_velocity(entity) else {
+        let Some([vx, vy, vz]) = self.entity_delta_movement(entity) else {
             return false;
         };
         let Some([min, max]) = self.entity_bounding_box(entity) else {

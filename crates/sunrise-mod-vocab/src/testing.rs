@@ -648,6 +648,14 @@ impl ServerHost for FakeHost {
     fn transaction_matches(&self, tx: Option<&TransactionContext>) -> bool {
         self.journal.matches(tx)
     }
+    fn enlist_snapshot_journal(
+        &mut self,
+        tx: &TransactionContext,
+        id: crate::__private::SnapshotJournalId,
+        capture: &mut dyn FnMut() -> crate::__private::SnapshotEntry,
+    ) -> Result<(), crate::InvalidTransactionContext> {
+        self.journal.enlist_snapshot_journal(tx, id, capture)
+    }
 }
 impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {

@@ -232,7 +232,7 @@ impl mod_api::Hooks for PassProbe {
         let spawned = mod_api::EntityRef::new(event.mob.entity().epoch(), 74);
         self.records.lock().unwrap().push(PassObservation {
             actor: event.mob.entity().id(),
-            peer_velocity: host.entity(72).and_then(|peer| peer.velocity(host)),
+            peer_velocity: host.entity(72).and_then(|peer| peer.delta_movement(host)),
             spawned_position: spawned.position(host),
             spawned_handles: [
                 host.entity(74).is_some(),

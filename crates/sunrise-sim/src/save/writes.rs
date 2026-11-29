@@ -215,24 +215,12 @@ impl SaveDir {
         eviction: Option<&EvictionWrites>,
     ) -> Result<()> {
         if !records.is_empty() {
-            // Run snapshot callbacks before publishing pending records or taking writer locks.
+            // Run snapshot callbacks and persistence codecs on the server thread before
+            // publishing pending records or taking writer locks.
             let records: Vec<_> = if folder == Folder::Region {
                 records
                     .into_iter()
-                    .filter_map(|(key, record)| match self.capture_disk_record(record) {
-                        Ok(record) => Some((key, record)),
-                        Err(error) => {
-                            if let Some(eviction) = eviction {
-                                eviction.refuse(key);
-                            }
-                            self.report_record_failure(
-                                Folder::Region,
-                                key,
-                                &std::io::Error::other(error),
-                            );
-                            None
-                        }
-                    })
+                    .map(|(key, record)| (key, self.capture_disk_record(record)))
                     .collect()
             } else {
                 records

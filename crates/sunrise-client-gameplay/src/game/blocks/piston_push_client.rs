@@ -19,15 +19,14 @@ use sunrise_gameplay_common::game::piston_push::{
 use sunrise_gameplay_common::game::remote::passengers::passenger_root;
 use sunrise_level::collisions::{EntityCollisions, SceneCollisions, with_piston_noclip};
 use sunrise_sim::entity_rules::EntityRules;
-use sunrise_sim::join_seq::{JoinSeq, Joined};
+use sunrise_sim::join_seq::Joined;
 use sunrise_sim::motion::{BodyCollision, BodyMotion, BodyMove, MotionWorld};
 use sunrise_world::collision_context::CollisionContext;
 use sunrise_world::entity_obstruction::EntityIdentity;
 use sunrise_world::moving_colliders::{self, Prepared, Shove};
 use sunrise_world::world_movement::{CollisionCheckRequest, no_world_collision};
 use sunrise_world::{
-    entity_move::MoverType, level::data::PushReaction, move_gate::MoveGate,
-    piston_movement::PistonMovement, piston_push,
+    entity_move::MoverType, level::data::PushReaction, move_gate::MoveGate, piston_push,
 };
 
 thread_local! {
@@ -130,10 +129,9 @@ impl crate::game::ClientGame<'_> {
                 });
             }
         }
-        let mut accumulators = std::collections::HashMap::new();
         for push in pushes {
             let pos = push.0;
-            self.client_push_for_piston(push, &targets, player_step, &mut accumulators);
+            self.client_push_for_piston(push, &targets, player_step);
             self.common.advance_piston_collision(pos, &index);
         }
     }
@@ -143,7 +141,6 @@ impl crate::game::ClientGame<'_> {
         (pos, piston, new_progress): Push,
         targets: &[PushTarget],
         player_step: f32,
-        accumulators: &mut std::collections::HashMap<(u32, JoinSeq), PistonMovement>,
     ) {
         let delta_progress = f64::from(new_progress - piston.progress);
         if delta_progress <= 0.0 {
@@ -226,7 +223,6 @@ impl crate::game::ClientGame<'_> {
                     body,
                     step.scale(amount),
                     movement,
-                    accumulators,
                 );
                 if !piston.extending
                     && piston.source
@@ -246,7 +242,6 @@ impl crate::game::ClientGame<'_> {
                         after,
                         back.scale(fix),
                         movement,
-                        accumulators,
                     );
                 }
             }
@@ -275,7 +270,6 @@ impl crate::game::ClientGame<'_> {
                         body,
                         piston_push::step_vector(movement).scale(delta_progress),
                         movement,
-                        accumulators,
                     );
                 }
             }
@@ -364,7 +358,6 @@ impl crate::game::ClientGame<'_> {
         body: Body,
         movement: Vec3,
         piston_direction: Direction,
-        accumulators: &mut std::collections::HashMap<(u32, JoinSeq), PistonMovement>,
     ) {
         if target == MoveWho::Player {
             with_piston_noclip(piston_direction, || {
@@ -380,16 +373,9 @@ impl crate::game::ClientGame<'_> {
             return;
         }
         let movement = gate.delta();
-        let key = (
-            self.common.entities.boats[i].id,
-            self.common.entities.boats[i].join_seq(),
-        );
-        let time = self.common.world.game_time;
-        let Some(limited) = accumulators
-            .entry(key)
-            .or_default()
-            .limit(movement, || Ok::<i64, ()>(time))
-            .ok()
+        let Some(limited) = self
+            .common
+            .limit_listed_piston(EntityHandle::Boat(i), movement)
         else {
             return;
         };

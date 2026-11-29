@@ -3256,6 +3256,69 @@ mod axolotl_parity_tests {
 }
 
 #[cfg(test)]
+mod brain_tick_count_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// `Sniffer.customServerAiStep` ticks the brain once per AI step (#6470): a memory with a
+    /// time to live counts down by one a tick, and so does every brain-run species', the
+    /// ghastling (a baby happy ghast, whose brain runs only while it is one) included.
+    #[test]
+    #[ignore = "daily"]
+    fn an_animal_brain_ticks_once_per_ai_step() {
+        // Prepared data through the tests' one boundary, which fails (never skips) on a missing input.
+        let root = crate::prepared_test_root::prepared_root(&[&[
+            "entity-types.json",
+            "movement-properties.nbt",
+            "sunrise-resources.json",
+            "facts.json",
+            "block-tags.json",
+        ]]);
+        assert!(crate::mobs::world::with_resource_test_world(
+            &root,
+            &[],
+            true,
+            true,
+            |_, _| {},
+            |w, types| {
+                for (kind, baby) in [
+                    ("minecraft:sniffer", false),
+                    ("minecraft:copper_golem", false),
+                    ("minecraft:axolotl", false),
+                    ("minecraft:tadpole", false),
+                    ("minecraft:happy_ghast", true),
+                ] {
+                    let mut m = Mob::new(
+                        1,
+                        Arc::new(types.types[kind].clone()),
+                        Vec3::new(0.5, 80.0, 0.5),
+                        0.0,
+                    );
+                    if baby {
+                        crate::mobs::finalize::set_baby(&mut m, true);
+                        assert!(m.is_baby(), "{kind}");
+                    }
+                    ensure_brain(&mut m);
+                    // `forgetOutdatedMemories` decrements it once per brain tick; nothing the
+                    // brain runs in three ticks sets it.
+                    mem(&mut m).sniff_cooldown.set_ttl((), 100);
+                    let mut fixture = crate::health::TestLevel::new(0);
+                    let mut events = Vec::new();
+                    for tick in 1..=3 {
+                        assert!(m.tick(w, &mut fixture.level(), &mut events), "{kind}");
+                        assert_eq!(
+                            mem(&mut m).sniff_cooldown.ttl(),
+                            100 - tick,
+                            "{kind} tick {tick}"
+                        );
+                    }
+                }
+            }
+        ));
+    }
+}
+
+#[cfg(test)]
 mod breeding_duration_tests {
     use super::*;
     #[test]

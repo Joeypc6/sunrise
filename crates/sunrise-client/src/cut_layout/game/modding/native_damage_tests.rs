@@ -591,7 +591,7 @@ impl Hooks for DeathProbe {
         if event.kind == "minecraft:dolphin" && event.source.damage_type == "minecraft:dry_out" {
             *self.0.dry_out_velocity.lock().unwrap() = host
                 .entity(event.entity)
-                .and_then(|entity| entity.velocity(host));
+                .and_then(|entity| entity.delta_movement(host));
         }
         if self.0.cancel.load(std::sync::atomic::Ordering::Relaxed) {
             if self.0.revive.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1828,7 +1828,7 @@ impl Hooks for MobLandingProbe {
                 .unwrap()
                 .get(&"fall_distance".into())
                 .cloned();
-            let velocity = entity.velocity(host);
+            let velocity = entity.delta_movement(host);
             self.trace
                 .lock()
                 .unwrap()
@@ -2875,8 +2875,12 @@ fn lingering_and_splash_potions_name_themselves_as_the_direct_entity() {
         game.entities.mobs.push(Mob::new(43, kind, Vec3::ZERO, 0.0));
         game.cloud_affect(
             Victim::Mob(43),
-            &[("instant_damage", 1, 0)],
-            (&[], &[], 1.0),
+            &[sunrise_level::effects::EffectInstance::new(
+                "instant_damage",
+                1,
+                0,
+            )],
+            1.0,
             [0.0, 0.0, 0.0],
             &sunrise_game_data::text::Text::literal("Cloud"),
             (Some(sunrise_sim::mobs::Who::Mob(50)), None),
@@ -2901,8 +2905,12 @@ fn lingering_and_splash_potions_name_themselves_as_the_direct_entity() {
         game.set_game_mode(GameMode::Survival);
         game.cloud_affect(
             Victim::Player(sunrise_gameplay_common::game::dragon_common::FightWho::Host),
-            &[("instant_damage", 1, 0)],
-            (&[], &[], 1.0),
+            &[sunrise_level::effects::EffectInstance::new(
+                "instant_damage",
+                1,
+                0,
+            )],
+            1.0,
             [0.0, 0.0, 0.0],
             &sunrise_game_data::text::Text::literal("Cloud"),
             (Some(sunrise_sim::mobs::Who::Mob(50)), None),

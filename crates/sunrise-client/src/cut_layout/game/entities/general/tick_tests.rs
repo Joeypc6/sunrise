@@ -21,8 +21,8 @@ use sunrise_gameplay_common::game::general::{
 /// The fixture counter: an attachment with a codec, so a saved row resumes
 /// its count and a quarantined record keeps it in its bytes.
 const COUNTER_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-    decode: |tag: &Compound| match tag.get(&"n".into()) {
+    encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |tag: &Compound, _| match tag.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(AttachmentError::Decode),
     },
@@ -84,7 +84,7 @@ impl EntityPart for Counter {
             assert_eq!(
                 event
                     .subject
-                    .with_view(|mut view| view.set_velocity([7.0, 8.0, 9.0])),
+                    .with_view(|mut view| view.set_delta_movement([7.0, 8.0, 9.0])),
                 Some(true)
             );
             panic!("general entity tick boom");

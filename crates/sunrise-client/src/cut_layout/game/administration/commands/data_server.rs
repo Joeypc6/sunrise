@@ -395,7 +395,10 @@ pub(crate) mod tests {
             assert_eq!((c.age, c.radius), (42, 5.0));
             let potion = c.potion.as_ref().unwrap();
             assert!(
-                potion.effects.iter().any(|(id, ..)| *id == "speed"),
+                potion
+                    .contents
+                    .effects()
+                    .any(|e| e.id == "speed" || e.id == "minecraft:speed"),
                 "the live swiftness effect survives the unrelated merge"
             );
             assert_eq!(potion.settings.wait_time, 20);

@@ -17,8 +17,8 @@ static PROJECTILE_VALUE: AttachmentType<i32> = AttachmentType {
     name: "value",
     default: || 0,
     codec: Some(AttachmentCodec {
-        encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-        decode: |tag| match tag.get(&"n".into()) {
+        encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |tag, _| match tag.get(&"n".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(AttachmentError::Decode),
         },
@@ -109,8 +109,15 @@ fn saved_spit_and_bullet_query_before_access_and_round_trip() {
 }
 
 fn projectile_descriptor() -> AttachmentDescriptor<i32> {
-    AttachmentDescriptor::new("saved_projectile:value", PROJECTILE_VALUE.default)
-        .serialize(PROJECTILE_VALUE.codec.unwrap())
+    AttachmentDescriptor::new("saved_projectile:value", PROJECTILE_VALUE.default).serialize(
+        mod_api::AttachmentCodec {
+            encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"n".into()) {
+                Some(Tag::Int(n)) => Ok(*n),
+                _ => Err(AttachmentError::Decode),
+            },
+        },
+    )
 }
 
 fn saved_entity_descriptor() -> AttachmentDescriptor<i32> {

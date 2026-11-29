@@ -358,6 +358,9 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for ReadLevel<'_, 'g, G> {
             self.game.is_logical_server(),
             self.game.attachment_indexes.get(&self.dim),
             &self.game.transactions.attachment_query_scopes,
+            crate::game::side_ops::modapi::ModapiSideGameExt::side_attachment_codec_context(
+                self.game,
+            ),
             entity,
             (namespace, name),
         )

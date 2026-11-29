@@ -52,10 +52,9 @@ pub(crate) mod tests {
             sunrise_client_lib::audio::Audio, sunrise_gameplay_common::game::Options,
             sunrise_gameplay_common::game::Progress, sunrise_gameplay_common::game::execution_role,
         };
-        let root = std::path::PathBuf::from(
-            std::env::var_os("SUNRISE_TEST_RESOURCES")
-                .expect("set SUNRISE_TEST_RESOURCES to prepared resources"),
-        );
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+        ]);
         let settings = Settings::default();
         let mut gui = None;
         let mut loaded = load_resources(

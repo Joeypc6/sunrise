@@ -609,5 +609,12 @@ fn chunk_of(at: Vec3) -> ChunkKey {
     ((at.x.floor() as i32) >> 4, (at.z.floor() as i32) >> 4)
 }
 
+#[path = "general/hurt.rs"]
+mod hurt;
+
+#[cfg(test)]
+#[path = "general/hurt_tests.rs"]
+mod hurt_tests;
+
 #[path = "general/tick.rs"]
 mod tick;

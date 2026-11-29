@@ -1,5 +1,6 @@
 use crate::game::ClientGame;
 use mod_api::TransactionLifecycle;
+use sunrise_gameplay_common::game::Screen;
 use sunrise_gameplay_common::game::transactions::{
     After, ClosingPhase, JournaledPlayer, Kept, KeptPlayer, Level, Pos, StorageSettlement, entities,
 };
@@ -117,10 +118,8 @@ impl ClientGame<'_> {
                 .world
                 .set_stored(pos.0, pos.1, pos.2, block.state);
         }
-        for ((x, y, z), group) in level.connection_groups {
-            self.common
-                .world
-                .set_connection_group_stored(x, y, z, group);
+        for ((x, y, z), cell) in level.connection_groups {
+            self.common.world.set_connection_cell_stored(x, y, z, cell);
         }
         for (owner, kept) in level.players {
             if matches!(owner, JournaledPlayer::Local(_)) {
@@ -137,9 +136,22 @@ impl ClientGame<'_> {
         match after {
             After::Payload(payload) => payload.publish(),
             After::Packet(packet, owner) => self.publish_mod_packet(packet, owner),
+            After::ClientMenuClose { menu, prepared } => {
+                if self.client.screen == Screen::Inventory
+                    && self.native_client_menu_name(menu).is_some()
+                {
+                    if let Some(packet) = prepared {
+                        self.publish_mod_packet(packet, None);
+                    }
+                    self.clear_container_screen_state();
+                    self.remote_close_local();
+                    self.set_screen(Screen::Playing);
+                    self.capture(true);
+                }
+            }
             After::Block(_)
             | After::BulkBlocks(..)
-            | After::ConnectionGroup(..)
+            | After::ConnectionCell(..)
             | After::Changed(_)
             | After::ChangedWithoutHook(_)
             | After::ChangedHolder { .. } => {}

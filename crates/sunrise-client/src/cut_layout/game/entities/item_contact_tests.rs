@@ -493,7 +493,7 @@ fn tnt_cart_fall_dispatches_restitution_only_if_the_cart_survives() {
                                             assert!(
                                                 entity
                                                     .move_by(game, [0.0, -0.5, 0.0], cause)
-                                                    .is_some()
+                                                    .is_ok()
                                             );
                                         }
                                     }
@@ -632,7 +632,7 @@ impl BlockPart for StepProbe {
     ) {
         // A later inside write wins over the step; settle then drags this movement.
         event.run_after(mod_api::InsideEffect::Freeze, |view| {
-            view.set_velocity([0.5, 0.0, 0.0]);
+            view.set_delta_movement([0.5, 0.0, 0.0]);
         });
     }
 

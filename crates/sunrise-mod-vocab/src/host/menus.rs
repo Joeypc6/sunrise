@@ -17,6 +17,17 @@ pub trait MenusBackend {
     /// Container id (0 for the player's inventory menu).
     fn menu_container_id(&self, menu: MenuRef) -> Option<i32>;
     /// Side: both.
+    /// The opening token for this live menu. Returns `None` for a stale or removed menu,
+    /// the player's inventory menu (window 0), or a peer without menu-extra revision 3.
+    /// Send it with a typed play payload and resolve it against the sending player,
+    /// not a player supplied in the payload.
+    fn menu_opening(&self, menu: MenuRef) -> Option<MenuOpening>;
+    /// Side: server.
+    /// The authoritative `AbstractContainerMenu.stillValid` result for this menu's player.
+    /// Returns `None` for a stale, foreign, removed or unavailable menu. Evaluates the
+    /// same rules as the server's menu input handlers, without closing an invalid menu.
+    fn menu_still_valid(&self, menu: MenuRef) -> Option<bool>;
+    /// Side: both.
     /// Registry menu type (`AbstractContainerMenu.getType`): `Some(Some(id))` for a
     /// supported registry-backed menu (such as `minecraft:furnace`, `minecraft:generic_9x3`, or
     /// a mod's menu type); `Some(None)` for the player's inventory menu and, on a client, a mount's inventory,
@@ -198,6 +209,11 @@ pub trait MenusClientBackendMut {
     /// server is told (`ContainerClose`) and the screen goes. Refuses stale
     /// menus, non-client hosts and a menu whose screen is not open, such as
     /// the inventory menu while playing. A server closes a menu with `close_container`.
+    ///
+    /// Inside a client transaction, `true` accepts a close request for the current menu
+    /// instance. The packet and local close wait for the outermost commit; aborting or
+    /// replacing the menu discards the request. Canceling the packet does not cancel the
+    /// local close.
     fn menu_close(&mut self, menu: MenuRef) -> bool;
     /// Side: client.
     /// Press button `button` of the local player's open menu as a click on

@@ -514,11 +514,34 @@ fn server_players_initialize_on_join_and_new_respawn_but_not_rebind() {
 }
 
 #[cfg(feature = "client")]
-fn encode(n: &i32) -> Result<sunrise_core::nbt::Compound, mod_api::AttachmentError> {
-    Ok([("value".into(), Tag::Int(*n))].into())
+fn encode(
+    n: &i32,
+    _: &mod_api::CodecContext,
+) -> Result<Option<sunrise_core::nbt::Compound>, mod_api::AttachmentError> {
+    Ok(Some([("value".into(), Tag::Int(*n))].into()))
 }
 #[cfg(feature = "client")]
-fn decode(c: &sunrise_core::nbt::Compound) -> Result<i32, mod_api::AttachmentError> {
+fn decode(
+    c: &sunrise_core::nbt::Compound,
+    _: &mod_api::CodecContext,
+) -> Result<i32, mod_api::AttachmentError> {
+    match c.get(&"value".into()) {
+        Some(Tag::Int(n)) => Ok(*n),
+        _ => Err(mod_api::AttachmentError::Decode),
+    }
+}
+#[cfg(feature = "client")]
+fn encode_raw(
+    n: &i32,
+    _: sunrise_mod_runtime::attachments::CodecContext<'_>,
+) -> Result<Option<sunrise_core::nbt::Compound>, mod_api::AttachmentError> {
+    Ok(Some([("value".into(), Tag::Int(*n))].into()))
+}
+#[cfg(feature = "client")]
+fn decode_raw(
+    c: &sunrise_core::nbt::Compound,
+    _: sunrise_mod_runtime::attachments::CodecContext<'_>,
+) -> Result<i32, mod_api::AttachmentError> {
     match c.get(&"value".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(mod_api::AttachmentError::Decode),
@@ -683,7 +706,10 @@ fn player_construction_precedes_disk_load_and_clone() {
                     namespace: "constructing",
                     name: "saved",
                     default: || 0i32,
-                    codec: Some(mod_api::AttachmentCodec { encode, decode }),
+                    codec: Some(sunrise_mod_runtime::attachments::AttachmentCodec {
+                        encode: encode_raw,
+                        decode: decode_raw,
+                    }),
                     copy_on_death: false,
                     sync_codec: None,
                 };
@@ -691,7 +717,10 @@ fn player_construction_precedes_disk_load_and_clone() {
                     namespace: "constructing",
                     name: "copied",
                     default: || 0i32,
-                    codec: Some(mod_api::AttachmentCodec { encode, decode }),
+                    codec: Some(sunrise_mod_runtime::attachments::AttachmentCodec {
+                        encode: encode_raw,
+                        decode: decode_raw,
+                    }),
                     copy_on_death: true,
                     sync_codec: None,
                 };
@@ -701,7 +730,16 @@ fn player_construction_precedes_disk_load_and_clone() {
                 write_dat(
                     &playerdata::path(&game.server.world_root, 12),
                     Tag::compound([
-                        (ATTACHMENTS_KEY, Tag::Compound(saved.try_to_nbt().unwrap())),
+                        (
+                            ATTACHMENTS_KEY,
+                            Tag::Compound(
+                                saved
+                                    .try_to_nbt(
+                                        sunrise_mod_runtime::attachments::CodecContext::empty(),
+                                    )
+                                    .unwrap(),
+                            ),
+                        ),
                         ("XpLevel", Tag::Int(19)),
                     ]),
                 )
@@ -756,7 +794,10 @@ const SAVED_RAW: sunrise_mod_runtime::attachments::AttachmentType<i32> =
         namespace: "constructing",
         name: "saved",
         default: || 0,
-        codec: Some(mod_api::AttachmentCodec { encode, decode }),
+        codec: Some(sunrise_mod_runtime::attachments::AttachmentCodec {
+            encode: encode_raw,
+            decode: decode_raw,
+        }),
         copy_on_death: false,
         sync_codec: None,
     };
@@ -845,7 +886,11 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             if let Tag::Compound(c) = &mut pig {
                 c.insert(
                     sunrise_mod_runtime::attachments::ATTACHMENTS_KEY.into(),
-                    Tag::Compound(saved.try_to_nbt().unwrap()),
+                    Tag::Compound(
+                        saved
+                            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                            .unwrap(),
+                    ),
                 );
             }
             game.world.loaded_entities.push(((0, 0), vec![pig.into()]));
@@ -874,7 +919,11 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
             if let Tag::Compound(c) = &mut child {
                 c.insert(
                     sunrise_mod_runtime::attachments::ATTACHMENTS_KEY.into(),
-                    Tag::Compound(saved.try_to_nbt().unwrap()),
+                    Tag::Compound(
+                        saved
+                            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                            .unwrap(),
+                    ),
                 );
             }
             let ghost = game.load_mob(child.clone(), Some(id)).unwrap();
@@ -907,8 +956,8 @@ fn a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_b
                 &mut child,
                 ghost,
                 &game.entity_attachments,
-            )
-            .unwrap();
+                sunrise_mod_runtime::attachments::CodecContext::empty(),
+            );
             let child_state = game.take_transferred_entity_state(ghost);
             let parent_state = game.take_transferred_entity_state(id);
             game.persist.off_level.remove(&ghost);

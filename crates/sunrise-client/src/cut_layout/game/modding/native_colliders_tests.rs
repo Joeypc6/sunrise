@@ -123,8 +123,8 @@ fn a_collider_is_set_read_refused_saved_and_loaded() {
             &mut tag,
             id,
             &game.entity_attachments,
-        )
-        .unwrap();
+            sunrise_mod_runtime::attachments::CodecContext::empty(),
+        );
         assert!(tag.get(SAVE_KEY).is_some(), "the save holds the collider");
         let want = entity.collider(game);
         assert_eq!(entity.set_collider(game, None), Ok(()));
@@ -134,8 +134,8 @@ fn a_collider_is_set_read_refused_saved_and_loaded() {
             &mut cleared,
             id,
             &game.entity_attachments,
-        )
-        .unwrap();
+            sunrise_mod_runtime::attachments::CodecContext::empty(),
+        );
         assert!(cleared.get(SAVE_KEY).is_none(), "none is not saved");
         game.load_saved_collider(id, &tag);
         assert_eq!(entity.collider(game), want);

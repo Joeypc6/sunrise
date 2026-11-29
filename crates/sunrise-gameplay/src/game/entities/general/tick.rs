@@ -219,11 +219,20 @@ impl ServerGame<'_> {
             .contains(&id)
             && let Some(seat) = self.general_seat(id, false)
         {
+            use sunrise_gameplay_common::game::{
+                native_hooks::rider_position::GameHooks as _, seats_common::Seat,
+            };
+            let slot = self.common.entities.general.rows[index].type_slot;
             let mut at = 0;
-            while let Some(mob) = self.common.entities.mobs.get_mut(at) {
+            while let Some(mob) = self.common.entities.mobs.get(at) {
                 if !mob.removed && mob.extra.mount == Some(id) {
-                    seat.position_mob(mob);
                     let rider = mob.id;
+                    let position = self.rider_position_override(slot, id, rider);
+                    let mob = &mut self.common.entities.mobs[at];
+                    match position {
+                        Some(position) => Seat::place_mob(mob, position),
+                        None => seat.position_mob(mob),
+                    }
                     self.snap_mob_passengers(rider);
                 }
                 at += 1;
@@ -271,14 +280,27 @@ impl ServerGame<'_> {
             }
             return;
         }
-        // General entities lack a hurt Part, so only the fire timer changes here.
-        if row.base.fire_ticks > 0 {
-            row.base.fire_ticks = if general_type_catalog().fire_immune(row.type_slot) {
-                0
-            } else {
-                row.base.fire_ticks - 1
-            };
+        // `Entity.baseTick`: clear fire on immune types; otherwise hurt every twentieth
+        // tick outside lava, then count down the (possibly changed) remaining fire time.
+        let fire_ticks = row.base.fire_ticks;
+        if fire_ticks <= 0 {
+            return;
         }
+        if general_type_catalog().fire_immune(row.type_slot) {
+            row.base.fire_ticks = 0;
+            return;
+        }
+        if fire_ticks % 20 == 0 && !row.fluids.in_lava {
+            let source = sunrise_sim::health::HurtSource {
+                damage_type: "minecraft:on_fire",
+                causing: 0,
+                direct: 0,
+                position: None,
+                direct_type: None,
+            };
+            self.hurt_general_row_by(id, 1.0, source, false);
+        }
+        self.common.entities.general.rows[index].base.fire_ticks -= 1;
     }
 
     fn position_general_row(&mut self, index: usize) {

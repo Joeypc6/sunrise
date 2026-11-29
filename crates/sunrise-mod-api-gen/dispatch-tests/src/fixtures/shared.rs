@@ -837,6 +837,21 @@ impl EntityPart for Mod {
         assert_eq!(event.kind, "mymod:robot");
         self.calls.lock().unwrap().push(self.id);
     }
+    fn general_entity_hurt(&self, event: &mut GeneralEntityHurtEvent<'_>) {
+        assert_eq!(event.kind, "mymod:robot");
+        assert_eq!(
+            (event.source.damage_type, event.amount),
+            ("minecraft:arrow", 2.5)
+        );
+        self.calls.lock().unwrap().push(self.id);
+        // The first part answers and the second only asks for the game event.
+        if self.id == 1 {
+            event.accepted = true;
+            event.mark_requested = true;
+        } else {
+            event.damage_event_requested = true;
+        }
+    }
 }
 impl ItemPart for Mod {
     fn item_subscribed(&self) -> &'static [Option<HookId>] {

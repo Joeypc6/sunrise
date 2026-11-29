@@ -14,6 +14,15 @@ pub(super) struct Fixture {
     pub(super) registry: BlockRegistry,
     pub(super) behaviours: Behaviours,
 }
+pub(super) fn isolated_fixture() -> Fixture {
+    let root = crate::prepared_test_root::prepared_root(&[&["block-behaviours.json"]]);
+    let registry = data::load_registry(&root).expect("registry");
+    let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
+    Fixture {
+        registry,
+        behaviours,
+    }
+}
 pub(super) fn fixture() -> Option<&'static Fixture> {
     static FIXTURE: OnceLock<Option<Fixture>> = OnceLock::new();
     FIXTURE

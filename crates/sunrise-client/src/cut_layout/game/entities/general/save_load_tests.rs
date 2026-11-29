@@ -378,9 +378,7 @@ fn saved_chunk(game: &mut sunrise_gameplay::game::ServerGame<'_>, key: ChunkKey)
         HashMap::new();
     let mut keys = HashSet::new();
     keys.insert(key);
-    let mut failed = HashMap::new();
-    game.save_every_entity(&keys, &mut out, &mut failed, false);
-    assert!(failed.is_empty());
+    game.save_every_entity(&keys, &mut out, false);
     out.remove(&key)
         .unwrap_or_default()
         .into_iter()

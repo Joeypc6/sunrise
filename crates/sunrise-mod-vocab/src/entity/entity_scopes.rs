@@ -47,9 +47,9 @@ impl<'a> EntitySubjectView<'a> {
         let [x, y, z] = self.data.position();
         [x.floor() as i32, y.floor() as i32, z.floor() as i32]
     }
-    /// The entity's current velocity in blocks per tick.
-    pub fn velocity(&self) -> [f64; 3] {
-        self.data.velocity()
+    /// The entity's current velocity in blocks per tick (`Entity.getDeltaMovement`).
+    pub fn delta_movement(&self) -> [f64; 3] {
+        self.data.delta_movement()
     }
     /// The entity's yaw and pitch in degrees (`Entity.getYRot`, `getXRot`).
     pub fn rotation(&self) -> [f32; 2] {
@@ -60,9 +60,9 @@ impl<'a> EntitySubjectView<'a> {
         self.data.uuid()
     }
 
-    /// Set the entity's velocity in blocks per tick. Returns `false` if any component is non-finite.
-    pub fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
-        self.data.set_velocity(velocity)
+    /// Set the entity's velocity in blocks per tick (`Entity.setDeltaMovement`). Returns `false` if any component is non-finite.
+    pub fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
+        self.data.set_delta_movement(velocity)
     }
     /// Turn the entity to `yaw` and `pitch` in degrees; `pitch` wraps and clamps to `-90..=90`.
     /// Returns `false` if either angle is non-finite.
@@ -155,6 +155,19 @@ impl<'a> EntityServerScope<'a> {
             commit
         });
         crate::item::transaction::finish_scope(settled, result)
+    }
+}
+
+impl crate::GeneralEntityHurtEvent<'_> {
+    /// `Entity.markHurt`: the row's velocity is sent to clients with the next tracking pass,
+    /// as a vanilla entity class does after it moves itself in `hurtServer`.
+    pub fn mark_hurt(&mut self) {
+        self.mark_requested = true;
+    }
+    /// `Entity.gameEvent(GameEvent.ENTITY_DAMAGE)`: the row's position tells the vibration
+    /// listeners (sculk sensors and wardens) that an entity was damaged there.
+    pub fn damage_event(&mut self) {
+        self.damage_event_requested = true;
     }
 }
 
@@ -291,9 +304,9 @@ impl<'a> ItemEntitySubjectView<'a> {
         let [x, y, z] = self.data.position();
         [x.floor() as i32, y.floor() as i32, z.floor() as i32]
     }
-    /// The dropped item's velocity in blocks per tick.
-    pub fn velocity(&self) -> [f64; 3] {
-        self.data.velocity()
+    /// The dropped item's velocity in blocks per tick (`Entity.getDeltaMovement`).
+    pub fn delta_movement(&self) -> [f64; 3] {
+        self.data.delta_movement()
     }
     /// Lend the live item stack without copying components unless projected (`ItemEntity.getItem`).
     pub fn with_stack<R>(&self, f: impl FnOnce(ItemStackView<'_>) -> R) -> Option<R> {
@@ -350,9 +363,9 @@ impl<'a> ItemEntitySubjectView<'a> {
     pub fn set_target(&mut self, target: Option<u128>) -> bool {
         self.data.set_target(target)
     }
-    /// Set the dropped item's velocity in blocks per tick. Returns `false` if non-finite.
-    pub fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
-        self.data.set_velocity(velocity)
+    /// Set the dropped item's velocity in blocks per tick (`Entity.setDeltaMovement`). Returns `false` if non-finite.
+    pub fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
+        self.data.set_delta_movement(velocity)
     }
 }
 
@@ -454,10 +467,10 @@ impl<'a> ItemEntityServerScope<'a> {
 pub trait ResidentGeneralEntity {
     fn kind(&self) -> &str;
     fn position(&self) -> [f64; 3];
-    fn velocity(&self) -> [f64; 3];
+    fn delta_movement(&self) -> [f64; 3];
     fn rotation(&self) -> [f32; 2];
     fn uuid(&self) -> u128;
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool;
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool;
     fn set_rotation(&mut self, yaw: f32, pitch: f32) -> bool;
     fn reset_fall_distance(&mut self);
 }
@@ -514,7 +527,7 @@ pub trait EntityClientAccess {
 #[doc(hidden)]
 pub trait ResidentItemEntity {
     fn position(&self) -> [f64; 3];
-    fn velocity(&self) -> [f64; 3];
+    fn delta_movement(&self) -> [f64; 3];
     fn with_stack(&self, f: &mut dyn for<'a> FnMut(ItemStackView<'a>));
     fn pickup_delay(&self) -> i32;
     fn age(&self) -> i32;
@@ -523,7 +536,7 @@ pub trait ResidentItemEntity {
     fn set_stack(&mut self, stack: Option<ItemStack>) -> Result<bool, StackWriteError>;
     fn set_pickup_delay(&mut self, ticks: i32) -> bool;
     fn set_target(&mut self, target: Option<u128>) -> bool;
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool;
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool;
 }
 
 /// Engine backing for sequential dropped-item view and server Host loans.

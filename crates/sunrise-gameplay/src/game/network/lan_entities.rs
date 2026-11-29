@@ -601,9 +601,8 @@ impl ServerGame<'_> {
             let Some(host) = self.server.lan.as_ref() else {
                 return;
             };
-            if let Some(id) = host
-                .hub
-                .registry_id("minecraft:painting_variant", &p.variant)
+            if let Some(key) = p.variant.as_deref()
+                && let Some(id) = host.hub.registry_id("minecraft:painting_variant", key)
                 && id != 0
             {
                 let asset_id = p
@@ -616,13 +615,13 @@ impl ServerGame<'_> {
                             format!("minecraft:{a}")
                         }
                     })
-                    .unwrap_or_else(|| p.variant.to_string());
+                    .unwrap_or_else(|| key.to_owned());
                 e.meta.push((
                     9,
                     serializer::PAINTING_VARIANT,
                     Value::PaintingVariant(PaintingHolder::Reference {
                         id,
-                        name: p.variant.to_string(),
+                        name: key.to_owned(),
                         variant: PaintingVariant {
                             width: p.width,
                             height: p.height,
@@ -709,15 +708,18 @@ impl ServerGame<'_> {
     pub fn lan_entity_uuids(&mut self, states: &mut States) {
         // A bare state is never paired: its UUID is never read.
         for e in states.as_mut_slice().iter_mut().filter(|e| !e.bare) {
-            e.uuid = ints_uuid(self.uuid_for(e.id as u32));
+            let id = e.id as u32;
+            e.uuid = ints_uuid(self.uuid_for(id));
             if !self.common.persist.sync_body_position.is_empty() {
-                e.sync_position |= self
-                    .common
-                    .persist
-                    .sync_body_position
-                    .contains(&(e.id as u32));
+                e.sync_position |= self.common.persist.sync_body_position.contains(&id);
             }
-            if let Some(bits) = self.common.persist.forced_meta.get(&(e.id as u32)) {
+            if !self.common.persist.needs_sync_entities.is_empty() {
+                e.needs_sync |= self.common.persist.needs_sync_entities.contains(&id);
+            }
+            if !self.common.persist.sync_velocity_entities.is_empty() {
+                e.sync_velocity |= self.common.persist.sync_velocity_entities.contains(&id);
+            }
+            if let Some(bits) = self.common.persist.forced_meta.get(&id) {
                 e.forced_meta = *bits;
             }
         }
@@ -728,6 +730,8 @@ impl ServerGame<'_> {
     /// tracking pass are taken.
     pub(in crate::game::server_side) fn lan_syncs_looked(&mut self) {
         self.common.persist.sync_body_position.clear();
+        self.common.persist.needs_sync_entities.clear();
+        self.common.persist.sync_velocity_entities.clear();
         for m in &mut self.common.entities.mobs {
             m.needs_sync = false;
             m.sync_position = false;
@@ -811,6 +815,7 @@ impl ServerGame<'_> {
             let (p, v) = (row.position, row.velocity);
             e.position = [p.x, p.y, p.z];
             e.velocity = [v.x, v.y, v.z];
+            e.sync_velocity = self.common.persist.sync_velocity_entities.contains(&row.id);
             [e.yaw, e.pitch] = row.rotation;
             e.head_yaw = row.rotation[0];
             e.general = Some(catalog.tracking(row.type_slot));

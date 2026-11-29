@@ -20,8 +20,9 @@ fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
         return;
     }
     let mut resources = None;
-    let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(&mut game);
+    let mut fixture = crate::game::game_tests::tests::server_game(&mut resources);
+    let game = fixture.game_mut();
+    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(game);
     game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
         g.dimension = "minecraft:overworld".into();
         g.position = [0.5, 64.0, 0.5];

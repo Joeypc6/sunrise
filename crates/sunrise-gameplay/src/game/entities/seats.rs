@@ -7,6 +7,7 @@
 use super::Keys;
 use sunrise_core::geometry::Vec3;
 use sunrise_core::nbt::Tag;
+use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
 use sunrise_gameplay_common::game::seats_common::{Seat, could_accept_passenger};
 
 /// The box height of an entity Sunrise keeps as its compound, from its type's `EntityDimensions` (the
@@ -128,7 +129,14 @@ impl crate::game::ServerGame<'_> {
             self.get_off_seat();
             return None;
         }
-        let at = seat.player_seat();
+        use sunrise_gameplay_common::game::native_hooks::rider_position::GameHooks as _;
+        let at = self
+            .common
+            .general_row(vehicle)
+            .and_then(|row| {
+                self.rider_position_override(row.type_slot, vehicle, self.own_entity_id() as u32)
+            })
+            .unwrap_or_else(|| seat.player_seat());
         if let Some(p) = self.common.player.as_mut() {
             self.common.previous_position = p.position;
             p.position = at;

@@ -2897,7 +2897,7 @@ fn sub_page_switch_clears_mounted_widgets_and_refires_init_post() {
     #[mod_api::__subscriptions]
     impl Hooks for SubPageProbe {
         fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
-            if event.screen.id != "options" {
+            if !matches!(event.screen.id, "options" | "video_settings") {
                 return;
             }
             self.inits.fetch_add(1, Ordering::SeqCst);
@@ -2930,8 +2930,8 @@ fn sub_page_switch_clears_mounted_widgets_and_refires_init_post() {
             assert_eq!(inits.load(Ordering::SeqCst), 1);
             assert_eq!(drops.load(Ordering::SeqCst), 0);
 
-            // Switching OptionsUi sub-page keeps ScreenView.id == "options", yet clears
-            // mounted widgets and re-fires screen_init_post.
+            // Switching OptionsUi to Page::Video announces ScreenView.id == "video_settings",
+            // clears mounted widgets, and re-fires screen_init_post.
             game.client
                 .chat_ui
                 .options

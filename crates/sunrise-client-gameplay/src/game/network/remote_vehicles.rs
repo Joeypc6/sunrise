@@ -526,10 +526,16 @@ impl crate::game::ClientGame<'_> {
                                 at + glam::DVec3::new(delta.x, delta.y, delta.z)
                             })
                     });
+                let position = self.client.remote.as_ref().and_then(|remote| {
+                    self.remote_rider_position_override(id, remote.entity_id as u32)
+                });
                 if let Some(p) = self.common.player.as_mut() {
                     let scale = p.dimensions.width
                         / sunrise_sim::pose::Pose::Standing.dimensions(1.0).width;
-                    let (seat, previous) = generic_player_seat(at, before.unwrap_or(at), scale);
+                    let (seat, previous) = match position {
+                        Some(at) => (at, p.position),
+                        None => generic_player_seat(at, before.unwrap_or(at), scale),
+                    };
                     let previous = if before.is_some() {
                         previous
                     } else {

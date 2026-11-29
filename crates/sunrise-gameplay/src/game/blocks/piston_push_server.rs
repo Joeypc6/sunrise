@@ -13,24 +13,22 @@ use sunrise_gameplay_common::game::piston_push::{
 };
 use sunrise_level::collisions::{SceneCollisions, with_piston_noclip};
 use sunrise_sim::entity_rules::EntityRules;
-use sunrise_sim::join_seq::{JoinSeq, Joined};
+use sunrise_sim::join_seq::Joined;
 use sunrise_sim::motion::MotionWorld;
 use sunrise_world::{
-    entity_move::MoverType, level::data::PushReaction, move_gate::MoveGate,
-    piston_movement::PistonMovement, piston_push,
+    entity_move::MoverType, level::data::PushReaction, move_gate::MoveGate, piston_push,
 };
 
 impl crate::game::ServerGame<'_> {
     /// Server arm of [`Game::side_push_piston_entities`].
     pub(in crate::game) fn server_push_piston_entities(&mut self, pushes: Vec<Push>) {
-        let mut accumulators = std::collections::HashMap::new();
         let mut pricked = Vec::new();
         let index = self.common.build_piston_index();
         let steps = self.push_step_heights();
         let targets = self.piston_push_targets(&pushes, &steps);
         for push in pushes {
             let pos = push.0;
-            self.push_for_piston(push, &targets, &steps, &mut accumulators, &mut pricked);
+            self.push_for_piston(push, &targets, &steps, &mut pricked);
             self.common.advance_piston_collision(pos, &index);
         }
         self.hurt_cactus_pricked_vehicles(pricked);
@@ -465,7 +463,6 @@ impl crate::game::ServerGame<'_> {
                 body.on_ground,
                 movement,
                 direction,
-                &mut std::collections::HashMap::new(),
                 &mut pricked,
             );
             self.hurt_cactus_pricked_vehicles(pricked);
@@ -494,7 +491,6 @@ impl crate::game::ServerGame<'_> {
         (pos, piston, new_progress): Push,
         targets: &[PushTarget],
         steps: &StepHeights,
-        accumulators: &mut std::collections::HashMap<(u32, JoinSeq), PistonMovement>,
         pricked: &mut Vec<u32>,
     ) {
         let delta_progress = f64::from(new_progress - piston.progress);
@@ -582,7 +578,6 @@ impl crate::game::ServerGame<'_> {
                     body.on_ground,
                     step.scale(amount),
                     movement,
-                    accumulators,
                     pricked,
                 );
                 if !piston.extending
@@ -605,7 +600,6 @@ impl crate::game::ServerGame<'_> {
                         after.on_ground,
                         back.scale(fix),
                         movement,
-                        accumulators,
                         pricked,
                     );
                 }
@@ -637,7 +631,6 @@ impl crate::game::ServerGame<'_> {
                         body.on_ground,
                         piston_push::step_vector(movement).scale(delta_progress),
                         movement,
-                        accumulators,
                         pricked,
                     );
                 }
@@ -800,7 +793,6 @@ impl crate::game::ServerGame<'_> {
         on_ground: bool,
         movement: Vec3,
         piston_direction: Direction,
-        accumulators: &mut std::collections::HashMap<(u32, JoinSeq), PistonMovement>,
         pricked: &mut Vec<u32>,
     ) {
         let cause = MoverType::Piston;
@@ -825,7 +817,7 @@ impl crate::game::ServerGame<'_> {
             return;
         }
         let movement = gate.delta();
-        let Some(limited) = self.limit_piston(target, movement, accumulators) else {
+        let Some(limited) = self.limit_piston(target, movement) else {
             return;
         };
         if limited == Vec3::ZERO {
@@ -937,22 +929,19 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         target: MoveWho,
         movement: Vec3,
-        accumulators: &mut std::collections::HashMap<(u32, JoinSeq), PistonMovement>,
     ) -> Option<Vec3> {
-        let time = self.common.world.game_time;
-        let limit = |state: &mut PistonMovement| state.limit(movement, || Ok::<i64, ()>(time)).ok();
         match target {
             MoveWho::Guest(conn) => {
+                let time = self.common.world.game_time;
                 let host = self.server.lan.as_mut()?;
-                limit(&mut host.hub.guests.motion_mut(conn)?.piston)
+                host.hub
+                    .guests
+                    .motion_mut(conn)?
+                    .piston
+                    .limit(movement, || Ok::<i64, ()>(time))
+                    .ok()
             }
-            MoveWho::Entity(EntityHandle::Mob(i)) => {
-                limit(&mut self.common.entities.mobs[i].piston)
-            }
-            MoveWho::Entity(handle) => {
-                let key = with_entity!(self, handle, entity => (entity.id(), entity.join_seq()));
-                limit(accumulators.entry(key).or_default())
-            }
+            MoveWho::Entity(handle) => self.common.limit_listed_piston(handle, movement),
             MoveWho::Player => unreachable!("local player limits its own move"),
         }
     }

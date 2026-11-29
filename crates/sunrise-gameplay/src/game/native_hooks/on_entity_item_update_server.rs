@@ -85,7 +85,7 @@ impl mod_api::ResidentItemEntity for ResidentDroppedItem<'_, '_> {
         let p = self.game.entities.dropped[self.index].position;
         [p.x, p.y, p.z]
     }
-    fn velocity(&self) -> [f64; 3] {
+    fn delta_movement(&self) -> [f64; 3] {
         let v = self.game.entities.dropped[self.index].velocity;
         [v.x, v.y, v.z]
     }
@@ -132,7 +132,7 @@ impl mod_api::ResidentItemEntity for ResidentDroppedItem<'_, '_> {
         );
         true
     }
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }

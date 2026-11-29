@@ -404,8 +404,9 @@ down. Its parts answer `BlockPart::light_emission` with the light a cell emits, 
 what a cell emits without an answer. The game asks on the thread that owns the level, the server's and each
 client's, as a chunk holding the block comes in and as an edit sets it, and keeps the answer until the cell's state
 changes; the light engine never asks on its own. A part whose answer reads more than the state (the block below
-it) calls `LevelRef::check_light(host, pos)` when that changes (`LevelLightEngine.checkBlock`): the server asks
-again and relights, and clients ask their own parts again as its light update reaches them. The flag is per block,
+it, or synced block-entity data) calls `LevelRef::check_light(host, pos)` when that changes (`LevelLightEngine.checkBlock`),
+on either side: on a server it asks again and relights (and clients ask their own parts again as its light update reaches
+them), and on a client it asks again and relights locally without sending anything to the server. The flag is per block,
 as it sits on the block's row: every state of the block is asked, so a block with only some states that vary pays
 the ask for all of them. Light that depends only on the state needs no part: use `light` or `state_light`.
 

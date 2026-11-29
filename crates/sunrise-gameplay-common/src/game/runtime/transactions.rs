@@ -45,6 +45,7 @@ use sunrise_items::equipment::Equipment;
 use sunrise_items::items::ItemStack;
 use sunrise_level::{
     block_entities::BlockEntityIdentity,
+    chunk::{CellEdit, ConnectionCell},
     effects::EffectInstance,
     world::{BlockEntityExtras, ModifiedChunks, World},
 };
@@ -141,6 +142,8 @@ pub struct OpenTransactions {
     /// kept in sync with open transaction frames so mutations roll back on abort.
     pub(in crate::game) retained_original_attachments:
         Vec<std::sync::Arc<std::sync::Mutex<super::player_state::OriginalAttachmentSlot>>>,
+    /// Root-commit queue for mod-owned [`mod_api::SnapshotJournal`] participants.
+    pub snapshot_journals: mod_api::__private::SnapshotJournalCoordinator,
     #[cfg(any(test, feature = "test-support"))]
     pub trace: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
@@ -475,9 +478,9 @@ pub struct Level {
     /// Each block's original state and the combined update flags of its writes.
     pub blocks: HashMap<Pos, KeptBlock>,
     pub capture_placement: bool,
-    /// Each cell's original connection group before this transaction first changed it, used for
+    /// Each position's original connection cell before this transaction first changed it, used for
     /// silent rollback on abort and pre-replay restoration on root commit.
-    pub connection_groups: HashMap<Pos, Option<u64>>,
+    pub connection_groups: HashMap<Pos, ConnectionCell>,
     /// Level.random in this frame's own dimension before its first draw.
     pub level_random: Option<LegacyRandom>,
     /// Other levels drawn from at this depth. Only those draws allocate a map entry.
@@ -579,6 +582,8 @@ pub struct Level {
     /// The entities taken for a transfer whose arrival is not adopted yet, by source id, each
     /// with the slot its arrival reads an abort's way back from.
     pub in_flight: HashMap<u32, entities::ArrivalRollback>,
+    /// Mod-owned [`mod_api::SnapshotJournal`] participants enlisted at this depth.
+    pub snapshot_journals: mod_api::__private::SnapshotJournalFrame,
 }
 
 /// A slot's stack before a transaction first wrote it, and the generation of the block entity
@@ -824,6 +829,11 @@ pub enum After {
         sunrise_sim::raw_payloads::queued_writer::PreparedPacket,
         Option<&'static str>,
     ),
+    /// Close only the client menu this request addressed, even if its window id was reused.
+    ClientMenuClose {
+        menu: mod_api::MenuRef,
+        prepared: Option<sunrise_sim::raw_payloads::queued_writer::PreparedPacket>,
+    },
     Composter(super::composter_data::Effects),
     DispenseEvent(i32, Pos, i32),
     /// A mod's world pickup or placement of fluid, its block already set: what is left of it
@@ -889,9 +899,9 @@ pub enum After {
         Vec<[i32; 3]>,
         StrictBlockSteps,
     ),
-    /// An explicit `LevelRef::set_connection_group` write, replayed in order with block writes at
+    /// An explicit `LevelRef::set_connection_group` or `set_appearance` write, replayed in order with block writes at
     /// the root commit so cross-position cascades (e.g. popping a supported block) clear it.
-    ConnectionGroup(Pos, Option<u64>),
+    ConnectionCell(Pos, CellEdit),
     /// A validated level write host effect; never published on abort.
     LevelWrite(Box<super::journal_level_effects::PendingWrite>),
     PlacementEffect(Box<sunrise_world::level::ticks::PlacementEffect>),
@@ -971,7 +981,7 @@ impl After {
             self,
             Self::Block(_)
                 | Self::BulkBlocks(..)
-                | Self::ConnectionGroup(..)
+                | Self::ConnectionCell(..)
                 | Self::BlockEntityRemoved(_)
                 | Self::DispenseEvent(..)
                 | Self::Changed(_)
@@ -1063,8 +1073,8 @@ impl Level {
             });
     }
 
-    pub fn keep_connection_group(&mut self, pos: Pos, group: Option<u64>) {
-        self.connection_groups.entry(pos).or_insert(group);
+    pub fn keep_connection_cell(&mut self, pos: Pos, cell: ConnectionCell) {
+        self.connection_groups.entry(pos).or_insert(cell);
     }
 
     pub fn merge_level_writes(&mut self, child: &mut Self) {
@@ -1072,8 +1082,8 @@ impl Level {
         for (pos, biome) in std::mem::take(&mut child.biomes) {
             self.biomes.entry(pos).or_insert(biome);
         }
-        for (pos, group) in std::mem::take(&mut child.connection_groups) {
-            self.keep_connection_group(pos, group);
+        for (pos, cell) in std::mem::take(&mut child.connection_groups) {
+            self.keep_connection_cell(pos, cell);
         }
         // Slots before whole entities: a slot the outer transaction already kept the
         // whole entity of is older there, but one kept whole only by this child is not,
@@ -1649,26 +1659,26 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             }
         }
     }
-    /// Set or clear a connection group at `pos`. Inside an open Host transaction, writes
-    /// storage quietly, records the prior group so abort restores it silently, and defers
+    /// Set or clear a connection group or appearance at `pos`. Inside an open Host transaction, writes
+    /// storage quietly, records the prior cell so abort restores it silently, and defers
     /// remesh + client sync to root commit. Returns `false` if unloaded, out of height, or
     /// unchanged.
-    fn journal_set_connection_group(&mut self, pos: [i32; 3], group: Option<u64>) -> bool {
+    fn journal_edit_connection_cell(&mut self, pos: [i32; 3], edit: CellEdit) -> bool {
         let common = self.common_mut();
         let dim = common.dim;
         let Some(level) = entities::open_in(&mut common.transactions, dim) else {
             return common
                 .world
-                .set_connection_group(pos[0], pos[1], pos[2], group, true);
+                .edit_connection_cell(pos[0], pos[1], pos[2], edit, true);
         };
         let key = (pos[0], pos[1], pos[2]);
-        let old = common.world.connection_group(pos[0], pos[1], pos[2]);
+        let old = common.world.connection_cell(pos[0], pos[1], pos[2]);
         let changed = common
             .world
-            .set_connection_group_stored(pos[0], pos[1], pos[2], group);
+            .edit_connection_cell_stored(pos[0], pos[1], pos[2], edit);
         if changed {
-            level.keep_connection_group(key, old);
-            level.after.push(After::ConnectionGroup(key, group));
+            level.keep_connection_cell(key, old);
+            level.after.push(After::ConnectionCell(key, edit));
         }
         changed
     }
@@ -1700,13 +1710,16 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
         // Mirror live `chunk_set_block_state`: replacing the block with one that does not keep
         // connection groups clears any tentative group at `pos`, while compatible state changes
         // preserve it.
-        let old_group = clears_group
-            .then(|| common.world.connection_group(pos[0], pos[1], pos[2]))
-            .flatten();
-        if old_group.is_some() {
-            let _ = common
-                .world
-                .set_connection_group_stored(pos[0], pos[1], pos[2], None);
+        let old_cell = clears_group
+            .then(|| common.world.connection_cell(pos[0], pos[1], pos[2]))
+            .filter(|cell| !cell.is_empty());
+        if old_cell.is_some() {
+            common.world.set_connection_cell_stored(
+                pos[0],
+                pos[1],
+                pos[2],
+                ConnectionCell::default(),
+            );
         }
         let block = level.blocks.entry(key).or_insert(KeptBlock {
             state: old,
@@ -1724,8 +1737,8 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
         replay.flags = merge_block_update_flags(replay.flags, flags);
         replay.level_host = level_host;
         replay.clear_connection_group |= clears_group;
-        if old_group.is_some() {
-            level.keep_connection_group(key, old_group);
+        if let Some(cell) = old_cell {
+            level.keep_connection_cell(key, cell);
         }
         level.after.push(After::Block(BlockStep {
             pos: key,

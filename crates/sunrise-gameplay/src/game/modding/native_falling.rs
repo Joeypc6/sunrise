@@ -424,7 +424,7 @@ mod tests {
                         Some("minecraft:falling_block")
                     );
                     assert_eq!(game.entity_position(thrown), Some([1.5, 70.0, 2.5]));
-                    assert_eq!(game.entity_velocity(thrown), Some([0.5, 9.0, -9.0]));
+                    assert_eq!(game.entity_delta_movement(thrown), Some([0.5, 9.0, -9.0]));
                     let block = game
                         .entities
                         .falling
@@ -789,7 +789,7 @@ mod tests {
                     assert!(game.entity_teleport_to(hidden, moved_pos, None));
                     // Teleport follows /tp and can replace velocity; set the expected live
                     // motion through the same handle before saving the moved entity.
-                    assert!(hidden.set_velocity(game, velocity));
+                    assert!(hidden.set_delta_movement(game, velocity).is_ok());
                     assert!(discarded.discard(game));
                     game.save_entities(false).unwrap();
                     game.server.save.0.flush().unwrap();

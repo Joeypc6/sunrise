@@ -4181,7 +4181,11 @@ def check_bed_occupied(host, guest, out):
 def check_sleep_reload(host, guest, out):
     """LivingEntity's sleeping_pos is saved: a villager asleep in its bed when the host saves and quits
     is still asleep in it, its bed still occupied, when the world opens again; the bed the guest slept
-    in is saved free (ServerPlayer.disconnect gets every player up before the last save)."""
+    in is saved free (ServerPlayer.disconnect gets every player up before the last save).
+
+    The villager is given its bed alone: the guest's is placed only once the villager sleeps, so the
+    villager's choice of bed (any free one it finds) can't take the guest's. Each bed's state is read
+    on the guest once its block update has come in, not in the same instant as the server's answer."""
     guest('command', command='gamemode survival')
     host('command', command='time set midnight')
     gx, gy, gz = (int(v // 1) for v in pos_of(guest))
@@ -4189,24 +4193,30 @@ def check_sleep_reload(host, guest, out):
     guest('command', command=f'fill {x - 3} {gy - 1} {z - 2} {x + 4} {gy - 1} {z + 6} minecraft:stone')
     guest('command', command=f'fill {x - 3} {gy} {z - 2} {x + 4} {gy + 3} {z + 6} minecraft:air')
     villager_bed = bed_at(guest, (x, gy, z))
-    guest_bed = bed_at(guest, (x, gy, z + 4))
+    guest_bed = [x + 1, gy, z + 4]
     guest('command', command=f'summon minecraft:villager {x - 1.5} {gy} {z + 1.5}')
     sleeping_pos = lambda: host('command', command='data get entity @e[type=minecraft:villager,limit=1,sort=nearest] '
                                                    'sleeping_pos')
     seen = {}
     try:
-        for _ in range(90):
+        # A villager finds and reaches a bed in its own time (its bed search runs now and then): up to four
+        # minutes of game time.
+        for _ in range(240):
             seen['villager_asleep'] = sleeping_pos()
             if str(villager_bed[0]) in json.dumps(seen['villager_asleep']):
                 break
             guest.wait(20)
-        seen['villager_bed'] = state_of(guest, villager_bed, 'occupied')
+        seen['villager_bed'] = wait_state(guest, villager_bed, 'occupied', 'true', 100)
+        bed_at(guest, (x, gy, z + 4))
         guest('command', command=f'tp @s {x + 0.5} {gy} {z + 5.5}')
         guest.wait(10)
         guest.raw('interact', *guest_bed)
-        guest.wait(10)
-        seen['guest_asleep'] = guest('state').get('sleeping')
-        seen['guest_bed'] = state_of(guest, guest_bed, 'occupied')
+        for _ in range(10):
+            seen['guest_asleep'] = guest('state').get('sleeping')
+            if seen['guest_asleep'] == guest_bed:
+                break
+            guest.wait(10)
+        seen['guest_bed'] = wait_state(guest, guest_bed, 'occupied', 'true', 100)
         host.raw('disconnect')
         for attempt in range(60):
             time.sleep(1)

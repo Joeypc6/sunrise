@@ -38,7 +38,11 @@ impl Seat {
 
     pub fn position_mob(&self, mob: &mut sunrise_sim::mobs::Mob) {
         let offset = sunrise_sim::mobs::riders::vehicle_attachment(mob, self.width);
-        sunrise_sim::mobs::living::teleports::snap_to(mob, self.passenger_position(offset));
+        Self::place_mob(mob, self.passenger_position(offset));
+    }
+
+    pub fn place_mob(mob: &mut sunrise_sim::mobs::Mob, at: Vec3) {
+        sunrise_sim::mobs::living::teleports::snap_to(mob, at);
         mob.velocity = Vec3::ZERO;
         mob.fall_distance = 0.0;
         mob.ground.on_ground = false;

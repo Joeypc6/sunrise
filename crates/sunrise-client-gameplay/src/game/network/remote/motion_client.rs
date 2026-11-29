@@ -619,38 +619,19 @@ impl crate::game::ClientGame<'_> {
         self.turn_remote_projectile(id, rotation);
     }
 
-    /// `Entity.moveOrInterpolateTo` for a client mod (`EntityRef::interpolate_to`):
-    /// routes to the family's own interpolation handler, falling back to a direct
-    /// set for families without one. Refuses bodies the client simulates
-    /// (`Entity.canSimulateMovement`), non-finite inputs, stale handles and
-    /// server-side calls.
-    pub(in crate::game) fn entity_interpolate_to(
-        &mut self,
-        entity: mod_api::EntityRef,
-        position: [f64; 3],
-        rotation: Option<[f32; 2]>,
-    ) -> bool {
-        if !position.iter().all(|v| v.is_finite())
-            || rotation.is_some_and(|[yaw, pitch]| !yaw.is_finite() || !pitch.is_finite())
-        {
-            return false;
-        }
-        if self.common.is_logical_server() {
-            return false;
-        }
-        let Ok((remote, id)) = self.native_client_entity_context(entity) else {
+    /// Vanilla `Entity.canSimulateMovement` on a client: the local player, a vehicle the local
+    /// player is driving (`AUTHORITATIVE_SIDE`), and every `SERVER_AND_CLIENT` body (items,
+    /// experience orbs, primed TNT, falling blocks, projectiles, tridents, rockets, fishing
+    /// hooks, thrown potions, and a dying ender dragon).
+    pub(in crate::game) fn client_can_simulate_movement(&self, entity_id: u32) -> bool {
+        let id = entity_id as i32;
+        let Some(remote) = self.client.remote.as_ref() else {
             return false;
         };
-        let entity_id = entity.id();
-        if id == remote.entity_id || self.resident_dragon_part(entity_id).is_some() {
-            return false;
+        if id == remote.entity_id {
+            return true;
         }
-        if remote.tracked_entity(id).is_none() {
-            return false;
-        }
-        // Vanilla `Entity.canSimulateMovement`: refuse vehicles driven by the
-        // local player (`AUTHORITATIVE_SIDE`) and every `SERVER_AND_CLIENT` body.
-        let simulated = self.driven_mount().is_some_and(|m| m.id == entity_id)
+        self.driven_mount().is_some_and(|m| m.id == entity_id)
             || self.controls_boat(entity_id)
             || self
                 .common
@@ -697,8 +678,36 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dragon
                 .as_ref()
-                .is_some_and(|d| d.id == entity_id && (d.death_time > 0 || !d.alive()));
-        if simulated {
+                .is_some_and(|d| d.id == entity_id && (d.death_time > 0 || !d.alive()))
+    }
+
+    /// `Entity.moveOrInterpolateTo` for a client mod (`EntityRef::interpolate_to`):
+    /// routes to the family's own interpolation handler, falling back to a direct
+    /// set for families without one. Refuses bodies the client simulates
+    /// (`Entity.canSimulateMovement`), non-finite inputs, stale handles and
+    /// server-side calls.
+    pub(in crate::game) fn entity_interpolate_to(
+        &mut self,
+        entity: mod_api::EntityRef,
+        position: [f64; 3],
+        rotation: Option<[f32; 2]>,
+    ) -> bool {
+        if !position.iter().all(|v| v.is_finite())
+            || rotation.is_some_and(|[yaw, pitch]| !yaw.is_finite() || !pitch.is_finite())
+        {
+            return false;
+        }
+        if self.common.is_logical_server() {
+            return false;
+        }
+        let Ok((remote, id)) = self.native_client_entity_context(entity) else {
+            return false;
+        };
+        let entity_id = entity.id();
+        if self.resident_dragon_part(entity_id).is_some()
+            || self.client_can_simulate_movement(entity_id)
+            || remote.tracked_entity(id).is_none()
+        {
             return false;
         }
         let on_ground = self.entity_on_ground(entity).unwrap_or(false);

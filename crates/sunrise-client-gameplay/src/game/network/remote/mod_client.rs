@@ -760,14 +760,72 @@ impl crate::game::ClientGame<'_> {
                 .into());
             }
         }
+        let next_effective = if let Some(remote) = self.client.remote.as_ref()
+            && (registry == "minecraft:block" || registry == "minecraft:block_transformer")
+        {
+            let base = remote
+                .client_base_transformers
+                .clone()
+                .unwrap_or_else(|| self.common.res.transformers());
+            Some(
+                self.build_client_effective_transformers(&base, |reg, map_id| {
+                    if reg == registry {
+                        maps.get(map_id).map(Vec::as_slice)
+                    } else {
+                        remote.client_data_maps.entries(reg, map_id).ok()
+                    }
+                })
+                .map_err(|error| {
+                    DetailedPacketError(format!(
+                        "Failed to handle registry data map sync for {registry}: {error}"
+                    ))
+                })?,
+            )
+        } else {
+            None
+        };
         if let Some(remote) = &mut self.client.remote {
             remote
                 .client_data_maps
                 .replace_registry(registry.clone(), maps);
             remote.client_data_maps_received = true;
+            if let Some(effective) = next_effective {
+                remote.client_effective_transformers = Some(effective);
+            }
         }
         self.native_data_maps_updated(&registry, mod_api::DataMapsUpdateCause::ClientSync);
         Ok(())
+    }
+
+    /// Build client-side effective transformers from `base` and synced transform / oxidizable /
+    /// waxable data-map rows via the shared `sunrise_sim::block_transform` precedence assembler.
+    pub(in crate::game::client_side) fn build_client_effective_transformers<'rows>(
+        &self,
+        base: &Arc<sunrise_sim::block_transform::Transformers>,
+        lookup: impl Fn(&str, &str) -> Option<&'rows [(String, sunrise_core::nbt::Tag)]>,
+    ) -> Result<Arc<sunrise_sim::block_transform::Transformers>> {
+        let block_table = &self.common.res.behaviours().table;
+        let block_tags = &self.items().block_tags;
+        let extra = sunrise_sim::block_transform::build_extra_from_synced_maps(
+            lookup(
+                "minecraft:block_transformer",
+                "neoforge:block_transform_appenders",
+            ),
+            lookup("minecraft:block", "neoforge:oxidizables"),
+            lookup("minecraft:block", "neoforge:waxables"),
+            lookup("minecraft:block", "neoforge:transformables"),
+            self.common.pack.assets.registry,
+            Some(block_tags),
+            |name| {
+                block_table
+                    .block_by_name(name)
+                    .map_or(u32::MAX, |id| u32::from(id.0))
+            },
+        )
+        .map_err(DetailedPacketError)?;
+        Ok(Arc::new(
+            (**base).clone().with_extra(extra, Some(block_tags)),
+        ))
     }
     /// One vanilla active cache: `(2 * (max(2, client_view_distance) + 3) + 1)^2` columns
     /// (`ClientChunkCache.calculateStorageRange`), times the active dimension's sections,
@@ -1104,11 +1162,11 @@ impl crate::game::ClientGame<'_> {
         let Some(stack) = self.to_stack(stack) else {
             return;
         };
-        let pending = self
-            .client
-            .remote
-            .as_mut()
-            .and_then(|r| r.pending_items.remove(&id));
+        let pending = self.client.remote.as_mut().and_then(|r| {
+            let pending = r.pending_items.remove(&id)?;
+            // NoGravity may have arrived before the stack made the item body.
+            Some((pending, r.entities.get(&id)?.no_gravity))
+        });
         if let Some(item) = self
             .common
             .entities
@@ -1119,12 +1177,14 @@ impl crate::game::ClientGame<'_> {
             item.stack = stack;
             return;
         }
-        let Some(PendingItem {
-            join,
-            position: [x, y, z],
-            velocity,
+        let Some((
+            PendingItem {
+                join,
+                position: [x, y, z],
+                velocity,
+            },
             no_gravity,
-        }) = pending
+        )) = pending
         else {
             return;
         };

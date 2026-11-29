@@ -333,7 +333,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                                             );
                                             assert!(view.set_pickup_delay(7));
                                             assert!(view.set_target(Some(8)));
-                                            assert!(view.set_velocity([9.0; 3]));
+                                            assert!(view.set_delta_movement([9.0; 3]));
                                             STACK_PROJECTIONS.set(0);
                                             assert_eq!(
                                                 view.with_stack(|stack| stack.count()),

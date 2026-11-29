@@ -128,7 +128,7 @@ impl<'g> DatapackValuesSide<'g> for ClientGame<'g> {
 impl ClientGame<'_> {
     /// Re-decode every vanilla value in `received` against the client's current registries and
     /// tags, returning the bound set and its live value table without mutating `self.client.remote`.
-    fn bind_client_datapack_set(
+    pub(in crate::game) fn bind_client_datapack_set(
         &self,
         received: &mod_api::DatapackRegistrySet,
     ) -> sunrise_game_data::Result<(

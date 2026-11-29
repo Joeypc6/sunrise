@@ -290,6 +290,10 @@ fn mod_entries(resources: &Path, dir: &str, entries: &mut Vec<((String, String),
 struct Entries {
     names: Vec<String>,
     data: Vec<Tag>,
+    /// Optional per-entry NBT sent to `ConnectionType::Sunrise` peers (preserving custom
+    /// holder-set objects for client-side re-binding), while `data` carries vanilla-readable
+    /// resolved holders for `ConnectionType::Other` peers.
+    sunrise_data: Option<Vec<Tag>>,
     /// The entry comes from a world's data pack, which no client knows, so
     /// its data is always sent.
     from_pack: Vec<bool>,
@@ -313,6 +317,7 @@ impl FrozenDamage {
         Self(Entries {
             names: definitions.iter().map(|d| d.name.clone()).collect(),
             data: definitions.iter().map(|d| d.to_nbt()).collect(),
+            sunrise_data: None,
             from_pack: definitions
                 .iter()
                 .map(|d| !d.name.starts_with("minecraft:") || packed.contains(d.name.as_str()))
@@ -868,6 +873,7 @@ impl SyncData {
                                 .map_err(|error| format!("biome {name}: {error}"))
                         })
                         .collect::<Result<_, _>>()?,
+                    sunrise_data: None,
                     from_pack: names
                         .iter()
                         .map(|&name| table.pack_file(name).is_some() || modified.contains(name))
@@ -963,12 +969,27 @@ impl SyncData {
             let mut e = Entries {
                 names: Vec::new(),
                 data: Vec::new(),
+                sunrise_data: None,
                 from_pack: Vec::new(),
             };
+            let mut has_sunrise_override = false;
+            let mut sunrise_tags = Vec::new();
             for ((ns, p), v, from_pack) in entries {
+                if *key == "minecraft:enchantment"
+                    && let Some(packed) = &packed
+                    && let Some(raw_tag) = packed.sunrise_enchantment_nbt(&(ns.clone(), p.clone()))
+                {
+                    has_sunrise_override = true;
+                    sunrise_tags.push(raw_tag);
+                } else {
+                    sunrise_tags.push(v.clone());
+                }
                 e.names.push(format!("{ns}:{p}"));
                 e.data.push(v);
                 e.from_pack.push(from_pack);
+            }
+            if has_sunrise_override {
+                e.sunrise_data = Some(sunrise_tags);
             }
             dynamic.registries.insert(
                 (*key).to_owned(),
@@ -999,6 +1020,7 @@ impl SyncData {
                 Entries {
                     names,
                     data,
+                    sunrise_data: None,
                     from_pack,
                 },
             ));
@@ -1207,29 +1229,48 @@ impl SyncData {
     /// world's data packs changed (`levels`) even when it knows the vanilla
     /// pack.
     pub fn registry_packets(&self, known_pack: bool, levels: &LevelShapes) -> Vec<RegistryData> {
+        self.registry_packets_for_peer(known_pack, levels, false)
+    }
+
+    /// Like [`Self::registry_packets`], selecting the preserved custom holder-set object NBT for
+    /// `ConnectionType::Sunrise` peers (`sunrise_peer == true`) and vanilla-readable resolved
+    /// holders for `ConnectionType::Other` peers (`sunrise_peer == false`).
+    pub fn registry_packets_for_peer(
+        &self,
+        known_pack: bool,
+        levels: &LevelShapes,
+        sunrise_peer: bool,
+    ) -> Vec<RegistryData> {
         self.registries
             .iter()
-            .map(|(key, e)| RegistryData {
-                registry: key.clone(),
-                entries: e
-                    .names
-                    .iter()
-                    .zip(&e.data)
-                    .zip(&e.from_pack)
-                    .map(|((name, data), &from_pack)| {
-                        let changed = (key == "minecraft:dimension_type")
-                            .then(|| changed_dimension_type(name, data, levels))
-                            .flatten();
-                        RegistryEntry {
-                            id: name.clone(),
-                            data: match changed {
-                                Some(changed) => Some(changed),
-                                None if known_pack && !from_pack => None,
-                                None => Some(data.clone()),
-                            },
-                        }
-                    })
-                    .collect(),
+            .map(|(key, e)| {
+                let data_slice = if sunrise_peer {
+                    e.sunrise_data.as_deref().unwrap_or(&e.data)
+                } else {
+                    &e.data
+                };
+                RegistryData {
+                    registry: key.clone(),
+                    entries: e
+                        .names
+                        .iter()
+                        .zip(data_slice)
+                        .zip(&e.from_pack)
+                        .map(|((name, data), &from_pack)| {
+                            let changed = (key == "minecraft:dimension_type")
+                                .then(|| changed_dimension_type(name, data, levels))
+                                .flatten();
+                            RegistryEntry {
+                                id: name.clone(),
+                                data: match changed {
+                                    Some(changed) => Some(changed),
+                                    None if known_pack && !from_pack => None,
+                                    None => Some(data.clone()),
+                                },
+                            }
+                        })
+                        .collect(),
+                }
             })
             .collect()
     }
@@ -2044,6 +2085,7 @@ mod tests {
             Entries {
                 names: names.clone(),
                 data: found.iter().map(|(_, value, _)| value.clone()).collect(),
+                sunrise_data: None,
                 from_pack: found.iter().map(|(_, _, packed)| *packed).collect(),
             },
         ));
@@ -2730,6 +2772,7 @@ mod tests {
             Entries {
                 names: vec!["minecraft:quick_actions".into(), "test:menu".into()],
                 data: vec![json_to_nbt(&serde_json::json!({ "type": "minecraft:dialog_list" })); 2],
+                sunrise_data: None,
                 from_pack: vec![false, true],
             },
         ));
@@ -2753,6 +2796,7 @@ mod tests {
             Entries {
                 names: vec!["minecraft:quick_actions".into()],
                 data: vec![data],
+                sunrise_data: None,
                 from_pack: vec![false],
             },
         ));
@@ -2765,6 +2809,43 @@ mod tests {
         expected.extend_from_slice(b"minecraft:dialog_list");
         expected.push(0);
         assert_eq!(encoded, expected);
+    }
+
+    #[test]
+    fn registry_packets_preserve_custom_holder_set_object_for_sunrise_and_resolve_for_other_peers()
+    {
+        let resolved = json_to_nbt(&serde_json::json!({
+            "supported_items": ["minecraft:diamond_sword"]
+        }));
+        let custom_object = json_to_nbt(&serde_json::json!({
+            "supported_items": {
+                "type": "hs_provider:tag_without",
+                "tag": "#minecraft:swords",
+                "without": "minecraft:iron_sword"
+            }
+        }));
+        let mut sync = SyncData::empty();
+        sync.registries.push((
+            "minecraft:enchantment".to_owned(),
+            Entries {
+                names: vec!["hs_consumer:custom_edge".into()],
+                data: vec![resolved.clone()],
+                sunrise_data: Some(vec![custom_object.clone()]),
+                from_pack: vec![true],
+            },
+        ));
+        let sunrise_packets = sync.registry_packets_for_peer(true, &LevelShapes::VANILLA, true);
+        assert_eq!(
+            sunrise_packets[0].entries[0].data.as_ref(),
+            Some(&custom_object),
+            "Sunrise peer must receive preserved custom holder-set object"
+        );
+        let other_packets = sync.registry_packets_for_peer(true, &LevelShapes::VANILLA, false);
+        assert_eq!(
+            other_packets[0].entries[0].data.as_ref(),
+            Some(&resolved),
+            "Other (vanilla) peer must receive vanilla-readable resolved holders"
+        );
     }
 
     #[test]

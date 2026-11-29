@@ -267,7 +267,13 @@ impl ServerGame<'_> {
         rider: u32,
     ) -> Option<Vec3> {
         if let Some(seat) = self.seat(vehicle) {
-            return Some(seat.passenger_position(0.0));
+            use sunrise_gameplay_common::game::native_hooks::rider_position::GameHooks as _;
+            return Some(
+                self.common
+                    .general_row(vehicle)
+                    .and_then(|row| self.rider_position_override(row.type_slot, vehicle, rider))
+                    .unwrap_or_else(|| seat.passenger_position(0.0)),
+            );
         }
         if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == vehicle) {
             let (index, count) = self.passenger_place(vehicle, rider);

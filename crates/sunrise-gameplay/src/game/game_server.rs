@@ -567,6 +567,7 @@ impl crate::game::ServerGame<'_> {
         self.common.pitch = pitch;
         self.common.selected = level.selected_slot.clamp(0, 8) as usize;
         self.bind_chunk_disk_worker(&save, dim);
+        self.install_save_codec_context(&save);
         self.server.streaming = streaming;
         self.server.chunk_spawn_enemies = true;
         self.common.world = world;
@@ -1885,10 +1886,19 @@ impl crate::game::ServerGame<'_> {
     pub fn use_block_transformer(&mut self, stack: &ItemStack, hit: &Hit) -> Result<bool> {
         let pos = hit.pos;
         let face = hit.face;
-        let Some((new, sound, loot, damage, particle, kind)) =
-            self.block_transform(stack, hit, self.server_acting_sneak())
-        else {
+        let mut random = self.common.world.random.clone();
+        let candidate =
+            self.block_transform_with_random(stack, hit, self.server_acting_sneak(), &mut random);
+        self.common.world.random = random;
+        let Some((new, sound, loot, damage, particle, kind)) = candidate else {
             return Ok(false);
+        };
+        // BlockTransformer.transformBlock: neighbor-shaped result is computed before action effects.
+        let new = if kind.update_from_neighbors {
+            let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+            self.with_level(|b, level, ticks| b.update_from_neighbour_shapes(level, ticks, at, new))
+        } else {
+            new
         };
         // BlockTransformer.transformBlock: ITEM_USED_ON_BLOCK before the swap.
         self.trigger_block("minecraft:item_used_on_block", pos, stack);
@@ -1902,6 +1912,28 @@ impl crate::game::ServerGame<'_> {
                     self.pop_resource(pos, drop);
                 }
             }
+        }
+        // BlockTransformer.transformBlock: apply consumption or wear (with the acting hand's
+        // equipment slot) after loot and before `setBlock`, branching on effective `isStackable`.
+        let items = self
+            .common
+            .server_items
+            .as_deref()
+            .unwrap_or_else(|| self.common.res.items());
+        let info = items.get(&stack.item);
+        let is_damageable = items.stack_max_damage(stack) > 0;
+        let is_stackable = stack.effective_max_stack_size(info).unwrap_or(1) > 1
+            && (!is_damageable || stack.damage == 0);
+        if is_stackable {
+            if kind.consume_on_use {
+                self.consume_held();
+            }
+        } else if damage > 0 {
+            let break_slot = match self.common.hand {
+                mod_api::Hand::Main => sunrise_core::equipment_slot::EquipmentSlot::MainHand,
+                mod_api::Hand::Off => sunrise_core::equipment_slot::EquipmentSlot::OffHand,
+            };
+            self.damage_held_in_slot(damage, break_slot);
         }
         let old = self.common.world.block(pos[0], pos[1], pos[2]);
         self.level_set(pos, new)?;
@@ -1923,7 +1955,6 @@ impl crate::game::ServerGame<'_> {
         }
         // ItemStack.useOn: a use that acted counts as one of the item.
         self.award_stat("used", &stack.item, 1);
-        self.damage_held(damage);
         self.post_block_game_event("minecraft:block_change", pos, self.sculk_actor(), Some(new));
         if kind.transform_type == "copper_chest" {
             self.transform_copper_chest_neighbour(pos, old, &particle);
@@ -2501,6 +2532,7 @@ impl crate::game::ServerGame<'_> {
             },
             part_state_index: self.common.attachment_indexes.get(&self.common.dim),
             attachment_query_scopes: &self.common.transactions.attachment_query_scopes,
+            attachment_decode_context: self.attachment_codec_context(),
             command_block_transition: None,
             positions: piston_carry_common::PositionState {
                 gateways: &mut self.server.be_anims.level.gateway_servers,

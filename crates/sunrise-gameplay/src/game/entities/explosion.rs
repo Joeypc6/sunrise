@@ -1509,6 +1509,17 @@ impl crate::game::ServerGame<'_> {
                             self.hurt_boat(i, amount, false);
                         }
                     }
+                    EntityHandle::General(_) => {
+                        let source = sunrise_sim::health::HurtSource {
+                            damage_type,
+                            causing: attacker.as_ref().map_or(0, |(id, _)| *id as i32),
+                            direct: blast_direct_id,
+                            position: Some(center),
+                            direct_type: blast_attack.direct_type.as_deref(),
+                        };
+                        let creative = self.creative_damage_source_id(source.causing);
+                        self.hurt_general_row_by(entity, amount, source, creative);
+                    }
                     // `hurtServer` does nothing to the rest.
                     _ => {}
                 }

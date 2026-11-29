@@ -511,7 +511,9 @@ fn sky_celestial(in: Out) -> vec4<f32> {
     }
     // Premultiplied after the decode: the light the texel adds, at its coverage.
     if HDR_WRITE_LIGHT { return vec4(frame_stored(color).rgb * color.a, color.a); }
-    if !full { return vec4(added, 0.0); }
+    // Without HDR output (`hdr_light.z` 0) nothing reads the mark, and the frame is what is
+    // presented: its alpha stays 1, as terrain's solid pass leaves it.
+    if globals.hdr_light.z == 0.0 || !full { return vec4(added, 0.0); }
     return vec4(added, 1.0 - hdr_mark(tier, y));
 }
 

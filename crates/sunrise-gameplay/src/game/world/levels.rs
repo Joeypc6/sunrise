@@ -855,6 +855,15 @@ impl Levels {
         }
     }
 
+    pub(in crate::game::server_side) fn install_attachment_codec_context(
+        &self,
+        codec: sunrise_mod_runtime::attachments::SharedCodecContext,
+    ) {
+        for level in self.parked.values() {
+            level.save.install_codec_context(codec.clone());
+        }
+    }
+
     /// The generators of the parked levels, for the world snapshots their workers read.
     pub(in crate::game::server_side) fn parked_terrains(
         &self,
@@ -1064,6 +1073,7 @@ impl crate::game::ServerGame<'_> {
             self.server.save.0.save_failure_reporter().clone(),
         )?;
         self.bind_chunk_disk_worker(&save, dim);
+        self.install_save_codec_context(&save);
         save.install_profession_snapshot(self.stations().professions.clone());
         if let Some(terrain) = &locator {
             terrain.set_mob_maps(self.mob_map_snapshot());

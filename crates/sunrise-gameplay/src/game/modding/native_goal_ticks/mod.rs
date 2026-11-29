@@ -221,7 +221,7 @@ impl GoalCx<'_, '_> {
             .map(|p| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32])
     }
 
-    fn r_entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
+    fn r_entity_delta_movement(&self, entity: EntityRef) -> Option<[f64; 3]> {
         match self.resolve(entity)? {
             Resolved::Own => Some(self.m.velocity),
             Resolved::Live(mob) => Some(mob.velocity),

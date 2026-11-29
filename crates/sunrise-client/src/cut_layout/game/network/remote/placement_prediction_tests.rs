@@ -18,6 +18,8 @@ use sunrise_gameplay_common::game::remote::dry_level::DryLevelGameExt2 as _;
 #[cfg(feature = "client")]
 use sunrise_gameplay_common::game::remote::{BlockEntity, C, Chunk, Holder, ItemStack, Tag, play};
 #[cfg(feature = "client")]
+use sunrise_level::chunk::{CellAppearance, ConnectionCell};
+#[cfg(feature = "client")]
 use {
     crate::game::server_side::native_entity_refs::tests::with_game_role_client,
     sunrise_client_gameplay::game::native_connection_groups::ReceivedGroup,
@@ -653,13 +655,22 @@ fn a_predicted_break_reconciles_its_neighbour_s_shape_change() {
 #[test]
 #[ignore = "daily"]
 fn a_denied_break_restores_wall_sign_text_and_synced_attachments() {
-    use mod_api::{AttachmentCodec, AttachmentDescriptor, AttachmentKey, Host};
+    use mod_api::{
+        AttachmentCodec, AttachmentDescriptor, AttachmentKey, AttachmentSyncCodec, Host,
+    };
     use sunrise_mod_runtime::attachments::AttachmentSync;
     use sunrise_protocol::attachment_sync::Message;
 
     const VALUE_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-        encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-        decode: |c| match c.get(&"n".into()) {
+        encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |c, _| match c.get(&"n".into()) {
+            Some(Tag::Int(n)) => Ok(*n),
+            _ => Err(mod_api::AttachmentError::Decode),
+        },
+    };
+    const VALUE_SYNC_CODEC: AttachmentSyncCodec<i32> = AttachmentSyncCodec {
+        encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |c, _| match c.get(&"n".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(mod_api::AttachmentError::Decode),
         },
@@ -672,7 +683,7 @@ fn a_denied_break_restores_wall_sign_text_and_synced_attachments() {
                 .register_attachment_type(
                     AttachmentDescriptor::new("break_test:wall_sign", || 0i32)
                         .serialize(VALUE_CODEC)
-                        .sync(VALUE_CODEC),
+                        .sync(VALUE_SYNC_CODEC),
                 )
                 .unwrap();
             *self.0.lock().unwrap() = Some(key);
@@ -787,14 +798,25 @@ fn a_denied_break_restores_wall_sign_text_and_synced_attachments() {
 
         // A bare verification can supersede the block state, not the last explicit group.
         let cell = [0, 65, 0];
-        game.server_block(cell, spruce.0 as i32, Some(ReceivedGroup(Some(23))));
+        let published = ConnectionCell {
+            group: Some(23),
+            appearance: Some(CellAppearance {
+                state: spruce.0,
+                faces: 1 << mod_api::Direction::West as u8,
+            }),
+        };
+        game.server_block(cell, spruce.0 as i32, Some(ReceivedGroup(published)));
         game.predict_break([1, 65, 0], support, 9);
-        game.server_block(cell, spruce.0 as i32, Some(ReceivedGroup(None)));
+        game.server_block(
+            cell,
+            spruce.0 as i32,
+            Some(ReceivedGroup(ConnectionCell::default())),
+        );
         game.server_block(cell, spruce.0 as i32, None);
-        assert_eq!(game.world.connection_group(0, 65, 0), Some(23));
+        assert_eq!(game.world.connection_cell(0, 65, 0), published);
         game.end_predictions(9).unwrap();
         assert_eq!(game.world.block(0, 65, 0), spruce);
-        assert_eq!(game.world.connection_group(0, 65, 0), None);
+        assert!(game.world.connection_cell(0, 65, 0).is_empty());
     });
 }
 

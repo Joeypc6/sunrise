@@ -367,8 +367,8 @@ pub enum Item {
 pub fn rows() -> Vec<Result<Item, &'static str>> {
     use Item::*;
     // Dynamic lights and Hide block-break particles change the picture: they
-    // are on the graphics screen's Quality page (`graphics_ui::rows`), not here. A section a crate
-    // adds joins the group its title names (`sunrise_hooks::pages::Place::Extras`).
+    // live in the built-in Video+ mod until their own built-ins take them over, not here. A
+    // section a crate adds joins the group its title names (`sunrise_hooks::pages::Place::Extras`).
     let mut rows = vec![
         Err("sunrise.extras.header.third_person"),
         Ok(OwnNameTag),

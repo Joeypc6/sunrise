@@ -396,6 +396,17 @@ impl crate::game::ServerGame<'_> {
         self.common.passages.record_on(&mut hub);
         hub.rule_registry = self.common.level.rule_registry.clone();
         hub.sync_attachments = !mod_api::__private::mods().is_empty();
+        let codec_context =
+            self.server_attachment_codec_context_with_sync(Some(hub.lan.shared.sync()));
+        hub.attachment_codec_context = codec_context.clone();
+        self.server
+            .save
+            .0
+            .install_codec_context(codec_context.clone());
+        self.server
+            .levels
+            .0
+            .install_attachment_codec_context(codec_context);
         hub.flat_world = self.common.world_flat;
         hub.debug_world = self.server.world_debug;
         let port = hub.lan.port;
@@ -541,6 +552,7 @@ impl crate::game::ServerGame<'_> {
         let saved =
             if guest.joined() && !guest.released && !self.server.crash_save.excludes(guest.conn) {
                 let _ = self.finish_player_autosaves(true);
+                let encode_context = self.attachment_codec_context();
                 if self
                     .server
                     .lan
@@ -548,14 +560,20 @@ impl crate::game::ServerGame<'_> {
                     .and_then(|host| host.owner.as_ref())
                     .is_some_and(|o| o.uuid == guest.uuid)
                 {
-                    playerdata::save_owner(
+                    playerdata::save_owner_with_context(
                         guest,
                         &mut self.common.level,
                         &self.server.world_root,
                         self.common.res.items(),
+                        encode_context.as_ref(),
                     )
                 } else {
-                    playerdata::save(guest, &self.server.world_root, self.common.res.items())
+                    playerdata::save_with_context(
+                        guest,
+                        &self.server.world_root,
+                        self.common.res.items(),
+                        encode_context.as_ref(),
+                    )
                 }
             } else {
                 false
@@ -840,6 +858,7 @@ impl crate::game::ServerGame<'_> {
         let vehicle = self
             .parent_vehicle_in(&dim, riding, &others, false)
             .map(|(tag, _)| tag);
+        let encode_context = self.attachment_codec_context();
         let mut host = self.server.lan.take()?;
         let mut stored = None;
         if let Some(i) = host.hub.guests.iter().position(|g| g.conn == conn) {
@@ -847,22 +866,21 @@ impl crate::game::ServerGame<'_> {
             // (`guest_turn`); otherwise their record holds it, whoever acts.
             let live = (self.server.lan_acting_uuid == Some(uuid))
                 .then(|| self.common.player_state.attachments.clone());
-            let mut store_ok = true;
             host.hub.guests.update(i, |g| {
                 let held = live.map(|a| std::mem::replace(&mut g.attachments, a));
-                if let Err(error) = playerdata::try_store(g, &mut self.common.level, vehicle) {
-                    log::error!("Sunrise: the owner's playerdata is not saved: {error}");
-                    store_ok = false;
-                }
+                playerdata::store_with_context(
+                    g,
+                    &mut self.common.level,
+                    vehicle,
+                    encode_context.as_ref(),
+                );
                 if let Some(held) = held {
                     g.attachments = held;
                 }
             });
             let g = &host.hub.guests[i];
             self.save_guest_records(&host, g);
-            if store_ok {
-                stored = Some(g.name.clone());
-            }
+            stored = Some(g.name.clone());
         }
         self.server.lan = Some(host);
         stored.map(|name| (uuid, name))
@@ -1027,7 +1045,9 @@ impl crate::game::ServerGame<'_> {
             let kind = m.kind.id.as_str();
             let bare = idle
                 && (kept.as_deref_mut()).is_some_and(|k| k.bare(hub, m.id as i32, kind, &place))
-                && !m.needs_sync;
+                && !m.needs_sync
+                && !self.common.persist.needs_sync_entities.contains(&m.id)
+                && !self.common.persist.sync_velocity_entities.contains(&m.id);
             let e = out.add(m.id as i32, entity_uuid(m.id), kind);
             e.position = place.position;
             (e.yaw, e.pitch, e.head_yaw) = place.rotation;
@@ -1062,7 +1082,9 @@ impl crate::game::ServerGame<'_> {
             let bare = idle
                 && (kept.as_deref_mut())
                     .is_some_and(|k| k.bare(&host.hub, d.id as i32, "minecraft:item", &place))
-                && !d.needs_sync;
+                && !d.needs_sync
+                && !self.common.persist.needs_sync_entities.contains(&d.id)
+                && !self.common.persist.sync_velocity_entities.contains(&d.id);
             let e = out.add(d.id as i32, entity_uuid(d.id), "minecraft:item");
             e.position = place.position;
             e.on_ground = place.on_ground;

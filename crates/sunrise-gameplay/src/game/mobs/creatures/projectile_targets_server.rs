@@ -276,7 +276,10 @@ impl<'r> crate::game::ServerGame<'r> {
                 if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
                     return Some(c.bounds());
                 }
-                None
+                self.common
+                    .general_row(id)
+                    .filter(|row| row.is_pickable())
+                    .map(|row| row.bounds())
             }
         }
     }
@@ -403,7 +406,9 @@ impl<'r> crate::game::ServerGame<'r> {
                 if self.common.entities.dropped.iter().any(|i| i.id == id) {
                     return Some("minecraft:item".to_owned());
                 }
-                None
+                self.common
+                    .general_row(id)
+                    .map(|row| row.native_type().into_owned())
             }
         }
     }
@@ -776,6 +781,35 @@ impl<'r> crate::game::ServerGame<'r> {
             return NonMobHit::Hurt;
         }
 
+        // A flaming arrow ignites its target before asking `hurtServer`. On refusal it
+        // restores the previous fire timer.
+        if let Some(row) = self.common.general_row(id) {
+            let fire_before = row.base.fire_ticks;
+            let fire_immune = sunrise_gameplay_common::game::general::general_type_catalog()
+                .fire_immune(row.type_slot);
+            let ignites = info.ignite_seconds.filter(|_| !fire_immune);
+            if let Some(seconds) = ignites {
+                let ticks = (seconds * 20.0) as i32;
+                self.update_entity_base(Target::General(id), |b| {
+                    b.fire_ticks = b.fire_ticks.max(ticks)
+                });
+            }
+            let source = sunrise_sim::health::HurtSource {
+                damage_type: info.damage_type,
+                causing: causing_id,
+                direct: info.direct_id as i32,
+                position: Some([info.position.x, info.position.y, info.position.z]),
+                direct_type: None,
+            };
+            if self.hurt_general_row_by(id, info.amount, source, creative) {
+                return NonMobHit::Hurt;
+            }
+            if ignites.is_some() {
+                self.update_entity_base(Target::General(id), |b| b.fire_ticks = fire_before);
+            }
+            return NonMobHit::Refused;
+        }
+
         NonMobHit::NotObject
     }
     /// Resolve a projectile's causing target, creative flag, and entity id.
@@ -1038,6 +1072,24 @@ impl<'r> crate::game::ServerGame<'r> {
                     bounds: knot_bounds(o.position),
                     position: o.position,
                     order: TargetOrder::entity(o.position, o.join.get()),
+                });
+            }
+        }
+        // `Entity.canBeHitByProjectile`: general rows must be live and pickable.
+        for row in &self.common.entities.general.rows {
+            if row.is_pickable()
+                && !self
+                    .common
+                    .persist
+                    .removals
+                    .contains(&Target::General(row.id))
+                && (!query.skip_no_physics || !row.no_physics(None))
+            {
+                visit(TargetCandidate {
+                    who: Who::Mob(row.id),
+                    bounds: row.bounds(),
+                    position: row.position,
+                    order: TargetOrder::entity(row.position, row.join.get()),
                 });
             }
         }

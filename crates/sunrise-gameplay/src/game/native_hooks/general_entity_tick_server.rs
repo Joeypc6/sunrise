@@ -109,7 +109,7 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
             self.row.position.z,
         ]
     }
-    fn velocity(&self) -> [f64; 3] {
+    fn delta_movement(&self) -> [f64; 3] {
         [
             self.row.velocity.x,
             self.row.velocity.y,
@@ -122,7 +122,7 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
     fn uuid(&self) -> u128 {
         ints_uuid(self.row.uuid)
     }
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }

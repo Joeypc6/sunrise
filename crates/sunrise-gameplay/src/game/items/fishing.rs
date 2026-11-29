@@ -1621,9 +1621,9 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         id: u32,
         on_ground: bool,
-    ) -> Result<bool, mod_api::LevelWriteError> {
+    ) -> Result<(), mod_api::MoveWriteError> {
         let Some((hook, caster)) = self.fishing_hook_by_id(id) else {
-            return Ok(false);
+            return Err(mod_api::MoveWriteError::Stale);
         };
         let (at, bounds, mut ground) = (hook.position, hook.bounds(), hook.ground);
         ground.on_ground = on_ground;
@@ -1640,11 +1640,10 @@ impl crate::game::ServerGame<'_> {
             sunrise_sim::motion::BodyMotion::entity_context(id, at),
         );
         let Some(hook) = self.caster_hook_mut(caster) else {
-            return Ok(false);
+            return Err(mod_api::MoveWriteError::Stale);
         };
         hook.ground = ground;
-        scan.map(|()| true)
-            .map_err(|_| mod_api::LevelWriteError::Unavailable)
+        scan.map_err(|_| mod_api::MoveWriteError::Unavailable)
     }
 
     /// Takes a cast hook out of the level (`Entity.discard`).

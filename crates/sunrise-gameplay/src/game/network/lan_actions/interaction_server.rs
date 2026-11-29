@@ -719,7 +719,7 @@ impl crate::game::ServerGame<'_> {
         // a block of the block's centre (logged when it isn't).
         let context = &host.hub.loop_context;
         if !PlayerWrite::update(&mut host.hub.guests, gi, |view| {
-            view.guest.reaches_block(context, hit.pos)
+            view.guest.within_interaction_range(context, hit.pos, 1.0)
         }) {
             return Err(ActionRefused::OutOfReach);
         }
@@ -1031,8 +1031,9 @@ mod tests {
             return;
         }
         let mut resources = None;
-        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        let _rx = host_for(&mut game);
+        let mut fixture = crate::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
+        let _rx = host_for(game);
         game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
             g.dimension = "minecraft:overworld".into();
             g.yaw = 15.0;

@@ -1325,9 +1325,9 @@ pub mod tests {
                 r.register_custom_stat("runes:casts").unwrap();
                 r.register_attachment_type(
                     mod_api::AttachmentDescriptor::new("runes:charge", || ()).sync(
-                        mod_api::AttachmentCodec {
-                            encode: |_| Ok(Default::default()),
-                            decode: |_| Ok(()),
+                        mod_api::AttachmentSyncCodec {
+                            encode: |_, _, _| Ok(Some(Default::default())),
+                            decode: |_, _| Ok(()),
                         },
                     ),
                 )

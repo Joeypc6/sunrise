@@ -161,7 +161,12 @@ impl mod_api::Hooks for CancelCartDismount {
                     .snapshot(&("test".into(), "cart_lifetime".into()))
                     .is_empty()
             );
-            assert!(host.entity(73).unwrap().set_velocity(host, [7.0, 8.0, 9.0]));
+            assert!(
+                host.entity(73)
+                    .unwrap()
+                    .set_delta_movement(host, [7.0, 8.0, 9.0])
+                    .is_ok()
+            );
             return mod_api::Flow::Cancel;
         }
         mod_api::Flow::Continue

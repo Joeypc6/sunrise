@@ -2536,6 +2536,14 @@ impl MobBlockWalk {
             }
             self.stationary_done = true;
         }
+        // Stationary mobs whose deflated box held no contacting block or fluid
+        // already checked every cell the zero-length move would re-sweep.
+        if self.movement.from == self.movement.to
+            && self.movement.original.is_none()
+            && self.visited.is_empty()
+        {
+            return true;
+        }
         !matches!(
             self.travel.run(
                 &mut inside,
@@ -2596,7 +2604,7 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
         [self.m.position.x, self.m.position.y, self.m.position.z]
     }
 
-    fn velocity(&self) -> [f64; 3] {
+    fn delta_movement(&self) -> [f64; 3] {
         [self.m.velocity.x, self.m.velocity.y, self.m.velocity.z]
     }
 
@@ -2628,7 +2636,7 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
         true
     }
 
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }
@@ -2777,12 +2785,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         self.w.world.block(at.x, at.y, at.z)
     }
     fn is_air(&self, state: sunrise_world::registry::BlockStateId) -> bool {
-        self.w.registry.state(state).is_none_or(|d| {
-            matches!(
-                d.name.as_str(),
-                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-            )
-        })
+        self.w.facts.is_air(state)
     }
     fn inside_shape(
         &mut self,
@@ -2850,7 +2853,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                 effects,
             );
         }
-        let name = self.w.block_name(x, y, z);
+        let name = &*self.w.facts.get(state).name;
         crate::block_contact::queue_block_effects(effects, name, state, at);
         match name {
             "minecraft:cactus" => {
@@ -5194,15 +5197,6 @@ fn finish_server_ai_step_from(
                 ));
             }
         }
-        if m.species() == Species::Warden {
-            // Warden.customServerAiStep: the brain and its bookkeeping.
-            super::warden::server_ai_step(m, w, level, events);
-        }
-        // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's
-        // only while it is a ghastling), then updateActivity.
-        if animal_brain_active {
-            super::animal_brain::tick(m, w, level, events);
-        }
     }
     if m.species() == Species::Villager {
         if let Some(player) = super::villager::ext_mut(m).last_traded_player.take() {
@@ -5210,6 +5204,8 @@ fn finish_server_ai_step_from(
         }
         let _ = m.random.next_int_bound(100);
     }
+    // The Warden's and the animals' brains tick here, once per step (#6469, #6470): a staged
+    // resume after the villager's brain is a villager's, so it never reaches them twice.
     if m.species() == Species::Warden {
         // Warden.customServerAiStep: the brain and its bookkeeping.
         super::warden::server_ai_step(m, w, level, events);

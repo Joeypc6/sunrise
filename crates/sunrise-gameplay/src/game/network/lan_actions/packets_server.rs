@@ -548,9 +548,9 @@ impl crate::game::ServerGame<'_> {
             }
             packet => (packet, None),
         };
-        // A dead player acts no more, but the death screen still respawns and chats: its
-        // commands run as anyone's (ServerGamePacketListenerImpl.handleChatCommand doesn't
-        // look at the player's health).
+        // A dead player acts no more, but the death screen still respawns and chats, and
+        // `ServerGamePacketListenerImpl.handleContainerClose` closes without checking
+        // `isDeadOrDying` (`handleChatCommand` likewise doesn't look at health).
         if host.hub.guests[gi].dead
             && !matches!(
                 packet,
@@ -558,6 +558,7 @@ impl crate::game::ServerGame<'_> {
                     | S::ChatCommand(_)
                     | S::ChatCommandSigned(_)
                     | S::CustomClickAction(_)
+                    | S::ContainerClose(_)
             )
         {
             if let Some(receipt) = receipt {
@@ -609,11 +610,7 @@ impl crate::game::ServerGame<'_> {
                         return;
                     }
                     let context = &host.hub.loop_context;
-                    if !host
-                        .hub
-                        .guests
-                        .update(gi, |g| g.reaches_block(context, a.pos))
-                    {
+                    if !host.hub.guests[gi].within_interaction_range(context, a.pos, 1.0) {
                         return;
                     }
                     // ServerPlayerGameMode.handleBlockBreakAction: no dig starts
@@ -732,11 +729,7 @@ impl crate::game::ServerGame<'_> {
                     };
                     host.hub.ack(conn, a.sequence);
                     let context = &host.hub.loop_context;
-                    if !host
-                        .hub
-                        .guests
-                        .update(gi, |g| g.reaches_block(context, a.pos))
-                    {
+                    if !host.hub.guests[gi].within_interaction_range(context, a.pos, 1.0) {
                         // Too far (handleBlockBreakAction's "too far"): the ack has the client
                         // undo its prediction, and the dig stays — `destroy_pos` and the ticks
                         // since its START stay, so a STOP for the same block after the guest

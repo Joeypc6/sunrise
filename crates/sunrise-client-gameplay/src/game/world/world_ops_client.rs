@@ -203,6 +203,7 @@ impl crate::game::ClientGame<'_> {
             api_level,
             part_state_index: self.common.attachment_indexes.get(&self.common.dim),
             attachment_query_scopes: &self.common.transactions.attachment_query_scopes,
+            attachment_decode_context: self.side_attachment_codec_context(),
             command_block_transition: None,
             positions: sunrise_gameplay_common::game::piston_carry_common::PositionState {
                 gateways: &mut scratch_gateways,
@@ -675,6 +676,7 @@ impl crate::game::ClientGame<'_> {
         self.common.entity_attachments.remove_collider(id);
         self.common.persist.raw.remove(&id);
         self.common.persist.no_physics.remove(&id);
+        self.common.persist.piston_movement.remove(&id);
     }
 
     /// The reach of the block entity a block state holds (see [`Self::block_entity_reach_entry`]).

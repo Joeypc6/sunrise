@@ -301,9 +301,7 @@ fn tab_arrows_enter_slider_keys_and_outline_work_across_menus_with_controllers_o
             (Page::Language, "options/language"),
             (Page::Packs, "options/packs"),
             (Page::Sunrise, "options/sunrise_settings"),
-            (Page::Graphics, "options/graphics"),
-            (Page::GraphicsAdvanced, "options/graphics_advanced"),
-            (Page::GraphicsHdr, "options/graphics_hdr"),
+            (Page::Video, "options/video"),
             (Page::Extras, "options/extras"),
             (Page::Credits, "options/credits"),
         ];

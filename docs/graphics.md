@@ -2,7 +2,7 @@
 
 ## Settings
 
-**Options → Video Settings...** opens vanilla's own Video Settings (`VideoSettingsScreen`), with nothing of Sunrise's on it. Sunrise's graphics settings are the first pages of **Options → Sunrise Settings...** (`sunrise_ui.rs`), one screen: they hold every row of vanilla's Video Settings (with vanilla's names and values, kept in `options.txt` under vanilla's keys), Sunrise's own graphics settings, the extras that change the picture (dynamic lights, hiding block-break particles) and the shader packs. Vanilla's graphics preset stays on vanilla's Video Settings only. Each setting is in one place: FOV stays on the Options screen and View Bobbing in Accessibility, where vanilla has them; vanilla's Graphics API button is Advanced's Graphics API. `sunrise-ctl options video-vanilla` opens vanilla's Video Settings; `options video` and `options graphics` open Sunrise Settings on its General page. Both screens set the same `options.txt` values, so a change on one shows on the other, but vanilla's Render Distance slider stops at 32 chunks while Sunrise Settings' goes further; a distance past 32 shows as 32 on vanilla's screen and stays saved until that slider moves. The shader packs are listed on its Shaders page.
+**Options → Video Settings...** opens vanilla's own Video Settings (`VideoSettingsScreen`), with vanilla's Graphics API button kept on it. Sunrise's extended graphics and performance settings live in the built-in **Video+** mod (`extras/mods/video-plus/`), reached through the **Video+...** button added to vanilla Video Settings when Video+ is enabled. With Video+ disabled, vanilla Video Settings stays unchanged and saved non-vanilla overrides stay preserved on disk while vanilla defaults apply. `sunrise-ctl options video` opens vanilla's Video Settings. Shader packs stay on **Options → Sunrise Settings... → Shaders** (`sunrise_ui.rs`).
 
 The screen holds vanilla's video options and Sunrise's own together, built from Minecraft's own screen patterns in the design system's Blocks palette (`docs/design-system.md`), on see-through panels so the world stays in view:
 
@@ -16,7 +16,7 @@ Tab, the arrows, Enter and Space work it from the keyboard (Left and Right step 
 
 Every setting applies at once, except worker threads, the graphics API and translucent batching, which apply at the next start. A preset sets the quality settings together; changing one of them turns it into Custom. Display preferences (FOV, framerate, VSync, GUI scale, fullscreen, present mode, pacing) leave the preset as it is.
 
-Each preset is a fixed table (`graphics_preset.rs`), so picking one gives the same settings whatever was set before:
+Each Video+ preset is a sparse table in `extras/mods/video-plus/src/presets.rs` covering only Video+'s own controls (leaving vanilla Video Settings options untouched).
 
 | | Full Performance | Performance | Balanced | Quality | Ultra |
 | --- | --- | --- | --- | --- | --- |
@@ -79,7 +79,7 @@ With `SUNRISE_HDR_FRAME=float`, HDR on and no shader pack or a 0.2 one, devices 
 
 HDR's light sources shine by the kind of light rather than its level (`mesher::hdr_tier`): the sun most, then glowstone, campfires and the soul fires, then flames and lava, torch and candle flames among them (particles too), then faint glowers such as a redstone torch or magma; glow lichen stays as in SDR. Each tier has its gain on the float frame, in multiples of paper white and the same on every display (1.6, 2.4, 2.8 and 4 from faint to the sun, whose disc shows instead vanilla's colour, sky and sun clipped at white, with white at the scene's peak or, on a display above it, at the display's (below); on the 16-bit or 8-bit frame its share of the headroom), and the brightness its lift starts and ends at, the texel's own before lighting, so a light source shines alike at any light level and on every face (`gfx/hdr.rs` `TIERS`); `SUNRISE_HDR_DEBUG=1` greys what isn't lifted and tints what is magenta. On the float frame **Peak Brightness** above the scene's peak (1000 nits at a paper white of 203) moves only the sun's disc: its white is the display's peak, up to 2000 nits at a paper white of 203 (`gfx/hdr.rs` `SUN_CAP`), and everything else is drawn as at 1000, so from 2000 up nothing changes. The frame doesn't say which pixel is the disc, so light that adds up past the scene's peak (additive particles over a light source, lightning's quads over a bright background, the moon over a bright sky) is held at the disc's white there too, where a display at the scene's peak holds it at that peak.
 
-Which settings each page shows, their descriptions and costs are in `crates/sunrise-client-render/src/graphics_ui.rs` (`rows`); `graphics_style.rs` holds its colours, sizes and controls.
+Which settings each Video+ tab shows live in `extras/mods/video-plus/src/screen.rs`; `graphics_style.rs` holds the settings shell's colours, sizes and controls.
 
 ## Leaf culling
 

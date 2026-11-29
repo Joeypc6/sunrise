@@ -171,21 +171,6 @@ impl<'a> ModelFaces<'a> {
             .flat_map(|model| model.faces.iter())
     }
 
-    pub fn len(&self) -> usize {
-        self.slots()
-            .iter()
-            .filter_map(|&slot| self.catalog.model_by_slot(slot))
-            .map(|model| model.faces.len())
-            .sum()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.slots()
-            .iter()
-            .filter_map(|&slot| self.catalog.model_by_slot(slot))
-            .all(|model| model.faces.is_empty())
-    }
-
     /// The block state's default tint (`0xRRGGBB`) for `tint_index`, or `None` for untinted
     /// faces and standalone models.
     pub fn default_tint(&self, tint_index: i32) -> Option<u32> {
@@ -240,6 +225,8 @@ fn prepare_standalone_slots(
     Vec<[[f32; 3]; 2]>,
 ) {
     let catalog = &client_pack.render.model_catalog;
+    // `layer_names` is keyed by `u32`, so bound the dense table to `u16::MAX` (the 16-bit
+    // sprite layer limit in `terrain_model` and `mesher`) to guard against sparse `u32` keys.
     let max_layer = client_pack
         .layer_names
         .keys()
@@ -5986,7 +5973,7 @@ pub mod tests {
             );
             let stone_faces = game.model_faces(stone_slot).unwrap();
             let catalog_stone = catalog.model_by_slot(expected_slots[0]).unwrap();
-            assert_eq!(stone_faces.len(), catalog_stone.faces.len());
+            assert_eq!(stone_faces.iter().count(), catalog_stone.faces.len());
             for (got, want) in stone_faces.iter().zip(&catalog_stone.faces) {
                 assert!(std::ptr::eq(got, want), "borrows catalog face directly");
             }
@@ -6018,7 +6005,7 @@ pub mod tests {
                 .iter()
                 .map(|&s| catalog.model_by_slot(s).unwrap().faces.len())
                 .sum();
-            assert_eq!(fence_faces.len(), expected_face_count);
+            assert_eq!(fence_faces.iter().count(), expected_face_count);
             let mut draw = BlockEntityDraw::posed(
                 0.0,
                 0,
@@ -6067,7 +6054,13 @@ pub mod tests {
                 .unwrap();
             assert_eq!(chest_inst.special, Some(chest));
             assert!(chest_inst.bounds[1][1] > 0.8);
-            assert!(game.model_faces(chest_slot).unwrap().is_empty());
+            assert!(
+                game.model_faces(chest_slot)
+                    .unwrap()
+                    .iter()
+                    .next()
+                    .is_none()
+            );
             let mut terrain_draw = BlockEntityDraw::posed(
                 0.0,
                 0,

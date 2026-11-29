@@ -307,7 +307,7 @@ mod_api::impl_backend_areas!(
         entity_position,
         entity_residency,
         entity_on_ground,
-        entity_velocity
+        entity_delta_movement
     )
 );
 
@@ -371,7 +371,7 @@ impl LiveSectionHost {
         Some(player.on_ground)
     }
 
-    pub(in crate::game) fn entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
+    pub(in crate::game) fn entity_delta_movement(&self, entity: EntityRef) -> Option<[f64; 3]> {
         let player = self
             .writer
             .filter(|writer| writer.entity == entity)?

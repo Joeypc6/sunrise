@@ -210,9 +210,6 @@ impl WorldRequest {
             }),
             creative,
             day_time: 0,
-            health: 20.0,
-            food: 20,
-            saturation: 5.0,
             rule_registry,
             ..Level::default()
         });

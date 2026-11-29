@@ -2818,8 +2818,8 @@ mod restored_vehicle_transfer_tests {
                 name: "saved",
                 default: || 0,
                 codec: Some(AttachmentCodec {
-                    encode: |n: &i32| Ok([("value".into(), Tag::Int(*n))].into()),
-                    decode: |c| {
+                    encode: |n: &i32, _| Ok(Some([("value".into(), Tag::Int(*n))].into())),
+                    decode: |c, _| {
                         Ok(match c.get(&"value".into()) {
                             Some(Tag::Int(n)) => *n,
                             _ => {

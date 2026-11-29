@@ -103,7 +103,7 @@ impl Hooks for Watch {
             }
             let mob = host.entity(heard.mob).unwrap();
             let peer = heard.peer.and_then(|id| host.entity(id));
-            let peer_velocity = peer.and_then(|peer| peer.velocity(host));
+            let peer_velocity = peer.and_then(|peer| peer.delta_movement(host));
             heard.reactions.push(Reaction {
                 position: mob.position(host).unwrap(),
                 peer_velocity,

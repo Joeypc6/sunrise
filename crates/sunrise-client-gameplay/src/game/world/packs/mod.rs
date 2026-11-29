@@ -621,7 +621,6 @@ impl crate::game::ClientGame<'_> {
                 build_renderer(
                     window,
                     self.common.options.offscreen,
-                    &pack,
                     &client_pack,
                     &gui,
                     self.client.renderer.0.as_deref().map_or(

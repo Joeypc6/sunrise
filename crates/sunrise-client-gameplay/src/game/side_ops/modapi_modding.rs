@@ -203,8 +203,8 @@ impl SideOps for crate::game::client_side::ClientState {
     fn side_entity_residency(game: &Self::Game<'_>, entity: EntityRef) -> EntityResidency {
         game.client_entity_residency(entity)
     }
-    fn side_entity_velocity(game: &Self::Game<'_>, entity: EntityRef) -> Option<[f64; 3]> {
-        game.client_entity_velocity(entity)
+    fn side_entity_delta_movement(game: &Self::Game<'_>, entity: EntityRef) -> Option<[f64; 3]> {
+        game.client_entity_delta_movement(entity)
     }
     fn side_item_combat_actor(
         game: &Self::Game<'_>,

@@ -61,6 +61,7 @@ pub(crate) mod pack_finders;
 pub(crate) mod particle_providers;
 pub(crate) mod particles;
 pub(crate) mod phase;
+pub(crate) mod render_controls;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod player_chat;

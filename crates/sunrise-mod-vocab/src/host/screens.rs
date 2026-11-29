@@ -119,11 +119,27 @@ pub trait ScreensClientHost {
     /// focused mounted controls. That activation does not dispatch screen mouse hooks.
     fn mod_screen_open(&mut self, mod_id: &str) -> bool;
     /// Side: client.
-    /// Closes mod `mod_id`'s own screen, if it is open: to the container screen it was opened
-    /// over with [`mod_screen_open_over_menu`](Self::mod_screen_open_over_menu) (the menu stays
-    /// open), to the Mods screen when its [`ConfigScreenFactory`](crate::ConfigScreenFactory)
-    /// opened it, otherwise as Escape closes a screen (back to the game, or to the title screen
-    /// with no world).
+    /// Opens mod `mod_id`'s own screen as a child of the currently open screen (vanilla
+    /// `OptionsSubScreen` / `lastScreen` navigation): runs the normal `screen_opening` /
+    /// `screen_closing` / `screen_init_post` transition path, preserves the actual parent
+    /// screen, and returns directly to that parent when closed via [`mod_screen_close`](Self::mod_screen_close)
+    /// or Escape. Refusal or cancellation leaves the caller in place and returns `false`.
+    fn mod_screen_open_child(&mut self, mod_id: &str) -> bool;
+    /// Side: client.
+    /// Opens vanilla screen `target` as a child of the currently open screen through the normal
+    /// `screen_opening` / `screen_closing` / `screen_init_post` transition path, returning to
+    /// the actual parent when the child screen closes via Done or Escape. Targets that cannot
+    /// open in the current context (for example, [`ScreenTarget::HdrCalibration`] while HDR
+    /// output is inactive) or transitions cancelled by `screen_opening` leave the caller in
+    /// place and return `false`.
+    fn open_vanilla_screen_child(&mut self, target: ScreenTarget) -> bool;
+    /// Side: client.
+    /// Closes mod `mod_id`'s own screen, if it is open: to its actual parent screen when opened
+    /// as a child screen (including [`ConfigScreenFactory`](crate::ConfigScreenFactory) and
+    /// [`mod_screen_open_child`](Self::mod_screen_open_child)), else to the container screen it
+    /// was opened over with [`mod_screen_open_over_menu`](Self::mod_screen_open_over_menu) (the
+    /// menu stays open), otherwise as Escape closes a screen (back to the game, or to the title
+    /// screen with no world).
     fn mod_screen_close(&mut self, mod_id: &str);
     /// Side: client.
     /// Opens mod `mod_id`'s own screen over the open menu's container screen and keeps the

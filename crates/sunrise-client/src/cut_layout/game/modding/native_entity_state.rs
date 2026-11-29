@@ -1,5 +1,9 @@
 #![cfg(test)]
 use mod_api::EntityRef;
+
+#[cfg(feature = "client")]
+#[path = "native_entity_nbt.rs"]
+mod client_nbt_tests;
 #[cfg(test)]
 pub(crate) mod tests {
 
@@ -493,7 +497,7 @@ pub(crate) mod tests {
                                 .iter()
                                 .find(|m| m.id == 16)
                                 .unwrap()
-                                .is_on_fire(),
+                                .is_on_fire_with_synced(g.tracked_entity_on_fire(16)),
                             burning
                         );
                         assert_eq!(
@@ -502,7 +506,7 @@ pub(crate) mod tests {
                                 .iter()
                                 .find(|s| s.id == 15)
                                 .unwrap()
-                                .is_on_fire(),
+                                .is_on_fire_with_synced(g.tracked_entity_on_fire(15)),
                             burning
                         );
                     }

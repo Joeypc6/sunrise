@@ -603,6 +603,7 @@ impl Mob {
     /// living entity (`extra.model_scale`, 0 when none came), through the
     /// species' `sanitizeScale` override. Every box, eye height, seat and
     /// shadow radius takes it.
+    #[inline]
     pub fn model_scale(&self) -> f32 {
         let scale = if self.extra.model_scale > 0.0 {
             self.extra.model_scale
@@ -622,6 +623,7 @@ impl Mob {
     /// `EntityDimensions` (float width, height and eye height) widened to double.
     /// An `entity_size` answer (`EntityEvent.Size`) replaces them while the mob is still in
     /// the pose and vanilla size it was asked for.
+    #[inline]
     pub fn dims(&self) -> (f64, f64, f64) {
         let pose = self.pose();
         let vanilla = self.dims_in_pose(pose);
@@ -675,13 +677,17 @@ impl Mob {
     /// do) times its `minecraft:scale` (`getScale`), width, height and eye
     /// height alike — except fixed boxes: sleeping, dying avatars and
     /// digging/emerging wardens (`EntityDimensions.fixed`).
+    #[inline]
     pub fn dims_in_pose(&self, pose: mod_api::Pose) -> (f64, f64, f64) {
         if pose == mod_api::Pose::Sleeping {
             return (f64::from(0.2_f32), f64::from(0.2_f32), f64::from(0.2_f32));
         }
         let k = &self.kind;
+        let species = k.species;
         let scale = self.model_scale();
-        if matches!(&*k.id, "minecraft:player" | "minecraft:mannequin") {
+        if species == super::Species::Mannequin
+            || (k.id.len() == "minecraft:player".len() && &*k.id == "minecraft:player")
+        {
             let d = crate::pose::Dimensions::avatar(pose, scale);
             return (
                 f64::from(d.width),
@@ -690,12 +696,12 @@ impl Mob {
             );
         }
         let (mut w, mut h, mut e) = (k.width as f32, k.height as f32, k.eye_height as f32);
-        // Sniffer.DIGGING_DIMENSIONS: 0.4 lower, its eyes at 0.81.
-        if k.species == super::Species::Sniffer && super::sniffer::digging(self) {
+        // Sniffer.DIGGING_DIMENSIONS: 0.4 lower, its eyes at 0.81 (before baby scale).
+        if species == super::Species::Sniffer && super::sniffer::digging(self) {
             (h, e) = (h - 0.4, 0.81);
         }
         if self.is_baby() {
-            match super::species::def(k.species).baby {
+            match super::species::def(species).baby {
                 super::species::Baby::Abs(bw, bh, be) => {
                     (w, h, e) = (bw as f32, bh as f32, be as f32)
                 }
@@ -706,49 +712,65 @@ impl Mob {
                 super::species::Baby::None => {}
             }
         }
-        // Goat.getDefaultDimensions: a long jump scales the box by 0.7.
-        if pose == mod_api::Pose::LongJumping && k.species == super::Species::Goat {
-            (w, h, e) = (w * 0.7_f32, h * 0.7_f32, e * 0.7_f32);
-        }
-        // Camel.getDefaultDimensions: a sitting camel is lower.
-        if super::camel::is_camel(k.species) && pose == mod_api::Pose::Sitting {
-            (w, h, e) = super::camel::sitting_dims(self.is_baby());
-        }
-        // Warden.getDefaultDimensions returns fixed dimensions while digging
-        // or emerging: EntityDimensions.scale leaves every component alone.
-        if k.species == super::Species::Warden && super::warden::digging_or_emerging(self) {
-            return (f64::from(w), 1.0, f64::from(0.85_f32));
-        }
-        if self.kind.species == super::Species::Pufferfish {
-            let s = super::aquatic::puff_scale(self.extra.size) as f32;
-            (w, h, e) = (w * s, h * s, e * s);
-        } else if self.kind.species == super::Species::Phantom {
-            // Phantom.getDefaultDimensions: 1 + 0.15 per size.
-            let s = 1.0 + 0.15 * self.extra.size as f32;
-            (w, h, e) = (w * s, h * s, e * s);
-        } else if self.extra.size > 0 {
-            let s = self.extra.size as f32;
-            (w, h, e) = (w * s, h * s, e * s);
-        }
-        // Shulker.getDefaultDimensions: the last scale, over everything
-        // above, is the lid opening upward on a shell attached to the floor.
-        if k.species == super::Species::Shulker
-            && let Some(s) = super::shulker::peek_height_scale(self)
-        {
-            (h, e) = (h * s, e * s);
-        }
-        // Salmon.getDefaultDimensions: the variant's bounding box scale (small
-        // 0.5, medium 1.0, large 1.5) over the whole fish box.
-        if k.species == super::Species::Salmon {
-            let s = super::aquatic::salmon_scale(self.extra.variant);
-            (w, h, e) = (w * s, h * s, e * s);
-        }
-        // PolarBear.getDefaultDimensions: the rear-up animation scales the box
-        // by (1, 1 + clientSideStandAnimation / 6), so a bear at full height is
-        // twice as tall, with its eyes twice as high and the same width.
-        if k.species == super::Species::PolarBear {
-            let f = super::polar_bear::stand_box_scale(self);
-            (h, e) = (h * f, e * f);
+        // The size every sized mob (slime, shulker, salmon, polar bear) scales its box by.
+        let size_scale = (self.extra.size > 0).then_some(self.extra.size as f32);
+        match species {
+            // Goat.getDefaultDimensions: a long jump scales the box by 0.7.
+            super::Species::Goat if pose == mod_api::Pose::LongJumping => {
+                (w, h, e) = (w * 0.7_f32, h * 0.7_f32, e * 0.7_f32);
+            }
+            // Camel.getDefaultDimensions: a sitting camel is lower.
+            super::Species::Camel | super::Species::CamelHusk if pose == mod_api::Pose::Sitting => {
+                (w, h, e) = super::camel::sitting_dims(self.is_baby());
+            }
+            // Warden.getDefaultDimensions returns fixed dimensions while digging
+            // or emerging: EntityDimensions.scale leaves every component alone.
+            super::Species::Warden if super::warden::digging_or_emerging(self) => {
+                return (f64::from(w), 1.0, f64::from(0.85_f32));
+            }
+            super::Species::Pufferfish => {
+                let s = super::aquatic::puff_scale(self.extra.size) as f32;
+                (w, h, e) = (w * s, h * s, e * s);
+            }
+            super::Species::Phantom => {
+                // Phantom.getDefaultDimensions: 1 + 0.15 per size.
+                let s = 1.0 + 0.15 * self.extra.size as f32;
+                (w, h, e) = (w * s, h * s, e * s);
+            }
+            // Shulker.getDefaultDimensions: the last scale, over everything
+            // above, is the lid opening upward on a shell attached to the floor.
+            super::Species::Shulker => {
+                if let Some(s) = size_scale {
+                    (w, h, e) = (w * s, h * s, e * s);
+                }
+                if let Some(s) = super::shulker::peek_height_scale(self) {
+                    (h, e) = (h * s, e * s);
+                }
+            }
+            // Salmon.getDefaultDimensions: the variant's bounding box scale (small
+            // 0.5, medium 1.0, large 1.5) over the whole fish box.
+            super::Species::Salmon => {
+                if let Some(s) = size_scale {
+                    (w, h, e) = (w * s, h * s, e * s);
+                }
+                let s = super::aquatic::salmon_scale(self.extra.variant);
+                (w, h, e) = (w * s, h * s, e * s);
+            }
+            // PolarBear.getDefaultDimensions: the rear-up animation scales the box
+            // by (1, 1 + clientSideStandAnimation / 6), so a bear at full height is
+            // twice as tall, with its eyes twice as high and the same width.
+            super::Species::PolarBear => {
+                if let Some(s) = size_scale {
+                    (w, h, e) = (w * s, h * s, e * s);
+                }
+                let f = super::polar_bear::stand_box_scale(self);
+                (h, e) = (h * f, e * f);
+            }
+            _ => {
+                if let Some(s) = size_scale {
+                    (w, h, e) = (w * s, h * s, e * s);
+                }
+            }
         }
         // `EntityDimensions.scale(getScale())`: width and height by the scale,
         // the eye height by its height factor (the same one).
@@ -1473,6 +1495,10 @@ impl Mob {
         if offset <= 1.0e-5 {
             return [p.x, p.y, p.z];
         }
+        let fallback_y = (self.position.y - f64::from(offset)).floor() as i32;
+        if offset > 0.5 || fallback_y == p.y {
+            return [p.x, fallback_y, p.z];
+        }
         let name = &w.facts.get(w.world.block(p.x, p.y, p.z)).name;
         let tall = [
             "minecraft:fences",
@@ -1481,14 +1507,10 @@ impl Mob {
         ]
         .iter()
         .any(|t| w.has_tag(t, name));
-        if offset <= 0.5 && tall {
+        if tall {
             [p.x, p.y, p.z]
         } else {
-            [
-                p.x,
-                (self.position.y - f64::from(offset)).floor() as i32,
-                p.z,
-            ]
+            [p.x, fallback_y, p.z]
         }
     }
     /// Entity.getOnPos(offset) without a supporting block record.

@@ -909,6 +909,17 @@ impl crate::game::ServerGame<'_> {
                 from,
             ),
             Target::Stand(id) => self.command_damage_stand(id, ty, cause),
+            Target::General(id) => {
+                let direct_type = by.map(|t| self.target_type(t));
+                let source = sunrise_sim::health::HurtSource {
+                    damage_type: ty,
+                    causing: cause.and_then(|t| self.network_entity_id(t)).unwrap_or(0),
+                    direct: by.and_then(|t| self.network_entity_id(t)).unwrap_or(0),
+                    position: from,
+                    direct_type: direct_type.as_deref(),
+                };
+                self.hurt_general_row_by(id, amount, source, self.creative_source_of(cause))
+            }
             _ => false,
         }
     }
