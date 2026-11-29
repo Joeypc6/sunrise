@@ -1900,11 +1900,18 @@ mod tests {
 
     /// A content mod's arrow type is its own entity type: it loads by its id with
     /// its ammo as the default pickup item and its own base damage, a saved
-    /// `damage` replacing that, and saves under its id again.
+    /// `damage` replacing that, and saves under its id again. Its own process:
+    /// the arrow types are set once per process.
     #[test]
+    #[ignore = "daily"]
     fn a_mod_arrow_type_loads_and_saves_under_its_own_id_with_its_ammo_and_base_damage() {
         use crate::projectiles::ProjectileKind;
-        crate::projectiles::register_test_types();
+        if !crate::fresh_process::in_fresh_test_process(
+            "entity_nbt::tests::a_mod_arrow_type_loads_and_saves_under_its_own_id_with_its_ammo_and_base_damage",
+        ) {
+            return;
+        }
+        crate::projectiles::register_test_arrow_type();
         let parse = |text: &str| sunrise_core::nbt::parse_snbt(text).unwrap().0;
         let base_damage = |p: &crate::projectiles::Projectile| match p.kind {
             ProjectileKind::Arrow { base_damage, .. } => base_damage,

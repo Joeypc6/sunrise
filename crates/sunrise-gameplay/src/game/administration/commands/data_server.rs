@@ -583,15 +583,10 @@ impl crate::game::ServerGame<'_> {
                     .iter()
                     .position(|p| p.id == id)
                     .ok_or_else(stale)?;
-                if let Some(kind) =
-                    self.common.entities.projectiles[index]
-                        .arrow
-                        .as_ref()
-                        .map(|a| match a.mod_type {
-                            Some(t) => t.id,
-                            None if a.spectral => "minecraft:spectral_arrow",
-                            None => "minecraft:arrow",
-                        })
+                if let Some(kind) = self.common.entities.projectiles[index]
+                    .arrow
+                    .as_ref()
+                    .map(|a| a.entity_type())
                 {
                     self.load_resident_arrow(index, kind, &tag)
                         .ok_or_else(stale)?;

@@ -308,6 +308,18 @@ impl ArrowState {
             self.pickup = Pickup::CreativeOnly;
         }
     }
+    /// its entity type id: a content mod's arrow type's, `minecraft:spectral_arrow`
+    /// for a `SpectralArrow` (loaded as one, or carrying a spectral arrow), else
+    /// `minecraft:arrow`.
+    pub fn entity_type(&self) -> &'static str {
+        if let Some(t) = self.mod_type {
+            t.id
+        } else if self.spectral || &*self.pickup_item.item == "minecraft:spectral_arrow" {
+            "minecraft:spectral_arrow"
+        } else {
+            "minecraft:arrow"
+        }
+    }
     /// `AbstractArrow.setOwner`: a player's arrows may be picked up.
     pub fn set_owner(&mut self, owner: Option<Who>) {
         if owner == Some(Who::Player) && self.pickup == Pickup::Disallowed {

@@ -2164,11 +2164,10 @@ impl Content {
                         file.template
                     ));
                 }
-                if file
-                    .base_damage
-                    .is_some_and(|d| !(d.is_finite() && d >= 0.0))
-                {
-                    return Err(format!("{name}: base_damage is 0 or more"));
+                // `AbstractArrow.setBaseDamage` takes any value, and `onHitEntity`
+                // clamps the damage to 0 or more.
+                if file.base_damage.is_some_and(|d| !d.is_finite()) {
+                    return Err(format!("{name}: base_damage is a finite number"));
                 }
             } else if file.base_damage.is_some() {
                 return Err(format!(
@@ -2188,7 +2187,7 @@ impl Content {
                 .any(|t| t.item.as_ref() == Some(item))
             {
                 return Err(format!(
-                    "{name}: item {item:?} already throws another entity type"
+                    "{name}: item {item:?} is already another entity type's item"
                 ));
             }
             if !(file.damage.is_finite() && file.damage >= 0.0) {
@@ -4037,7 +4036,12 @@ capabilities = ["registries"]
             ("data/ruby/sunrise/entity_type/b.json", shared.as_bytes()),
         ];
         let e = smod("type-shared", MANIFEST_TEXT, files).unwrap_err();
-        assert!(e.contains("already throws another entity type"), "{e}");
+        assert!(
+            e.ends_with(
+                "data/ruby/sunrise/entity_type/b.json: item \"ruby:gem\" is already another entity type's item"
+            ),
+            "{e}"
+        );
     }
 
     #[test]
@@ -4075,42 +4079,38 @@ capabilities = ["registries"]
             ]
         );
         let arrow = |rest: &str| format!(r#"{{"template": "minecraft:arrow"{rest}}}"#);
+        // Each refusal, from the file name on (the package's own path comes before it).
         for (case, file, why) in [
             (
                 "arrow-no-item",
                 arrow(""),
-                "names the item that is its ammo",
+                "an arrow names the item that is its ammo".to_owned(),
             ),
             (
                 "arrow-vanilla-item",
                 arrow(r#", "item": "minecraft:arrow""#),
-                "is not one of this mod's items",
+                r#"item "minecraft:arrow" is not one of this mod's items"#.to_owned(),
             ),
             (
                 "arrow-damage",
                 arrow(r#", "item": "ruby:shaft", "damage": 2.0"#),
-                "an arrow's damage is its base_damage",
-            ),
-            (
-                "arrow-negative-base-damage",
-                arrow(r#", "item": "ruby:shaft", "base_damage": -1.0"#),
-                "base_damage is 0 or more",
+                "an arrow's damage is its base_damage (its template is minecraft:arrow)".to_owned(),
             ),
             (
                 "thrown-base-damage",
                 r#"{"template": "minecraft:snowball", "item": "ruby:shaft", "base_damage": 2.0}"#
                     .to_owned(),
-                "only an arrow has base_damage",
+                "only an arrow has base_damage (its template is minecraft:snowball)".to_owned(),
             ),
             (
                 "living-base-damage",
                 r#"{"template": "minecraft:zombie", "base_damage": 2.0}"#.to_owned(),
-                "a living type has no item or damage",
+                "a living type has no item or damage (its template is minecraft:zombie)".to_owned(),
             ),
             (
                 "arrow-attributes",
                 arrow(r#", "item": "ruby:shaft", "attributes": {"minecraft:max_health": 4}"#),
-                "only a living type has attributes",
+                "only a living type has attributes (its template is minecraft:arrow)".to_owned(),
             ),
         ] {
             let files: &[(&str, &[u8])] = &[
@@ -4118,8 +4118,34 @@ capabilities = ["registries"]
                 ("data/ruby/sunrise/entity_type/a.json", file.as_bytes()),
             ];
             let e = smod(case, MANIFEST_TEXT, files).unwrap_err();
-            assert!(e.contains(why), "{case}: {e}");
+            let want = format!("data/ruby/sunrise/entity_type/a.json: {why}");
+            assert!(e.ends_with(&want), "{case}: {e}");
         }
+        // A negative base damage is vanilla's to clamp on a hit, not a refusal.
+        let negative = arrow(r#", "item": "ruby:shaft", "base_damage": -1.0"#);
+        let files: &[(&str, &[u8])] = &[
+            ("data/ruby/sunrise/item/shaft.json", ITEM),
+            ("data/ruby/sunrise/entity_type/a.json", negative.as_bytes()),
+        ];
+        let content = smod("arrow-negative-base-damage", MANIFEST_TEXT, files).unwrap();
+        assert_eq!(content.entity_types[0].base_damage, Some(-1.0));
+        // One type per item, across the arrow and thrown families.
+        let shared = arrow(r#", "item": "ruby:shaft""#);
+        let files: &[(&str, &[u8])] = &[
+            ("data/ruby/sunrise/item/shaft.json", ITEM),
+            ("data/ruby/sunrise/entity_type/a.json", shared.as_bytes()),
+            (
+                "data/ruby/sunrise/entity_type/b.json",
+                br#"{"template": "minecraft:snowball", "item": "ruby:shaft"}"#,
+            ),
+        ];
+        let e = smod("arrow-shared-item", MANIFEST_TEXT, files).unwrap_err();
+        assert!(
+            e.ends_with(
+                "data/ruby/sunrise/entity_type/b.json: item \"ruby:shaft\" is already another entity type's item"
+            ),
+            "{e}"
+        );
     }
 
     #[test]

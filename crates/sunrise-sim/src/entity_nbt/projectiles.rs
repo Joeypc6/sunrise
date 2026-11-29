@@ -20,13 +20,7 @@ pub fn arrow_to_nbt(
     };
     let base = Base {
         // A content mod's arrow and a spectral arrow are their own entity types.
-        id: if let Some(t) = a.mod_type {
-            t.id
-        } else if a.spectral || &*a.pickup_item.item == "minecraft:spectral_arrow" {
-            "minecraft:spectral_arrow"
-        } else {
-            "minecraft:arrow"
-        },
+        id: a.entity_type(),
         uuid,
         position: p.position,
         motion: p.velocity,
@@ -115,7 +109,7 @@ pub fn arrow_from_nbt(
         .and_then(item_from_nbt)
         .unwrap_or_else(|| crate::items::ItemStack::new(default_item, 1));
     // `AbstractArrow.baseDamage`: the type's own until a saved `damage` replaces it.
-    let base_damage = mod_type.map_or(2.0, |t| t.base_damage);
+    let base_damage = mod_type.map_or(crate::projectiles::ARROW_BASE_DAMAGE, |t| t.base_damage);
     let kind = ProjectileKind::Arrow {
         base_damage: float(tag.get("damage")).unwrap_or(base_damage),
         critical: flag(tag, "crit"),

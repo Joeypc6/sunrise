@@ -108,7 +108,7 @@ pub fn projectile_kind(kind: &str) -> Option<ProjectileKind> {
         "minecraft:wither_skull" => ProjectileKind::WitherSkull { dangerous: false },
         // A content mod's arrow type is an arrow; the spawn gives it its type.
         _ if sunrise_client::projectiles::arrow_type(kind).is_some() => ProjectileKind::Arrow {
-            base_damage: 2.0,
+            base_damage: sunrise_client::projectiles::ARROW_BASE_DAMAGE,
             critical: false,
             effect: None,
         },

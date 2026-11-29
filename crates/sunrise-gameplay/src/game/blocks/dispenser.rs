@@ -1069,7 +1069,7 @@ impl crate::game::ServerGame<'_> {
                     // `set_arrow_item` below makes it the item's arrow type.
                     id if sunrise_sim::projectiles::arrow_by_item(id).is_some() => {
                         ProjectileKind::Arrow {
-                            base_damage: 2.0,
+                            base_damage: sunrise_sim::projectiles::ARROW_BASE_DAMAGE,
                             critical: false,
                             effect: tipped_effect(stack),
                         }

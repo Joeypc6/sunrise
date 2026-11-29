@@ -1702,12 +1702,11 @@ pub(in crate::game) fn register_entity_types(mods: &[sunrise_sim::mod_content::C
             .iter()
             .map(|t| t.id)
             .ne(thrown.iter().map(|t| t.id.as_str()));
-    // `AbstractArrow.baseDamage` starts at 2.0 unless the type sets its own.
-    let set = projectiles::register_arrow_types(
-        arrows
-            .iter()
-            .filter_map(|t| Some((t.id.clone(), t.item.clone()?, t.base_damage.unwrap_or(2.0)))),
-    );
+    // `AbstractArrow.baseDamage` starts at `ARROW_BASE_DAMAGE` unless the type sets its own.
+    let set = projectiles::register_arrow_types(arrows.iter().filter_map(|t| {
+        let base_damage = t.base_damage.unwrap_or(projectiles::ARROW_BASE_DAMAGE);
+        Some((t.id.clone(), t.item.clone()?, base_damage))
+    }));
     let arrows_changed = !set
         && projectiles::arrow_types()
             .iter()

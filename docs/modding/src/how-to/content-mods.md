@@ -962,9 +962,9 @@ returns `None` before the effect registry is complete; it never guesses a catego
 #### Entity types
 
 A mod entity type is declared in `data/<id>/sunrise/entity_type/<name>.json`. It copies a vanilla type:
-`minecraft:snowball`, a thrown item projectile, `minecraft:arrow`, an arrow (below), or a living mob (below). A thrown type's `item` is one of the mod's own
-items (one type per item), and `damage` (0 by default) is what a hit deals to anything it hits, as `thrown` damage from
-the thrower (the snowball's 3 to blazes is not copied):
+`minecraft:snowball`, a thrown item projectile, `minecraft:arrow`, an arrow (below), or a living mob (below). A thrown
+type's `item` is one of the mod's own items (one type per item), and `damage` (0 by default) is what a hit deals to
+anything it hits, as `thrown` damage from the thrower (the snowball's 3 to blazes is not copied):
 
 ```json
 { "template": "minecraft:snowball", "item": "ruby:ember", "damage": 2.0 }
@@ -981,8 +981,8 @@ mod keeps the saved ones as they are, frozen in place. A dispenser does not thro
 
 An arrow type copies vanilla's `Arrow`. Its `item` is one of the mod's own items (one type per item): the ammo that
 shoots it, as a mod's `ArrowItem` makes its own arrow in `createArrow`, and what picking it up gives. `base_damage`
-(vanilla's 2.0 by default) is its `AbstractArrow.baseDamage`, which its speed multiplies on a hit; `damage` is the thrown
-types' and is refused:
+(vanilla's 2.0 by default) is its `AbstractArrow.baseDamage`, which its speed multiplies on a hit (a negative one deals
+nothing, as `onHitEntity` clamps the damage to 0); `damage` is the thrown types' and is refused:
 
 ```json
 { "template": "minecraft:arrow", "item": "ruby:flint_dart", "base_damage": 3.0 }
@@ -1004,7 +1004,8 @@ and the arrow's tracking. Vanilla's entity type tags (`minecraft:arrows`, `minec
 A code mod hooks a mod arrow as it hooks vanilla's: `projectile_impact` sees it (its type is the mod's id) and can
 cancel its hit, `host.projectile(entity)` narrows it to a `ProjectileRef` whose pickup, pierce level, base damage and
 critical flag a mod reads and sets, and its entity attachments (`Holder::Entity`) keep the mod's own saved and synced
-data on it ([attachments](../concepts/attachments.md)).
+data on it ([attachments](../concepts/attachments.md)). A code mod can't yet spawn an arrow type or give it its own
+renderer (#6131, a later part).
 
 A code mod can spawn a thrown type at a position with a velocity of its own through
 `LevelRef::spawn_entity` with `SpawnBody::Thrown` ([spawning from a level](world/spawning.md#spawning-from-a-level)), or launch one with
