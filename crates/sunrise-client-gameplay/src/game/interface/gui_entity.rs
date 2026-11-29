@@ -23,7 +23,7 @@
 use super::mob_blocks::MobView;
 use super::native_block_entity_draw::{
     ADDITIVE_PASS, BlockEntityDraw, KEPT_FOR, additive_pass_routed, additive_quads_during,
-    under_rules,
+    release_additive, under_rules,
 };
 use super::stock_layer_mask::StockLayerMask;
 use crate::game::ClientGame;
@@ -114,8 +114,9 @@ thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::default();
     static WORLD: RefCell<WorldMadeEntities> = RefCell::default();
     /// The types of the entities world draws on this thread are drawing, outermost first: an
-    /// entity of a type already being drawn is refused, so nesting is bounded by the types.
-    static DRAWING: RefCell<Vec<*const MobType>> = const { RefCell::new(Vec::new()) };
+    /// entity of a type already being drawn (by id, so a type a resource reload replaced still
+    /// matches) is refused, so nesting is bounded by the types.
+    static DRAWING: RefCell<Vec<Arc<MobType>>> = const { RefCell::new(Vec::new()) };
     /// The dragon's eyes and death rays a world draw adds after its body.
     static DRAGON_ADDED: RefCell<Vec<Vertex>> = const { RefCell::new(Vec::new()) };
 }
@@ -126,12 +127,11 @@ struct Drawing;
 
 impl Drawing {
     fn enter(ty: &Arc<MobType>) -> Option<Self> {
-        let ty = Arc::as_ptr(ty);
         DRAWING.with_borrow_mut(|drawing| {
-            if drawing.contains(&ty) {
+            if drawing.iter().any(|drawn| drawn.id == ty.id) {
                 return None;
             }
-            drawing.push(ty);
+            drawing.push(ty.clone());
             Some(Self)
         })
     }
@@ -404,7 +404,7 @@ impl ClientGame<'_> {
         let mut out = std::mem::take(draw.vertices_mut());
         let mut added = 0;
         // A dragon drawn by a renderer this draw dispatched adds to the additive pass too.
-        let (drawn, nested) = additive_quads_during(|| {
+        let (drawn, mut nested) = additive_quads_during(|| {
             under_rules(rules, || {
                 let view = draw.view();
                 self.world_entity_geometry(entity, view, light, additive, &mut out, &mut added)
@@ -426,7 +426,9 @@ impl ClientGame<'_> {
             let quads = (draw.vertices_len() - start) / 4;
             if quads + added + nested > room {
                 draw.vertices_mut().truncate(start);
-                added = 0;
+                // The nested draws' additive quads went with it: so does their reservation.
+                release_additive(nested);
+                (added, nested) = (0, 0);
             }
             if added > 0 {
                 draw.begin_additive_pass(added);
@@ -472,7 +474,7 @@ impl ClientGame<'_> {
                 let made = self.world_made_entity(kind, ty, data, view.game_time)?;
                 let mut mob = made.borrow_mut();
                 stand_still(&mut mob);
-                self.world_mob_geometry(&mob, view, light, out);
+                self.world_mob_geometry(&mob, view, light, DVec3::ZERO, out);
             }
             GuiEntity::Existing(handle) => match self.native_entity_read_target(*handle) {
                 Some(Target::Dragon(id)) => {
@@ -490,12 +492,22 @@ impl ClientGame<'_> {
                     *added = self.world_dragon_geometry(preview, Some(dragon), partial, light, out);
                 }
                 Some(target) => {
-                    let mut mob = self.existing_gui_mob(target)?;
+                    // The client's entity itself, not a copy: seen from its feet, at the
+                    // origin, with its body's turn (`180 - yBodyRot`) undone after.
+                    let mob = self.existing_gui_mob_ref(target)?;
                     let Some(_drawing) = Drawing::enter(&mob.kind) else {
                         return Err(GuiEntityError::Nested);
                     };
-                    stand_still(&mut mob);
-                    self.world_mob_geometry(&mob, view, light, out);
+                    let feet = mob.previous.lerp(mob.position, f64::from(partial));
+                    let start = out.len();
+                    let feet = DVec3::new(feet.x, feet.y, feet.z);
+                    self.world_mob_geometry(mob, view, light, feet, out);
+                    let body = sunrise_sim::mobs::anim::body_rot(mob, partial);
+                    let turn = Mat4::from_rotation_y(body.to_radians());
+                    let normals = FaceNormals::new(turn);
+                    for v in &mut out[start..] {
+                        *v = posed_vertex(*v, turn, &normals);
+                    }
                 }
                 None => return Err(GuiEntityError::NoEntity),
             },
@@ -514,6 +526,7 @@ impl ClientGame<'_> {
         mob: &Mob,
         view: &mod_api::WorldRenderView<'_>,
         light: u32,
+        feet: DVec3,
         out: &mut Vec<Vertex>,
     ) {
         let lit = Lit {
@@ -521,7 +534,7 @@ impl ClientGame<'_> {
             in_world: true,
         };
         sunrise_client::mobs::render::without_overlay(|| {
-            self.mob_geometry_lit(mob, view.partial_tick, DVec3::ZERO, Some(view), lit, out);
+            self.mob_geometry_lit(mob, view.partial_tick, feet, Some(view), lit, out);
         });
     }
 
@@ -644,6 +657,12 @@ impl ClientGame<'_> {
 
     #[inline(always)]
     fn existing_gui_mob(&self, target: Target) -> Result<Mob, GuiEntityError> {
+        Ok(self.existing_gui_mob_ref(target)?.clone())
+    }
+
+    /// The client's living entity `target` names, as it is this frame.
+    #[inline(always)]
+    fn existing_gui_mob_ref(&self, target: Target) -> Result<&Mob, GuiEntityError> {
         let found = match target {
             Target::Mob(id) => self
                 .common
@@ -654,7 +673,7 @@ impl ClientGame<'_> {
             Target::Player => self.client.player_model.as_ref(),
             _ => None,
         };
-        Ok(found.ok_or(GuiEntityError::NoEntity)?.clone())
+        found.ok_or(GuiEntityError::NoEntity)
     }
 
     /// A new entity of living type `kind` loaded from `data`, made for drawing only.
@@ -1173,6 +1192,20 @@ mod tests {
                 );
                 assert_eq!(result, Ok(()));
                 assert!(golem.len() > bare.len(), "the pumpkin draws");
+                // MushroomCowMushroomLayer: a hurt mooshroom's mushrooms take no red either.
+                let mut hurt_cow = Compound::new();
+                hurt_cow.insert("HurtTime".into(), Tag::Short(10));
+                let (result, mooshroom) = drawn_in_world(
+                    game,
+                    &GuiEntity::with_data("minecraft:mooshroom", hurt_cow),
+                    Mat4::IDENTITY,
+                );
+                assert_eq!(result, Ok(()));
+                let (result, plain_cow) =
+                    drawn_in_world(game, &GuiEntity::kind("minecraft:cow"), Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                assert!(mooshroom.len() > plain_cow.len(), "the mushrooms draw");
+                assert!(!mooshroom.iter().any(overlaid), "no red on the mushrooms");
                 assert!(
                     !golem.iter().any(overlaid),
                     "no red on the golem or its pumpkin"
@@ -1218,12 +1251,7 @@ mod tests {
                     game.common.motion,
                     Position::ZERO,
                 ));
-                game.spawn_entity(
-                    21,
-                    "minecraft:zombie",
-                    [100.5, 64.0, -40.5],
-                    [90.0, 10.0, 90.0],
-                );
+                game.spawn_entity(21, "minecraft:zombie", [100.5, 64.0, -40.5], [0.0; 3]);
                 let tracked = game.entity(21).expect("tracked zombie handle");
                 let (result, existing) =
                     drawn_in_world(game, &GuiEntity::existing(tracked), Mat4::IDENTITY);
@@ -1951,9 +1979,17 @@ mod tests {
                         dragons.lock().unwrap().last(),
                         Some(&Err(GuiEntityError::Unavailable))
                     );
+                    let tagged =
+                        |v: &[Vertex]| v.iter().filter(|v| v.layer & ADDITIVE_PASS != 0).count();
+                    // The dragon's eyes, as a routed draw of the dragon alone tags them.
+                    let dragon_eyes;
                     {
                         let _routed =
                             crate::game::native_block_entity_draw::AdditivePassRouted::enter();
+                        let (result, alone) =
+                            drawn_in_world(game, &GuiEntity::kind(DRAGON), Mat4::IDENTITY);
+                        assert_eq!(result, Ok(()));
+                        dragon_eyes = tagged(&alone);
                         let mut inside =
                             crate::game::client_side::native_block_entity_draw::tests::draw();
                         let result =
@@ -1961,12 +1997,30 @@ mod tests {
                         assert_eq!(result, Ok(()));
                         assert!(inside.test_additive(), "the destination holds the eyes");
                         assert_eq!(dragons.lock().unwrap().last(), Some(&Ok(())));
-                        let tagged = inside
-                            .test_vertices()
-                            .iter()
-                            .filter(|v| v.layer & ADDITIVE_PASS != 0)
-                            .count();
-                        assert!(tagged > 0);
+                        assert_eq!(tagged(inside.test_vertices()), dragon_eyes);
+                        let whole = inside.test_vertices().len() / 4;
+
+                        // Room for the renderer's quads and the dragon once, not twice: the
+                        // dragon is left out whole, the destination holds no additive quad and
+                        // later draws reserve nothing more for it.
+                        crate::game::native_block_entity_draw::route_additive_pass(
+                            &mut [],
+                            &mut Vec::new(),
+                        );
+                        let reserved = game.entity_batch_reserved_quads();
+                        let most = EntityQuadCapacity::default_device().max_quads();
+                        let mut tight =
+                            crate::game::client_side::native_block_entity_draw::tests::draw()
+                                .with_quad_budget(
+                                    EntityQuadCapacity::default_device(),
+                                    most - whole,
+                                );
+                        let result =
+                            game.test_with_draw_context(&mut tight, |ctx| ctx.entity(&zombie));
+                        assert_eq!(result, Ok(()));
+                        assert!(!tight.test_additive());
+                        assert_eq!(tagged(tight.test_vertices()), 0);
+                        assert_eq!(game.entity_batch_reserved_quads(), reserved);
                     }
                     // Back to a frame with nothing waiting to move.
                     crate::game::native_block_entity_draw::route_additive_pass(
@@ -2036,6 +2090,14 @@ mod tests {
                         Position::new(0.5, 64.0, 0.5),
                     ));
                     game.spawn_entity(21, "minecraft:zombie", [0.5, 64.0, 3.5], [0.0; 3]);
+                    // Glowing: its outline copy must leave the dragon's eyes out
+                    // (`RenderTypes.eyes` sets no outline).
+                    game.common.entities.mobs.for_each_mut(|m| {
+                        if m.id == 21 {
+                            m.glowing = true;
+                        }
+                    });
+                    game.client.glowing_vertices.get_mut().clear();
                     let mut additive = Vec::new();
                     let (entities, _, _, _) = game.entity_geometry(
                         DVec3::new(0.5, 65.62, 0.5),
@@ -2044,8 +2106,14 @@ mod tests {
                         Vec::new(),
                         &mut additive,
                     );
+                    // The world draws the zombie itself, outside the drawing stack, so its
+                    // renderer's zombie draws once more before one is refused: two dragons.
                     let eyes = additive.iter().filter(|v| v.layer & 0xffff == 2).count();
-                    assert!(eyes > 0, "the dragon's eyes in the additive stream");
+                    assert_eq!(
+                        eyes,
+                        2 * dragon_eyes,
+                        "the dragons' eyes in the additive stream"
+                    );
                     assert!(
                         entities
                             .iter()
@@ -2059,7 +2127,15 @@ mod tests {
                         .iter()
                         .filter(|q| q.iter().all(|v| v.pos == q[0].pos))
                         .count();
-                    assert!(flat * 4 >= eyes, "each moved quad keeps its place");
+                    assert_eq!(flat * 4, eyes, "each moved quad keeps its place");
+                    let glowing = game.client.glowing_vertices.get_mut();
+                    assert!(!glowing.is_empty(), "the zombie is outlined");
+                    assert!(
+                        glowing
+                            .iter()
+                            .all(|v| v.layer & ADDITIVE_PASS == 0 && v.layer & 0xffff != 2),
+                        "no eye in the outline"
+                    );
                 },
             );
         });

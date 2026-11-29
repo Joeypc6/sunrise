@@ -405,7 +405,11 @@ impl crate::game::ClientGame<'_> {
                     .outline_since(first, color);
             }
             if vis.outline_only() {
-                out.truncate(entity_start);
+                crate::game::native_block_entity_draw::dropping_additive(
+                    out,
+                    entity_start,
+                    |out| out.truncate(entity_start),
+                );
                 return;
             }
         }
@@ -413,7 +417,9 @@ impl crate::game::ClientGame<'_> {
         // of whether the body is hidden behind terrain.
         if outline.is_none() && culling.checks_vertices() && beam.is_none() {
             // What the GPU draws of the mob counts by its bounds' corners.
-            self.cull_skinned(out, entity_start, skinned);
+            crate::game::native_block_entity_draw::dropping_additive(out, entity_start, |out| {
+                self.cull_skinned(out, entity_start, skinned)
+            });
         }
         // GuardianRenderer: the laser to the locked target.
         if let Some((time, scale)) = beam

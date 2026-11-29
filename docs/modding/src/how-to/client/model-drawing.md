@@ -555,7 +555,8 @@ draw.pop();
 - `GuiEntity::Kind { kind, data }` makes the entity from its type and saved fields, never adding
   it to a level; the game keeps each one while it is drawn, so every entity drawn each frame is
   made once, however many there are. `GuiEntity::Existing(handle)` draws a client entity as it is
-  this frame, with its position and rotations taken as zero.
+  this frame, with its position and its body's turn taken as zero (its head keeps its turn from
+  the body); it is drawn from the entity itself, not a copy.
 - What it draws joins your draw's vertices by your draw's rules. When the frame's entity batch is
   full at the call, it returns `Ok` and nothing is looked up, made or drawn; once the batch fills
   during the draw, a renderer's and layer's quads are refused and the vanilla model is trimmed. In
@@ -577,8 +578,8 @@ draw.pop();
 - An unknown or non-living type is `GuiEntityError::UnknownType`, data naming another type
   `BadData`, a gone handle (or a dragon's part) `NoEntity`. Entities nest: a renderer or layer
   can draw entities of other types. Asking for an entity of a type already being drawn (a zombie
-  renderer drawing a zombie, whatever its data) is `GuiEntityError::Nested`, so nesting ends
-  within as many levels as there are living types.
+  renderer drawing a zombie, whatever its data) is `GuiEntityError::Nested`, so there is at most
+  one level per living type below the first entity.
 
 ## Before and after a living entity draws
 

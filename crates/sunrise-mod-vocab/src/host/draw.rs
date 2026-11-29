@@ -747,8 +747,9 @@ pub trait BlockEntityDrawContext {
     ///   entity drawn every frame is made once, however many are drawn; one not drawn for 100
     ///   game ticks is dropped, as kept block entity geometry is ([`Self::keep`]).
     /// - [`GuiEntity::Existing`] draws a client-level entity as it is this frame (its equipment,
-    ///   its walk, its hurt, death and swell, with no overlay), with its position and rotations
-    ///   taken as zero, as the spawner's display entity and a carried entity are.
+    ///   its walk, its hurt, death and swell, with no overlay, its head's turn from its body),
+    ///   with its position and its body's turn taken as zero, as the spawner's display entity
+    ///   and a carried entity are. It is drawn from the entity itself, never copied.
     ///
     /// It is drawn as in the world, by a mod's `register_entity_renderers` renderer for its type
     /// in place of its model, else its vanilla model and layers (the blocks it wears, holds or
@@ -778,10 +779,10 @@ pub trait BlockEntityDrawContext {
     /// [`GuiEntityError::BadData`] for `data` naming another type or not loading as this one,
     /// [`GuiEntityError::NoEntity`] for a stale or non-living handle (a dragon's part too),
     /// [`GuiEntityError::Unavailable`] for the dragon where no additive pass follows, and
-    /// [`GuiEntityError::Nested`] for an entity of a type already being drawn on this thread:
-    /// one its renderer or a layer asks for, directly or through other entities' draws. Entities
-    /// of other types nest freely, so nesting ends within as many levels as there are living
-    /// types, whatever data a mod makes. A refused call draws nothing. A client's call: nothing
+    /// [`GuiEntityError::Nested`] for an entity of a type (by id) already being drawn by this
+    /// call on this thread: one its renderer or a layer asks for, directly or through other
+    /// entities' draws. Entities of other types nest freely, so there is at most one level per
+    /// living type below the first entity, whatever data a mod makes. A refused call draws nothing. A client's call: nothing
     /// is made or drawn unless a mod calls it.
     fn entity(&mut self, entity: &GuiEntity) -> Result<(), GuiEntityError>;
 }

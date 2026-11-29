@@ -63,8 +63,11 @@ impl crate::game::ClientGame<'_> {
         self.client.glowing_vertices.borrow_mut().extend(
             vertices
                 .iter()
+                // `RenderTypes.eyes` and `dragonRays` (an additive-pass quad a nested dragon
+                // drew) set no outline.
                 .filter(|v| {
                     v.layer & 0xffff != sunrise_client_render::gfx::ARMOR_GLINT_ONLY_OVERLAY
+                        && v.layer & sunrise_client_render::gfx::ADDITIVE_PASS == 0
                 })
                 .map(|v| Vertex {
                     color,

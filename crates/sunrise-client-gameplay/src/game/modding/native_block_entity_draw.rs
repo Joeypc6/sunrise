@@ -54,6 +54,12 @@ impl AdditivePassRouted {
     pub(in crate::game) fn enter() -> Self {
         Self(ADDITIVE_ROUTED.replace(true))
     }
+    /// A stretch of the entity pass whose geometry leaves the frame's entities before the pass
+    /// moves their additive quads (the first-person body the shadow pass alone draws): draws in
+    /// it tag none.
+    pub(in crate::game) fn off() -> Self {
+        Self(ADDITIVE_ROUTED.replace(false))
+    }
 }
 
 impl Drop for AdditivePassRouted {
@@ -77,6 +83,38 @@ pub(in crate::game) fn route_additive_pass(entities: &mut [Vertex], additive: &m
     if ADDITIVE_QUADS.replace(0) > 0 {
         move_additive_pass(entities, additive);
     }
+}
+
+/// The [`ADDITIVE_PASS`] quads among `vertices`: none read while no draw tagged one.
+fn tagged_quads(vertices: &[Vertex]) -> usize {
+    if ADDITIVE_QUADS.get() == 0 {
+        return 0;
+    }
+    vertices
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|q| q[0].layer & ADDITIVE_PASS != 0)
+        .count()
+}
+
+/// Gives back the reservation of `quads` [`ADDITIVE_PASS`] quads that were dropped before the
+/// frame moved them (a draw left out whole, an entity culled or drawn only as its outline).
+pub(in crate::game) fn release_additive(quads: usize) {
+    ADDITIVE_QUADS.set(ADDITIVE_QUADS.get().saturating_sub(quads));
+}
+
+/// Runs `edit` on `out`, which may drop vertices from `start` on (culling, an outline-only
+/// entity), and gives back the reservation of the [`ADDITIVE_PASS`] quads it dropped.
+pub(in crate::game) fn dropping_additive(
+    out: &mut Vec<Vertex>,
+    start: usize,
+    edit: impl FnOnce(&mut Vec<Vertex>),
+) {
+    let before = tagged_quads(&out[start.min(out.len())..]);
+    edit(out);
+    let after = tagged_quads(&out[start.min(out.len())..]);
+    release_additive(before.saturating_sub(after));
 }
 
 /// Runs `draw` and says how many [`ADDITIVE_PASS`] quads the draws inside it tagged: a draw that

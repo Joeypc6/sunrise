@@ -520,7 +520,8 @@ impl ClientGame<'_> {
         {
             let bob = f64::from(sunrise_client::end_crystal::y(c.time as f32 + a));
             let to = glam::DVec3::new(c.position.x, c.position.y + bob, c.position.z);
-            self.crystal_beam(pos, to - pos, self.visual_ticks() as f32 + a, camera, out);
+            // `submitCrystalBeams(..., state.ageInTicks, ...)`: the dragon's own age.
+            self.crystal_beam(pos, to - pos, d.ticks as f32 + a, camera, out);
         }
     }
     /// `submitCrystalBeams`: an eight-sided scrolling beam tube from `from` (+2 up) along `delta`,
