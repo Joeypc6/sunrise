@@ -850,9 +850,10 @@ def pick_scenario(d, out):
     def carried():
         return d('inventory')['carried']
 
-    # Vanilla menu indices: an item tab (ItemPickerMenu) has its 45 display slots first, then
-    # the hotbar; the survival inventory (InventoryMenu) has the hotbar at 36.
-    HOTBAR = 'slot-45'
+    # Vanilla menu indices of the player's InventoryMenu: the hotbar is 36..44, on an item tab
+    # too (its display slots are the client-only ItemPickerMenu's, which the mod API does not
+    # expose, so step 2 is skipped until it does).
+    HOTBAR = 'slot-36'
 
     # 1. An item tab: the hotbar slot's stack is cloned, the slot keeps its 2 logs.
     assert d('open_inventory')['screen'] == 'creative'
@@ -865,20 +866,16 @@ def pick_scenario(d, out):
     d('command', command='clear @s')
     d('give', item='oak_log', count=2)
 
-    # 2. The tab's own display slot gives a full stack too, not one item.
-    d('open_inventory')
-    shown = widgets(d)['slot-0']['stack']
-    d('click', id='slot-0', middle=True)
-    assert carried() == {'item': shown['item'], 'count': 64}, (shown, carried())
-    d('close')
+    # 2. The tab's own display slot gives a full stack too, not one item: needs the item tab's
+    # slots as widgets (known gap, see the PR).
 
     # 3. Survival: the middle button over a slot does nothing.
     d('command', command='gamemode survival')
     d('command', command='clear @s')
     d('give', item='oak_log', count=2)
     assert d('open_inventory')['screen'] == 'inventory'
-    d('click', id='slot-36', middle=True)
-    # The clone of step 2 lived only on this client: ItemPickerMenu's carried stack is the
+    d('click', id=HOTBAR, middle=True)
+    # The clone of step 1 lived only on this client: ItemPickerMenu's carried stack is the
     # inventoryMenu's, and AbstractContainerMenu.removed clears it only for a ServerPlayer. With a
     # stack in hand, mouseReleased sends CLONE, the server finds the carried stack it was told about
     # wrong and sends the empty one back (broadcastChanges). On the server thread that takes a
@@ -888,9 +885,9 @@ def pick_scenario(d, out):
             break
         d('wait', ticks=1)
     assert carried() is None, carried()
-    assert widgets(d)['slot-36']['stack'] == {'item': 'minecraft:oak_log', 'count': 2}
+    assert widgets(d)[HOTBAR]['stack'] == {'item': 'minecraft:oak_log', 'count': 2}
     d('close')
-    return {'cloned': shown['item']}
+    return {'cloned': 'minecraft:oak_log', 'display_slot': 'skipped: no typed read of the item tab'}
 
 
 def suggestions_scenario(d, out):
@@ -945,7 +942,14 @@ def manage_scenario(d, out):
     d('give', item='bucket')
     d('select', slot='bucket')
     pos = d('state')['player']['position']
+    # Grass or flowers between the eyes and the cow would take the right click (their outline
+    # stops the crosshair, as in vanilla), and a slope lets the cow wander out of sight: a flat
+    # floor with nothing above it first.
+    d('command', command='fill ~-4 ~-1 ~-3 ~4 ~-1 ~7 grass_block')
+    d('command', command='fill ~-4 ~ ~-3 ~4 ~2 ~7 air')
     cow = d('summon', kind='cow', x=pos[0], y=pos[1], z=pos[2] + 2)['id']
+    # A cow that wanders off is behind the floor's edge by the time it is clicked.
+    d('command', command='data merge entity @e[type=cow,limit=1,sort=nearest] {NoAI:1b}')
     d('wait', ticks=5)
     d('interact_entity', id=cow)
     items = {s.get('item') for s in d('inventory')['hotbar'] if s}

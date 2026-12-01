@@ -75,6 +75,48 @@ fn wait() -> MutexGuard<'static, UiWait> {
     WAIT.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// `type` lines that found nothing to type into, retried each frame until their deadline: a
+/// `key t tap` just before opens the chat screen on the next client tick (`handleKeybinds`).
+static TYPE_RETRY: Mutex<Vec<(Vec<String>, ControlReply, std::time::Instant)>> =
+    Mutex::new(Vec::new());
+/// Whether [`TYPE_RETRY`] holds a line: the per-frame check reads only this.
+static TYPE_RETRYING: AtomicBool = AtomicBool::new(false);
+/// How long a `type` line waits for something to type into.
+const TYPE_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+
+thread_local! {
+    /// Set while a held `type` line is retried, so a failure comes back instead of being held again.
+    static RETRYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Once a frame: the held `type` lines are tried again.
+fn retry_type(host: &mut dyn ClientHost) {
+    if !TYPE_RETRYING.load(Ordering::Acquire) {
+        return;
+    }
+    let held = std::mem::take(&mut *TYPE_RETRY.lock().unwrap_or_else(|p| p.into_inner()));
+    let mut kept = Vec::new();
+    for (words, reply, deadline) in held {
+        let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+        let last = std::time::Instant::now() >= deadline;
+        RETRYING.with(|r| r.set(true));
+        let result = command(host, &refs);
+        RETRYING.with(|r| r.set(false));
+        match result {
+            Ok(Handled::Reply(value)) => {
+                reply.send(value.to_string());
+            }
+            Err(message) if last => {
+                reply.send(crate::protocol::error_line(&message));
+            }
+            Err(_) | Ok(Handled::Deferred | Handled::No) => kept.push((words, reply, deadline)),
+        }
+    }
+    let mut list = TYPE_RETRY.lock().unwrap_or_else(|p| p.into_inner());
+    list.extend(kept);
+    TYPE_RETRYING.store(!list.is_empty(), Ordering::Release);
+}
+
 /// `open-inventory` opened the inventory: its reply names the screen once a frame has drawn it,
 /// as a click's widget commands wait.
 pub fn reply_after_frame(reply: ControlReply) {
@@ -92,6 +134,7 @@ fn clicked() {
 /// Once a frame while an endpoint is open, before its lines are answered: the frame the last
 /// click was drawn in has passed, so the widget commands held for it run.
 pub fn frame(host: &mut dyn ClientHost) {
+    retry_type(host);
     if !CLICKED.load(Ordering::Acquire) {
         return;
     }
@@ -675,6 +718,16 @@ pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, Str
             } else {
                 text.chars().all(|c| host.inject_char(c))
             };
+            if !typed && !RETRYING.with(std::cell::Cell::get) {
+                let reply = current_reply()?;
+                TYPE_RETRY.lock().unwrap_or_else(|p| p.into_inner()).push((
+                    words.iter().map(|w| (*w).to_owned()).collect(),
+                    reply,
+                    std::time::Instant::now() + TYPE_WAIT,
+                ));
+                TYPE_RETRYING.store(true, Ordering::Release);
+                return Ok(Handled::Deferred);
+            }
             if !typed {
                 return Err(
                     "type needs the chat screen (key t tap), a sign or book, the language search, the creative search, the anvil or World Options".into(),

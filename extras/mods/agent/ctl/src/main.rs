@@ -453,9 +453,9 @@ impl Session {
         let deadline = Instant::now() + Duration::from_secs_f64(limit.max(0.0));
         loop {
             let status = self.game("status")?;
-            // On a server (single player's server thread too), also the
-            // level around the player.
-            if status["ready"] == true && status["server"]["loaded"] != false {
+            // The player is in, the loading screen closed and no chunk waits
+            // (`ClientViewClientHost::level_ready`).
+            if status["ready"] == true {
                 return Ok(status);
             }
             if Instant::now() > deadline {

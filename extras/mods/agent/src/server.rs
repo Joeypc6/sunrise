@@ -80,12 +80,10 @@ struct HurtLog {
 }
 
 /// A save the owner asked for (`save`, `save-all`, a recording's `world-root`), answered once
-/// every level it asked to save has been saved.
+/// the world save it queued has been written.
 struct SaveWait {
     id: u64,
     owner: PlayerRef,
-    /// The dimensions whose `level_save` has not fired yet.
-    left: std::collections::BTreeSet<String>,
     /// The world's folder name, for `world-root`; `None` answers `{"ok": true}`.
     folder: Option<String>,
 }
@@ -94,6 +92,26 @@ static SAVES: Mutex<Vec<SaveWait>> = Mutex::new(Vec::new());
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Server answers held until the client tick they are released at, with their reply channel.
+static HELD: Mutex<Vec<(u64, ControlReply, String)>> = Mutex::new(Vec::new());
+
+/// Once a client tick: the held server answers whose tick has come (or whose world closed) go out.
+pub fn client_tick() {
+    let mut held = lock(&HELD);
+    if held.is_empty() {
+        return;
+    }
+    let now = crate::events::ticks();
+    let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *held)
+        .into_iter()
+        .partition(|(at, _, _)| now == 0 || *at <= now);
+    *held = waiting;
+    drop(held);
+    for (_, reply, text) in due {
+        reply.send(text);
+    }
 }
 
 /// Where a server answer goes.
@@ -260,7 +278,11 @@ fn answer_payload(message: Message, context: &mut dyn IPayloadContext) -> Result
     };
     match pending {
         Pending::Reply(reply) => {
-            reply.send(text);
+            // The server sends this answer from the request's handler, and what the command
+            // changed (an inventory, a block) at the end of its tick: the line is answered once
+            // the client has had two ticks to apply those packets, so a `select` right after a
+            // `give` finds the item.
+            lock(&HELD).push((crate::events::ticks() + 2, reply, text));
         }
         Pending::Then(then) => {
             let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -313,33 +335,17 @@ fn serve_payload(message: Message, context: &mut dyn IPayloadContext) -> Result<
         .map_err(|e| format!("{e:?}"))
 }
 
-/// Ask every loaded level to save, as the engine's save did on its server thread (vanilla's
-/// `save-all` is a dedicated-server command, so the integrated server's console has none). The
-/// answer goes out from [`level_save`] once each of them has been saved.
+/// Queue a whole-world save, as the engine's save did on its server thread (vanilla's `save-all`
+/// is a dedicated-server command, so the integrated server's console has none). The answer goes
+/// out from [`world_saved`] once it is written.
 fn start_save(
     host: &mut dyn ServerHost,
     owner: PlayerRef,
     id: u64,
     command: &str,
 ) -> Result<(), String> {
-    let mut levels = Vec::new();
-    let _ = host
-        .levels()
-        .visit_levels(&mut |level| {
-            levels.push(level);
-            ControlFlow::Continue(())
-        })
-        .map_err(|e| format!("{e:?}"))?;
-    let mut left = std::collections::BTreeSet::new();
-    for level in levels {
-        let name = level.dimension().id(&*host).map(|d| d.to_string());
-        if let Some(name) = name
-            && level.request_save(host)
-        {
-            left.insert(name);
-        }
-    }
-    if left.is_empty() {
+    // `save-all` also rewrites chunks that were not modified, as `save-all flush` does.
+    if !host.request_world_save(command == "save-all") {
         return Err("no world is open".into());
     }
     let folder = if command == "world-root" {
@@ -352,29 +358,20 @@ fn start_save(
     } else {
         None
     };
-    lock(&SAVES).push(SaveWait {
-        id,
-        owner,
-        left,
-        folder,
-    });
+    lock(&SAVES).push(SaveWait { id, owner, folder });
     Ok(())
 }
 
-/// The `level_save` hook: a level a waiting save asked for is saved; a save whose levels are
-/// all saved is answered.
-pub fn level_save(host: &mut dyn ServerHost, dimension: &str) {
-    let done: Vec<SaveWait> = {
-        let mut saves = lock(&SAVES);
-        for save in saves.iter_mut() {
-            save.left.remove(dimension);
-        }
-        let (done, waiting) = std::mem::take(&mut *saves)
-            .into_iter()
-            .partition(|save| save.left.is_empty());
-        *saves = waiting;
-        done
-    };
+/// The `world_saved` hook: a save written with its writes awaited (`wait`, as the queued save
+/// is; an autosave is not) answers every save waiting for one.
+pub fn world_saved(host: &mut dyn ServerHost, wait: bool) {
+    if !wait {
+        return;
+    }
+    let done = std::mem::take(&mut *lock(&SAVES));
+    if done.is_empty() {
+        return;
+    }
     let Some(token) = TO_CLIENT.get() else {
         return;
     };

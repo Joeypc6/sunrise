@@ -163,21 +163,12 @@ The reply fields of the commands described so far (more follow, a group at a tim
 | `selected` | integer | the selected hotbar slot, 1 to 9 |
 | `held` | object, null | the held stack as item and count; null when empty |
 | `offhand` | object, null | the offhand stack as item, count and damage; null when empty |
-| `keys` | array | the keys the game holds down, each a string |
 | `fps` | number | frames per second |
 | `frames` | integer | frames drawn so far |
 | `ticks` | integer | game ticks so far |
 | `day_time` | integer | the world's time of day, ticks |
-| `uptime_seconds` | number | seconds since the game started |
 | `render_distance` | integer | chunks |
-| `chunks` | integer | chunks loaded |
-| `mobs` | integer | mobs this side knows |
-| `block_entities` | integer | block entities loaded |
 | `ready` | boolean | the player has spawned and no chunk is still being received, meshed or uploaded |
-| `streaming` | object | chunk streaming stages and their counts |
-| `renderer` | object, null | GPU, driver, backend, size, draw counts and GPU memory; null without a renderer |
-| `display` | object, null | the monitor: width, height, scale, refresh_hz; null without a window |
-| `server` | object, null | the connected server's address, name and state; null when not connected |
 
 ### `hello`
 

@@ -230,6 +230,7 @@ impl mod_api::Hooks for Agent {
         // `sunrise-ctl` command connects only for its own line.
         events::client_tick_post(host, OPEN.load(Ordering::Acquire));
         record::client_tick_post(host);
+        server::client_tick();
         // The running task, turn and drops advance.
         if OPEN.load(Ordering::Acquire) {
             actions::tick(host);
@@ -312,12 +313,12 @@ impl mod_api::Hooks for Agent {
         }
     }
 
-    fn level_save(
+    fn world_saved(
         &self,
         host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::LevelSaveEvent<'_>,
+        event: &mut mod_api::WorldSavedEvent,
     ) {
-        server::level_save(host, event.dimension);
+        server::world_saved(host, event.wait);
     }
 
     fn living_damage_post(&self, _host: &mut dyn HitHost, event: &mut LivingDamagePostEvent<'_>) {
