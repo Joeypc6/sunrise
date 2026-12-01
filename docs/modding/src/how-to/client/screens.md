@@ -154,6 +154,16 @@ merchant menu. An open merchant menu can return `Ok(Some(vec![]))` before the of
 `Err(LevelReadError::Unavailable)` means the snapshot couldn't be read. The call doesn't select
 an offer, buy anything, or send packets; the server still decides every trade.
 
+## Reading a menu's data slots
+
+`menu.data_slot(host, index)` reads the open menu's synced data slot as the client holds it
+(`ContainerData.get`), in vanilla's order for the menu type: a brewing stand's 0 `brewTime` and
+1 `fuel`, a furnace's 0..=3 burn and cook times, an enchanting table's 0..=2 costs, an anvil's
+0 cost, a stonecutter's or loom's 0 selected index (-1 for none), a beacon's levels and powers,
+a lectern's page and a crafter's slot states. `None` for another menu, an index past its slots
+or a content mod's menu. `menu.stonecutter_recipes(host)` lists the open stonecutter's visible
+recipes' results in button order.
+
 ## Frame coordinates
 
 A [registered menu screen factory](../world/machine-menu-data.md#the-menus-screen)

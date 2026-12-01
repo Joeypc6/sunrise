@@ -120,6 +120,10 @@ pub(crate) mod tests {
         include!("client_menu_tests.rs");
     }
     #[cfg(test)]
+    pub(crate) mod menu_data_slots_tests {
+        include!("menu_data_slots_tests.rs");
+    }
+    #[cfg(test)]
     pub(crate) mod client_player_reads_tests {
         include!("client_player_reads_tests.rs");
     }

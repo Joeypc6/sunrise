@@ -1,6 +1,6 @@
 //! The player's stacks and the open screen: `inventory`, `screen`, `menu`, and the chat:
 //! `messages`, `chat-log`.
-use super::item_json::{counts, menu_stack_value, slot_value, stack_value};
+use super::item_json::{counts, item_id, menu_stack_value, slot_value, stack_value};
 use super::state::{component_json, in_world, screen_label};
 use super::title::title_value;
 use mod_api::client::widgets::WidgetKind;
@@ -181,7 +181,38 @@ pub fn menu_value(host: &dyn ClientHost) -> Value {
         "carried": carried.as_ref().map(|s| menu_stack_value(host, s)),
         "level": level,
         "slots": slots,
+        "info": menu_info(host),
     })
+}
+
+/// `menu`'s `info`: the open station's synced data slots (`MenuRef::data_slot`), under the
+/// names the engine's reply gave them: a brewing stand's `brew_time` and `fuel`, an enchanting
+/// table's `costs`, an anvil's `anvil_cost`, and a stonecutter's `recipe_results` (item ids in
+/// button order) and `selected` (null for none). Null for any other menu. The engine reply's
+/// `bookcases`, `clues` text, `recipes` ids and `result` have no vanilla menu source and are
+/// left out.
+fn menu_info(host: &dyn ClientHost) -> Value {
+    let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else {
+        return Value::Null;
+    };
+    let data = |index: usize| menu.data_slot(host, index);
+    match menu.kind(host).flatten().as_deref() {
+        Some("minecraft:brewing_stand") => json!({ "brew_time": data(0), "fuel": data(1) }),
+        Some("minecraft:enchantment") => json!({
+            "costs": [data(0).unwrap_or(0), data(1).unwrap_or(0), data(2).unwrap_or(0)],
+        }),
+        Some("minecraft:anvil") => json!({ "anvil_cost": data(0) }),
+        Some("minecraft:stonecutter") => json!({
+            "recipe_results": menu
+                .stonecutter_recipes(host)
+                .unwrap_or_default()
+                .iter()
+                .map(|stack| item_id(host, stack))
+                .collect::<Vec<_>>(),
+            "selected": data(0).filter(|&i| i >= 0),
+        }),
+        _ => Value::Null,
+    }
 }
 
 /// The newest `n` chat messages, newest first.
