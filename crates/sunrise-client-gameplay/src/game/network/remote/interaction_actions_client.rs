@@ -327,7 +327,6 @@ impl crate::game::ClientGame<'_> {
         if ready {
             sunrise_client::interaction_input::tick(&mut RemoteInputWorld(self));
         }
-        self.finish_agent_attack_input(ready);
         if ready && self.common.clicks.miss_time > 0 {
             self.common.clicks.miss_time -= 1;
         }
@@ -603,11 +602,6 @@ impl crate::game::ClientGame<'_> {
         self.with_interaction_swing_scope(|game| game.remote_use_inner(attempt));
     }
     pub fn remote_start_attack(&mut self) -> bool {
-        // An agent's `attack ID` checks its entity against the pick its click is taken with,
-        // and its click on another target is dropped before it acts.
-        if self.agent_attack_click_refused() {
-            return false;
-        }
         self.with_interaction_swing_scope(|game| game.remote_start_attack_inner())
     }
     pub fn remote_continue_attack(&mut self, down: bool) {

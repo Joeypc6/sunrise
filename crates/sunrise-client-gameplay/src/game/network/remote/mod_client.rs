@@ -1069,10 +1069,6 @@ impl crate::game::ClientGame<'_> {
     pub fn remote_abilities(&self) -> Option<&sunrise_sim::lan::abilities::PlayerAbilities> {
         self.client.remote.as_ref().map(|r| &r.abilities)
     }
-    /// The attack clicks queued for the next tick (`KeyMapping.click`, not yet handled).
-    pub(in crate::game) fn remote_attack_clicks_queued(&self) -> u32 {
-        self.pending_mapping_clicks("key.attack")
-    }
     /// Received events left for the next frame (`poll_remote`): until they
     /// are handled, the terrain the server sent is not all there.
     pub(in crate::game) fn remote_backlog(&self) -> usize {

@@ -1,0 +1,4 @@
+{
+  "sunrise_agent.agent_control": "Agent Control",
+  "sunrise_agent.agent_control.tooltip": "Lets your own AI agent or a script play this game through sunrise-ctl. Only programs of this user on this computer can connect."
+}

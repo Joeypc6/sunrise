@@ -124,6 +124,7 @@ pub mod collision_parts;
 pub mod command_storage;
 pub mod content_identity;
 pub mod control;
+pub mod driver;
 pub mod crafting;
 pub mod cushion;
 pub mod custom_registry_net;

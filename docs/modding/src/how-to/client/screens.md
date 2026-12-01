@@ -36,6 +36,11 @@ the sign's block position and whether its front side is being edited. It returns
 editor open, or outside a world. A close of the sign editor always sends the sign update, however it
 closes; there is no close that skips it, because the vanilla client never omits that packet.
 
+`ClientHost::open_dialog()` returns the open server dialog as a `DialogView`: its type, title, body,
+button labels and each input's current value. `ClientHost::chat_input()` returns the chat box's text and,
+while it shows, the suggestions list with its selected entry. `ClientHost::open_book()` returns the open
+book screen as a `BookView`: the page shown, the page count and, for a lectern's screen, the lectern's position.
+
 ## World preset editors
 
 Bind a `PresetEditor` to a world preset with `register_preset_editors`. The stock frame draws first,
@@ -125,6 +130,9 @@ not stop the factory from being called on the next matching load. The presentati
 registering mod when the screen closes or the client disconnects, even if drawing has already been
 disabled. A destructor panic is reported with the mod's name and disables the registration's draw
 callback, not the factory. Closing still completes.
+
+`PlayerRef::container_menu(host)` answers on a client for every menu the server opens, a lectern's
+included (its one book slot reads as unavailable: the client keeps only the pages).
 
 ## Reading open trades
 
@@ -393,7 +401,11 @@ Read `widgets.children()` for the ordered child list (`ScreenChild`) on any open
 and `press`) to change or activate built-in and mounted widgets by `ScreenWidgetId`. Stale ids
 return `false`. Each `ScreenChild.message` carries vanilla's `AbstractWidget.getMessage()` (`None`
 when empty, such as unlabelled image or icon widgets; tooltips and internal identity keys are
-never placed in `message`). Use `widgets.set_initial_focus(id)` to focus a mounted widget on open
+never placed in `message`). `ScreenChild.kind` says what the child is (`WidgetKind`: button, check
+box, cycle button, slider, text field, tab, list, or other), `value` holds what it shows on its last
+drawn frame (`WidgetValue`: a field's text, a slider's 0..1 position, a cycle button's current value,
+a check box's tick), and `selected` is true for the child with keyboard focus. A headless client has
+no framebuffer, so `screen_widgets()` is `None` there. Use `widgets.set_initial_focus(id)` to focus a mounted widget on open
 (`Screen.setInitialFocus`). A later `screen_init_*` listener sees your edits only if your callback
 completes normally. See the rustdoc of `ScreenWidgets`, `ScreenChild`, and `ScreenWidget` for the
 full contract.
@@ -664,6 +676,23 @@ For example, to let the player press Q on the title screen while this mod is loa
 ```rust
 {{#include ../../../examples/src/title_quit.rs:title_quit}}
 ```
+
+## Saved worlds and servers
+
+`ClientHost::saved_worlds()` and `saved_servers()` read the Select World list and the multiplayer
+server list; `rename_world`, `backup_world` and `delete_world` do what Edit World does, by world
+folder, and refuse a world that is open. `request_open_world(OpenWorld::Folder(..) | OpenWorld::New { .. })`
+and `request_join_server(address)` are recorded like `request_client_quit` and run from the title
+screen after the hook returns, through the screens' own load path. `logs_dir()` and `crash_reports_dir()`
+are where the game writes `latest.log` and its crash reports, under the game home rather than the game
+folder; before attaching their text to a report, pass it through `mod_api::report::scrub_for_report(text, private_terms)` (any thread),
+the engine's own bug-report scrubber.
+
+## Opening vanilla's options screens
+
+`ClientHost::open_screen(VanillaScreen::KeyBinds)` opens one of the options screen's sub-screens (Video,
+Controls, Key Binds, Music & Sounds, Language, Chat, Skin Customization, Accessibility, Online, Resource
+Packs) or Credits & Attribution, as its button does, over the world or the title screen.
 
 ## Labels: wrapped text without a widget
 

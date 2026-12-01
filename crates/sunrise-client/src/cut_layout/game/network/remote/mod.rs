@@ -97,6 +97,9 @@ pub(crate) mod tests {
     pub(crate) mod client_epochs_tests {
         include!("client_epochs_tests.rs");
     }
+    pub(crate) mod agent_reads_tests {
+        include!("agent_reads_tests.rs");
+    }
     #[cfg(test)]
     pub(crate) mod client_handles_tests {
         use sunrise_gameplay_common::game::GameGameExt1;

@@ -7,6 +7,9 @@ use sunrise_items::items::ItemStack;
 use sunrise_protocol::packets::play::{ContainerClose, Serverbound};
 use sunrise_sim::menu::Input;
 
+/// `MenuType.LECTERN`: the client shows its book as a book screen, keeping the pages.
+const LECTERN_MENU: &str = "minecraft:lectern";
+
 impl ClientGame<'_> {
     /// Submit clicks on the local player's live menu through normal prediction
     /// and `ContainerClick`. Slots use the same menu order as `slot`; `None`
@@ -235,7 +238,7 @@ impl ClientGame<'_> {
             .menu
             .as_ref()
             .map_or((0, "inventory"), |entry| (entry.0, entry.1.as_str()));
-        if self.native_screen_menu_type(window, name).is_none() {
+        if self.native_screen_menu_type(window, name).is_none() && name != LECTERN_MENU {
             sunrise_gameplay_common::game::inventory_screen_slot_with_type(name, 0, || None)?;
         }
         Some(mod_api::__private::game::menu_ref(
@@ -274,6 +277,10 @@ impl ClientGame<'_> {
         let name = self.native_client_menu_name(menu)?;
         if let Some(kind) = self.native_screen_menu_type(menu.fields().window, name) {
             return Some(kind.slot_count());
+        }
+        if name == LECTERN_MENU {
+            // LecternMenu: its book slot alone, no player inventory.
+            return Some(1);
         }
         let count = (0..)
             .map_while(|slot| {

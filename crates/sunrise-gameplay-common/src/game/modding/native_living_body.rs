@@ -410,6 +410,13 @@ pub trait NativeLivingBodyGameExt1<'__sg>: crate::game::SideGame<'__sg> {
 impl<'__sg, G: crate::game::SideGame<'__sg>> NativeLivingBodyGameExt1<'__sg> for G {}
 
 pub trait NativeLivingBodyGameExt2<'__sg>: crate::game::SideGame<'__sg> {
+    /// The target of a read a client keeps for its own player alone: the server syncs no
+    /// other entity's copy of it, so on a client only the local player resolves.
+    fn native_living_own_read_target(&self, living: LivingRef) -> Option<Target> {
+        self.native_living_read_target(living)
+            .filter(|target| self.is_logical_server() || matches!(target, Target::Player))
+    }
+
     /// Where a player's or a guest's effects are: the acting player's own
     /// are the game's (swapped in by the entry of `guest_turn`; a player handle names
     /// the acting player, and a game without a hub keeps its single
@@ -438,11 +445,11 @@ pub trait NativeLivingBodyGameExt2<'__sg>: crate::game::SideGame<'__sg> {
     /// namespaced as the registry has it, the ticks left (-1 infinite), the
     /// amplifier and the flags. The effect is a registration-slot key resolved at load.
     /// None when it has the effect not, before effect resolution, or for an armor
-    /// stand, the dragon, a stale handle or a client.
+    /// stand, the dragon, a stale handle or, on a client, any entity but the local player.
     fn living_effect(&self, living: LivingRef, effect: EffectKey) -> Option<ActiveEffect> {
         let def = mod_api::__private::effect_index(effect)
             .and_then(sunrise_game_data::potions::effect_by_index)?;
-        let target = self.native_living_read_target(living)?;
+        let target = self.native_living_own_read_target(living)?;
         body_effect(self.native_living_body(target)?, def.index)
     }
 
@@ -484,7 +491,7 @@ pub trait NativeLivingBodyGameExt2<'__sg>: crate::game::SideGame<'__sg> {
         else {
             return false;
         };
-        self.native_living_read_target(living)
+        self.native_living_own_read_target(living)
             .and_then(|target| self.native_living_body(target))
             .is_some_and(|body| body_potion_affected(body, def.index))
     }
@@ -519,7 +526,7 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
     /// inactive guests) and mobs read their own stored body counter. None
     /// for an armor stand or the dragon.
     fn living_gliding_ticks(&self, living: LivingRef) -> Option<i32> {
-        match self.native_living_read_target(living)? {
+        match self.native_living_own_read_target(living)? {
             Target::Player => Some(self.player.as_ref()?.fall_fly_ticks),
             Target::Guest(conn) => Some(
                 self.command_guest(conn)?
@@ -544,7 +551,7 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
     /// answer from their fall-flying flag, a mob from its own. None for an
     /// armor stand or the dragon: the game keeps no glide for them.
     fn living_is_gliding(&self, living: LivingRef) -> Option<bool> {
-        match self.native_living_read_target(living)? {
+        match self.native_living_own_read_target(living)? {
             Target::Player => Some(self.player.as_ref()?.fall_flying),
             Target::Guest(conn) => Some(self.command_guest(conn)?.fall_flying),
             Target::Mob(id) => Some(
@@ -567,6 +574,15 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
         match self.native_living_read_target(living)? {
             Target::Player => Some(self.sleeping.is_some()),
             Target::Guest(conn) => Some(self.command_guest(conn)?.sleeping),
+            // A client's copy of `SLEEPING_POS_ID`, which the server syncs for every entity.
+            Target::Mob(id) if !self.is_logical_server() => Some(
+                self.entities.mobs
+                    .iter()
+                    .find(|m| m.id == id && !m.removed)?
+                    .extra
+                    .sleeping_pos
+                    .is_some(),
+            ),
             Target::Mob(id) => Some(
                 self.entities
                     .mobs
@@ -590,12 +606,16 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 let g = self.command_guest(conn)?;
                 g.bed.filter(|_| g.sleeping)
             }
-            Target::Mob(id) => villager::sleeping_pos(
-                self.entities
-                    .mobs
+            Target::Mob(id) if !self.is_logical_server() => {
+                self.entities.mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?,
-            ),
+                    .find(|m| m.id == id && !m.removed)?
+                    .extra
+                    .sleeping_pos
+            }
+            Target::Mob(id) => {
+                villager::sleeping_pos(self.entities.mobs.iter().find(|m| m.id == id && !m.removed)?)
+            }
             _ => None,
         }
     }
@@ -859,7 +879,11 @@ pub trait NativeLivingBodyGameExt6<'__sg>: crate::game::SideGame<'__sg> {
     /// The base value of an attribute, before modifiers
     /// (`AttributeMap.getBaseValue`), read as the effective value is.
     fn living_attribute_base(&self, living: LivingRef, id: &str) -> Option<f64> {
-        self.native_living_attribute(living, id, sunrise_world::attribute_map::ValueKind::Base)
+        self.native_target_attribute(
+            self.native_living_own_read_target(living)?,
+            id,
+            sunrise_world::attribute_map::ValueKind::Base,
+        )
     }
 
     /// Resolve the visitor's target. Only the local player has these reads on the client.

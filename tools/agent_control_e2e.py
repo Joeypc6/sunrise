@@ -280,14 +280,18 @@ def scenario(d, out):
     d('open_inventory')
     screen = d('screen')
     assert screen['screen'] == 'inventory' and screen['craft_size'] == 2, screen
-    log_slot = next(s['slot'] for s in screen['slots'] if s.get('item') == log_id and s['slot'] < 36)
+    # Menu slot indices (AbstractContainerMenu.slots order); each slot says its role (`kind`).
+    log_slot = next(s['slot'] for s in screen['slots']
+                    if s.get('item') == log_id and s.get('kind', '').startswith('player:'))
+    grid = next(s['slot'] for s in screen['slots'] if s.get('kind') == 'grid')
+    result_slot = next(s['slot'] for s in screen['slots'] if s.get('kind') == 'result')
     d('click_slot', slot=log_slot)           # pick up the logs
-    d('click_slot', slot=100, right=True)    # put one in the crafting grid
+    d('click_slot', slot=grid, right=True)   # put one in the crafting grid
     d('click_slot', slot=log_slot)           # put the rest back
     d('wait', ticks=2)                       # the server crafts the result (single player's server thread)
-    result = next(s for s in d('screen')['slots'] if s['slot'] == 200)
+    result = next(s for s in d('screen')['slots'] if s['slot'] == result_slot)
     assert result.get('item') == planks_id and result['count'] == 4, result
-    d('click_slot', slot=200, shift=True)    # craft into the inventory
+    d('click_slot', slot=result_slot, shift=True)    # craft into the inventory
     d('close')
     d('wait', ticks=2)
     inventory = d('inventory')
