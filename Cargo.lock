@@ -5356,6 +5356,7 @@ name = "sunrise-mod-dimension-game"
 version = "0.1.0"
 dependencies = [
  "log",
+ "sunrise-agent",
  "sunrise-client",
  "sunrise-mod-api",
  "sunrise-mod-host",
