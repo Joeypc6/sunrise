@@ -314,10 +314,7 @@ pub(in crate::game::client_side) fn options_page(
     use sunrise_client::options_ui::Page;
     Ok(match name {
         "main" => Page::Main,
-        // `video` keeps its published target, Sunrise's graphics screen (as `graphics`);
-        // `video-vanilla` is vanilla's Video Settings, which Video Settings... opens.
-        "video" => Page::Graphics,
-        "video-vanilla" => Page::Video,
+        "video" => Page::Video,
         "sound" => Page::Sound,
         "controls" => Page::Controls,
         "keybinds" => Page::KeyBinds,
@@ -329,9 +326,6 @@ pub(in crate::game::client_side) fn options_page(
         "packs" => Page::Packs,
         "mods" => Page::Mods,
         "shader-packs" => Page::ShaderPacks,
-        "graphics" => Page::Graphics,
-        "graphics-advanced" => Page::GraphicsAdvanced,
-        "graphics-hdr" => Page::GraphicsHdr,
         "extras" => Page::Extras,
         "credits" => Page::Credits,
         "sunrise" => Page::Sunrise,

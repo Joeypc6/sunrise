@@ -117,6 +117,7 @@ pub(in crate::game) mod model_baking_completed;
 
 pub(in crate::game) mod left_click_empty;
 
+pub(in crate::game) mod debug_key_pressed;
 pub(in crate::game) mod key_mapping_pre;
 
 pub(in crate::game) mod item_tooltip;

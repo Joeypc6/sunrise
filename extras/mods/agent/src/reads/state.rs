@@ -288,7 +288,7 @@ pub fn state_value(host: &mut dyn ClientHost, extras: Extras<'_>) -> Value {
             "eye": e.eye_position(host),
             "yaw": rotation.map(|r| r[0]),
             "pitch": rotation.map(|r| r[1]),
-            "velocity": e.velocity(host),
+            "velocity": e.delta_movement(host),
             "on_ground": e.on_ground(host),
             "flying": p.abilities(host).map(|a| a.flying),
             "fall_flying": living.and_then(|l| l.is_gliding(host)),
@@ -388,7 +388,7 @@ pub fn status_value(host: &dyn ClientHost, input: Value) -> Value {
     let player_value = player.zip(entity).map(|(p, e)| {
         json!({
             "position": e.position(host),
-            "velocity": e.velocity(host),
+            "velocity": e.delta_movement(host),
             "on_ground": e.on_ground(host),
             "health": living.and_then(|l| l.health(host)),
             // The maximum the HUD's hearts read.

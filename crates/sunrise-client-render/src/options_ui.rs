@@ -1413,7 +1413,6 @@ impl Page {
             | Self::PackOptions
             | Self::Extras
             | Self::Sunrise
-            | Self::Agent
             | Self::Music => "options",
         }
     }

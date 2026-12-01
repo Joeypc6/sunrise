@@ -725,7 +725,7 @@ fn simulation(
                 "id": entity.id(),
                 "kind": kind_name(host, entity),
                 "position": entity.position(host),
-                "velocity": entity.velocity(host),
+                "velocity": entity.delta_movement(host),
             }));
         }
         ControlFlow::Continue(())

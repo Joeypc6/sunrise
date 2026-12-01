@@ -67,6 +67,11 @@ impl DebugHost for Host<'_, '_> {
             g.set_client_mining(None);
         }
     }
+    fn other_debug_key(&mut self, key: &str, shift: bool) -> bool {
+        let mut handled = false;
+        self.game.native_debug_key_pressed(key, shift, &mut handled);
+        handled
+    }
     fn debug_action(&mut self, action: DebugAction, shift: bool) -> bool {
         self.game.run_debug_action(action, shift)
     }

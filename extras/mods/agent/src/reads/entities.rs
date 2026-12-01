@@ -211,7 +211,7 @@ pub fn entities_value(host: &dyn ClientHost, radius: f64, kind: Option<&str>) ->
             json!({
                 "kind": "orb",
                 "value": orb.value(host).ok(),
-                "velocity": entity.velocity(host),
+                "velocity": entity.delta_movement(host),
             })
         } else {
             return;

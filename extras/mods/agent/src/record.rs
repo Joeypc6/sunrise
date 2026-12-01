@@ -183,6 +183,11 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
+/// Whether a recording runs (a replay aside).
+pub fn recording() -> bool {
+    repro().recording.is_some()
+}
+
 // ---- files -----------------------------------------------------------------------
 
 /// The game home (`--home`, else `SUNRISE_HOME`, else `sunrise` in the platform data folder):
@@ -195,7 +200,7 @@ fn game_home(host: &dyn ClientHost) -> PathBuf {
 fn recordings_dir(host: &dyn ClientHost) -> PathBuf {
     game_home(host).join("recordings")
 }
-fn bundles_dir(host: &dyn ClientHost) -> PathBuf {
+pub(crate) fn bundles_dir(host: &dyn ClientHost) -> PathBuf {
     game_home(host).join("repro")
 }
 fn saves_dir(host: &dyn ClientHost) -> PathBuf {
@@ -1591,8 +1596,10 @@ fn begin_replay(host: &mut dyn ClientHost, pending: PendingReplay) {
         }
         // A player still walking or falling when the recording started kept its momentum into
         // the bug; keep it here too.
-        if let Some(velocity) = triple("/player/velocity") {
-            host.set_local_player_velocity(velocity);
+        if let Some(velocity) = triple("/player/velocity")
+            && let Some(player) = host.local_player()
+        {
+            let _ = player.entity().set_delta_movement(host, velocity);
         }
         if let (Some(yaw), Some(pitch)) = (
             start.pointer("/player/yaw").and_then(Value::as_f64),

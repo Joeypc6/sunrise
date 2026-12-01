@@ -19,16 +19,17 @@ pub mod reads;
 pub mod record;
 pub mod server;
 pub mod session;
+pub mod shortcuts;
 pub mod trace;
 pub mod ui;
 pub mod world;
 
 use mod_api::control::{ControlListener, ControlRequest};
 use mod_api::{
-    ClientChatReceivedEvent, ClientDamageEventEvent, ClientHost, ClientTickPostEvent, Flow,
-    HitHost, InputKeyEvent, InteractionKeyMappingTriggeredEvent, LivingDamagePostEvent,
-    MouseButtonPreEvent, MouseScrollingEvent, Registrar, RegistrationContext, RenderFramePreEvent,
-    ScreenInitPostEvent, ScreenMouseMovedPreEvent,
+    ClientChatReceivedEvent, ClientDamageEventEvent, ClientHost, ClientTickPostEvent,
+    DebugKeyPressedEvent, Flow, HitHost, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
+    LivingDamagePostEvent, MouseButtonPreEvent, MouseScrollingEvent, Registrar,
+    RegistrationContext, RenderFramePreEvent, ScreenInitPostEvent, ScreenMouseMovedPreEvent,
 };
 use protocol::Handled;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,7 +57,11 @@ static SETTING_AGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 /// Follows the Agent Control setting once a second: on opens the default endpoint, off closes
 /// it. An endpoint the command line opened (`--control`) stays whatever the setting says.
 fn follow_setting(host: &dyn ClientHost) {
-    if !SETTING_AGE.fetch_add(1, Ordering::Relaxed).is_multiple_of(20) || FROM_ARGS.load(Ordering::Relaxed) {
+    if !SETTING_AGE
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(20)
+        || FROM_ARGS.load(Ordering::Relaxed)
+    {
         return;
     }
     let Some(key) = AGENT_CONTROL.get() else {
@@ -186,6 +191,7 @@ impl mod_api::Hooks for Agent {
     fn register(&self, registrar: &mut dyn Registrar, context: &RegistrationContext) {
         let _ = RELEASE.set(context.sunrise_version().to_owned());
         server::register(registrar);
+        shortcuts::register(registrar);
         match registrar.register_setting(
             mod_api::SettingSpec::toggle("agent_control", "sunrise_agent.agent_control", false)
                 .tooltip("sunrise_agent.agent_control.tooltip"),
@@ -236,6 +242,18 @@ impl mod_api::Hooks for Agent {
     ) -> Flow {
         events::note_chat(&host.text_string(&*event.message));
         Flow::Continue
+    }
+
+    fn debug_key_pressed(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut DebugKeyPressedEvent<'_>,
+    ) -> Flow {
+        if shortcuts::debug_key(host, event.key) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 
     fn input_key(&self, _host: &mut dyn ClientHost, event: &mut InputKeyEvent<'_>) {
