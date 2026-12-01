@@ -598,6 +598,15 @@ impl crate::game::ClientGame<'_> {
     }
 
     /// `ChatScreen.input` and its `CommandSuggestions` list, while the chat screen is open.
+    /// Whether the world has finished loading, as `sunrise-ctl wait-for loaded` waits for it
+    /// (`ClientViewClientHost::level_ready`): the title screen is gone, the local player is in
+    /// the world and no streamed chunk waits to be meshed or uploaded.
+    pub(in crate::game) fn level_ready(&self) -> bool {
+        self.client.title.0.is_none()
+            && self.common.player.is_some()
+            && self.client.streaming.pending() + self.client.pending_uploads.0.len() == 0
+    }
+
     pub(in crate::game) fn chat_input(&self) -> Option<mod_api::ChatInputView> {
         let screen = self.client.chat_ui.chat_screen.as_ref()?;
         let suggestions = screen.shown_suggestions().map(|(list, selected)| {

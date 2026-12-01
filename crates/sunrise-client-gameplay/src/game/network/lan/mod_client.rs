@@ -1,8 +1,12 @@
 use crate::game::ClientGame;
+#[cfg(feature = "friends")]
 use sunrise_game_data::{Result, text::Text};
+#[cfg(feature = "friends")]
 use sunrise_gameplay_common::game::lan_common::LanSettings;
 
 impl ClientGame<'_> {
+    // Friends opens and closes the world to LAN; the agent mod uses the typed LAN calls.
+    #[cfg(feature = "friends")]
     pub(in crate::game) fn client_lan_open(&mut self, settings: LanSettings) -> Result<()> {
         let server = self
             .client
@@ -21,6 +25,7 @@ impl ClientGame<'_> {
         Ok(())
     }
 
+    #[cfg(feature = "friends")]
     pub(in crate::game) fn client_lan_close(&mut self, announce: bool) {
         let Some(server) = &self.client.integrated else {
             self.friends_lan_closed();
