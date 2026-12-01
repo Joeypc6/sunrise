@@ -365,8 +365,9 @@ pub fn state_value(host: &mut dyn ClientHost, extras: Extras<'_>) -> Value {
         // `Level.isRaining` and `isThundering`: the rain and thunder levels past their thresholds.
         "weather": weather.map(|(rain, thunder)| json!({ "raining": rain > 0.2, "thundering": thunder > 0.9 })),
         "paused": host.is_paused(),
-        // Mouse movement turns the camera: the real pointer is grabbed.
-        // TODO(sunrise#7300): or the input family's `mouse-move` stands in for it.
+        // Mouse movement turns the camera: the window holds the real pointer
+        // (`MouseHandler.isMouseGrabbed`). The agent's own turns go through `Entity.turn`
+        // and need no grab, so there is no stand-in pointer to report.
         "pointer_grabbed": host.is_mouse_grabbed(),
         "player": player_value,
         "selected": selected.map(|s| s + 1),
