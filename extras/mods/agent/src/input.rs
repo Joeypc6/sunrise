@@ -1,4 +1,4 @@
-//! Raw input and the view: `key`, `release`, `mouse`, `look`, `turn`, `hotbar`.
+//! Raw input and the view: `key`, `release`, `mouse`, `look`, `turn`, `hotbar`, `window-focus`.
 //!
 //! Keys go in through vanilla's keyboard entry point (`ClientHost::inject_key`, which is
 //! `KeyboardHandler.keyPress`), mouse buttons through `MouseHandler.onButton`, so the game
@@ -32,6 +32,7 @@ pub const HELP: &[&str] = &[
     "look YAW PITCH                 set the view direction in degrees",
     "turn DYAW DPITCH               rotate the view",
     "hotbar 1-9                     select a hotbar slot",
+    "window-focus true|false        deliver a window focus change, as losing or regaining focus does",
 ];
 
 /// The vanilla key name (`key.keyboard.w`) for a key as a control line names it: a vanilla
@@ -180,6 +181,17 @@ pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, Str
             // Degrees, as `Entity.turn` degrees: the engine's 0.15-degree units.
             if !host.turn_player(f64::from(yaw / 0.15), f64::from(pitch / 0.15)) {
                 return Err("no player yet".into());
+            }
+            ok()
+        }
+        "window-focus" => {
+            let focused = match arg(words, 1)? {
+                "true" => true,
+                "false" => false,
+                _ => return Err("window-focus true|false".into()),
+            };
+            if !host.inject_window_focus(focused) {
+                return Err("no game window takes focus events now".into());
             }
             ok()
         }

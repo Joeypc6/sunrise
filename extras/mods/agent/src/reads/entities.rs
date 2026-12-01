@@ -36,6 +36,17 @@ fn namespaced(id: &str) -> String {
 }
 
 /// The entity's type id (`minecraft:zombie`).
+/// Whether a client-tracked entity is a mob as the engine counted them: living, and neither a
+/// player nor an armor stand. `MobsHost::mob` rejects every entity on a client, so the living
+/// read (which answers there from what the server synced) stands in for it.
+pub(crate) fn is_mob(host: &dyn ClientHost, entity: EntityRef) -> bool {
+    host.living(entity).is_some()
+        && !matches!(
+            type_id(host, entity).as_str(),
+            "minecraft:player" | "minecraft:armor_stand"
+        )
+}
+
 fn type_id(host: &dyn ClientHost, entity: EntityRef) -> String {
     entity
         .kind(host)
@@ -138,7 +149,7 @@ pub fn looking_at(host: &dyn ClientHost) -> Value {
     let entity = reach("minecraft:entity_interaction_range").and_then(|reach| {
         let hit = level
             .ray_trace_nearest_entity(host, eye, along(reach), 0.0, Some(me), &mut |e| {
-                host.mob(e).is_some()
+                is_mob(host, e)
             })
             .ok()??;
         let entity = hit.entity;
@@ -177,7 +188,7 @@ pub fn entities_value(host: &dyn ClientHost, radius: f64, kind: Option<&str>) ->
         if entity == me_entity {
             return;
         }
-        let v = if host.mob(entity).is_some() {
+        let v = if is_mob(host, entity) {
             mobs += 1;
             let living = host.living(entity);
             let mut v = json!({

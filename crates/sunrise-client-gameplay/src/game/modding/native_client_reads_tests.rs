@@ -203,3 +203,25 @@ fn chat_input_reads_the_box_and_its_shown_suggestions() {
         });
     });
 }
+
+/// `ClientInputClientHost::inject_window_focus` (#7300): the event goes through the window's own
+/// focus path, so the focus the game reads (`window_focused`) follows it both ways.
+#[test]
+#[ignore = "daily"]
+fn inject_window_focus_moves_the_focus_the_game_reads() {
+    use mod_api::prelude::{ClientInputClientHost, ScreensClientHost};
+    own_process("inject_window_focus_moves_the_focus_the_game_reads", || {
+        with_client_game(|game| {
+            put_player(game);
+            game.set_screen(Screen::Playing);
+            assert!(ClientInputClientHost::inject_window_focus(&mut *game, true));
+            assert!(ScreensClientHost::window_focused(&*game));
+            assert!(ClientInputClientHost::inject_window_focus(
+                &mut *game, false
+            ));
+            assert!(!ScreensClientHost::window_focused(&*game));
+            assert!(ClientInputClientHost::inject_window_focus(&mut *game, true));
+            assert!(ScreensClientHost::window_focused(&*game));
+        });
+    });
+}

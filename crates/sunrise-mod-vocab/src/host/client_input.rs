@@ -133,6 +133,12 @@ pub trait ClientInputClientHost {
         modifiers: ClientModifiers,
     ) -> bool;
     /// Side: client.
+    /// Delivers a window focus change as the window system does (GLFW's window focus callback,
+    /// `Minecraft.setWindowActive`): what the game does when its window loses or regains focus
+    /// follows, as for a real change. The window's own focus does not change. Returns `false`
+    /// outside a client host.
+    fn inject_window_focus(&mut self, focused: bool) -> bool;
+    /// Side: client.
     /// Injects a mouse-wheel scroll (`MouseHandler.onScroll`) delivered at GUI pixel `(x, y)`
     /// with line deltas `(dx, dy)` without disturbing the resting cursor position. Returns
     /// `false` without dispatching if any argument is not finite or outside a client host.

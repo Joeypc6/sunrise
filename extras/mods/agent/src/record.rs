@@ -1567,14 +1567,19 @@ fn dispatch(host: &mut dyn ClientHost, line: &str) -> bool {
     // answered, if any, keeps its own reply.
     let answering = crate::events::current_reply().ok();
     crate::events::set_current_reply(Some(ControlReply::detached()));
-    let ran = trace::agent_scope(|| {
-        matches!(
-            crate::families(host, &words),
-            Ok(Handled::Reply(_) | Handled::Deferred)
-        )
-    });
+    let result = trace::agent_scope(|| crate::families(host, &words));
     crate::events::set_current_reply(answering);
-    ran
+    match result {
+        Ok(Handled::Reply(_) | Handled::Deferred) => true,
+        Ok(Handled::No) => {
+            log::warn!("Sunrise: replay: `{line}` is not a command");
+            false
+        }
+        Err(e) => {
+            log::warn!("Sunrise: replay: `{line}` failed: {e}");
+            false
+        }
+    }
 }
 
 fn begin_replay(host: &mut dyn ClientHost, pending: PendingReplay) {
@@ -1651,8 +1656,13 @@ fn replay_event(host: &mut dyn ClientHost, event: TraceEvent) -> bool {
             // A recording travels between machines: only input and movement lines may run on
             // someone else's game.
             if !REPLAY_COMMANDS.contains(&name) {
-                log::debug!("Sunrise: replay skips `{line}`");
+                log::warn!("Sunrise: replay skips `{line}`: only input and movement replay");
                 return false;
+            }
+            // The replay runs each input at its recorded tick: a recorded `wait` is that pacing,
+            // already kept, and running it would hold the next input's task as busy.
+            if name == "wait" {
+                return true;
             }
             dispatch(host, &line)
         }

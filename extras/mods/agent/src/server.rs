@@ -1,7 +1,7 @@
 //! The server half: what agent control asks of a single-player world, answered on its own
 //! integrated server (`give`, `summon`, `setblock`, `fill`, `getblock`, `container`, `time`, `xp`,
 //! `effect`, `enchant`, `potion`, `save`, `save-all`, `command`, `mobs`, `hurtlog`,
-//! `simulation`).
+//! `simulation`, `tp`).
 //!
 //! The mod is `side = "client"`, so it also runs on the integrated server of a world this window
 //! owns. The client half sends each request on the one payload `sunrise_agent:req` (a typed,
@@ -36,6 +36,7 @@ pub const HELP: &[&str] = &[
     "hurtlog                        the hurts taken and melee attacks made since the last call, per player (host and guests)",
     "save                           save the world",
     "save-all                       save the world, rewriting every resident chunk",
+    "tp X Y Z                       teleport the player",
     "setblock X Y Z BLOCK[props]    set a block with neighbour updates",
     "fill X1 Y1 Z1 X2 Y2 Z2 BLOCK   set a box of blocks",
     "getblock X Y Z                 block state at a position",
@@ -241,6 +242,7 @@ pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, Str
             | "mobs"
             | "hurtlog"
             | "simulation"
+            | "tp"
     ) {
         return Ok(Handled::No);
     }
@@ -255,7 +257,7 @@ pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, Str
         Where::Local => deferred(host, &words.join(" ")),
         // Another server's world changes only through its own commands, which it checks as the
         // player's.
-        Where::Remote if matches!(name, "setblock" | "fill") => {
+        Where::Remote if matches!(name, "setblock" | "fill" | "tp") => {
             let command = format!("/{}", words.join(" "));
             let allowed = host
                 .local_player()
@@ -497,6 +499,21 @@ fn serve(
             };
             run(host, owner, &format!("give @s {item} {count}"))?;
             Ok(json!({ "ok": true, "given": count }))
+        }
+        "tp" => {
+            // The engine moved the player and cleared its motion and fall; `/tp` does both, and
+            // the server's position reaches the client as vanilla's teleport does.
+            let to: Vec<f64> = (1..=3)
+                .map(|i| {
+                    let word = arg(words, i)?;
+                    word.parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or_else(|| format!("invalid float literal: {word}"))
+                })
+                .collect::<Result<_, _>>()?;
+            run(host, owner, &format!("tp @s {} {} {}", to[0], to[1], to[2]))?;
+            ok()
         }
         "time" => {
             let time: i64 = arg(words, 1)?

@@ -250,15 +250,18 @@ def scenario(d, out):
     assert broke['drops'].get(log_id, 0) >= 1, broke
     # On a client of a server (single player's server thread) the drop and its pickup both come from
     # the server a few ticks later: wait for the logs in the inventory, or walk to the drop.
+    # Pickup reaches half a block up and down: a drop that fell a block lower (under the trunk)
+    # needs a step onto it, so a second walk goes closer.
+    walks = [1.0, 0.3]
     for _ in range(20):
         if broke['picked_up'].get(log_id, 0) >= 1 or d('inventory')['counts'].get(log_id, 0) >= 1:
             break
         items = d('entities', radius=8, type='item')['entities']
         drop = next((e for e in items if e['item']['item'] == log_id), None)
-        if drop is not None:
-            d('goto', x=drop['pos'][0], y=drop['pos'][1], z=drop['pos'][2], near=1.0, timeout=20)  # pickup reaches a block; the drop may lie under the trunk
+        if drop is not None and walks:
+            d('goto', x=drop['pos'][0], y=drop['pos'][1], z=drop['pos'][2], near=walks.pop(0), timeout=20)
             d('wait', ticks=10)
-            break
+            continue
         d('wait', ticks=1)
     inventory = d('inventory')
     assert inventory['counts'].get(log_id, 0) >= 1, inventory
