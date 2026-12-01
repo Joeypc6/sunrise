@@ -17,6 +17,13 @@ use sunrise_level::logging::{data_dir, game_home};
 const CLIENT: &str = "sunrise-client.exe";
 #[cfg(not(windows))]
 const CLIENT: &str = "sunrise-client";
+/// A development build's official game (`cargo build -p sunrise-official`): the bare
+/// `sunrise-client` beside it has no built-in mods, so no agent control. A release ships this
+/// binary as `sunrise-client`.
+#[cfg(windows)]
+const OFFICIAL: &str = "sunrise-official.exe";
+#[cfg(not(windows))]
+const OFFICIAL: &str = "sunrise-official";
 
 pub fn launcher_home() -> PathBuf {
     match std::env::var_os("SUNRISE_LAUNCHER_HOME").filter(|h| !h.is_empty()) {
@@ -103,9 +110,15 @@ pub fn find(
     let versions = launcher.join("versions");
     if version.is_none()
         && let Some(dir) = beside
-        && dir.join(CLIENT).is_file()
     {
-        return Ok(prepared(dir, "beside sunrise-ctl", None));
+        if dir.join(OFFICIAL).is_file() {
+            let mut install = prepared(dir, "beside sunrise-ctl", None);
+            install.game = dir.join(OFFICIAL);
+            return Ok(install);
+        }
+        if dir.join(CLIENT).is_file() {
+            return Ok(prepared(dir, "beside sunrise-ctl", None));
+        }
     }
     let tags = installed(&versions);
     let tag = match version {
@@ -334,6 +347,11 @@ mod tests {
         let install = find(None, None, Some(&build), &home).unwrap();
         assert_eq!(install.source, "beside sunrise-ctl");
         assert_eq!((install.resources, install.cwd), (None, None));
+        assert_eq!(install.game, build.join(CLIENT));
+        // A development build's official game is the one with the built-in mods.
+        std::fs::write(build.join(OFFICIAL), "").unwrap();
+        let install = find(None, None, Some(&build), &home).unwrap();
+        assert_eq!(install.game, build.join(OFFICIAL));
         // --version always means a launcher install.
         assert_eq!(
             find(None, Some("v2026.10.13"), Some(&build), &home)

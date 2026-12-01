@@ -75,6 +75,13 @@ fn wait() -> MutexGuard<'static, UiWait> {
     WAIT.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// `open-inventory` opened the inventory: its reply names the screen once a frame has drawn it,
+/// as a click's widget commands wait.
+pub fn reply_after_frame(reply: ControlReply) {
+    clicked();
+    wait().waiting.push((vec!["open-inventory".into()], reply));
+}
+
 /// The screen changed: widget commands wait for it to be drawn again.
 fn clicked() {
     let mut w = wait();
@@ -99,6 +106,10 @@ pub fn frame(host: &mut dyn ClientHost) {
     };
     for (words, reply) in waiting {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        if words == ["open-inventory"] {
+            reply.send(json!({ "ok": true, "screen": screen_label(host) }).to_string());
+            continue;
+        }
         let line = match widget_command(host, &words) {
             Ok(Handled::Reply(value)) => value.to_string(),
             Ok(Handled::Deferred | Handled::No) => continue,
@@ -619,10 +630,35 @@ pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, Str
         "type" => {
             let mut text = words[1..].join(" ");
             let title = host.local_player().is_none();
-            // The engine's `--field name|seed` focused a create-world box itself; the typed
-            // API has no focus write yet (click the field first).
-            if title && text.starts_with("--field") {
-                return Err("type --field needs a focus write the typed API lacks; click the field, then type".into());
+            // `--field ID` focuses that box first, as a player does: a click on its centre
+            // (vanilla's EditBox takes focus on the click). `name` and `seed`, Create World's
+            // boxes as the engine's command named them, are the one text field of the open tab
+            // (Game holds the name, World the seed).
+            if let Some(rest) = text.strip_prefix("--field ") {
+                let (id, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+                let node = match find_node(host, id) {
+                    Ok(node) => node,
+                    Err(e) if matches!(id, "name" | "seed") => {
+                        let fields: Vec<Node> = nodes(host)
+                            .into_iter()
+                            .filter(|n| n.kind == "field")
+                            .collect();
+                        match <[Node; 1]>::try_from(fields) {
+                            Ok([node]) => node,
+                            Err(_) => return Err(e),
+                        }
+                    }
+                    Err(e) => return Err(e),
+                };
+                if node.kind != "field" {
+                    return Err(format!("widget {:?} is not a text field", node.id));
+                }
+                let (x, y) = (
+                    node.rect[0] + node.rect[2] / 2.0,
+                    node.rect[1] + node.rect[3] / 2.0,
+                );
+                click_at(host, x, y, 0, ClientModifiers::default())?;
+                text = rest.to_owned();
             }
             // `--replace` clears the field first on the title screens.
             if title && let Some(rest) = text.strip_prefix("--replace") {

@@ -26,7 +26,7 @@ sunrise-ctl, its MCP server and the game's control socket all refuse.
 
 Needs vscreen on Linux (the desktop); on macOS the game renders offscreen, so it also runs in a
 locked session or over SSH. It needs the prepared resources in .local/sunrise-client and a build of
-sunrise-client and sunrise-ctl (built with the fast profile unless --bin-dir is given). Games
+sunrise-official and sunrise-ctl (built with the fast profile unless --bin-dir is given). Games
 started here have no audio (SUNRISE_NO_AUDIO=1).
 """
 import argparse
@@ -69,19 +69,6 @@ BARE = {'click_slot': ['right', 'shift'], 'click': ['right', 'middle', 'shift'],
 
 class Failed(Exception):
     pass
-
-
-def open_tools(d):
-    """Sunrise Settings' Tools page, by its tab: the wheel over the page list (under the search field) brings the
-    tab into view where the window is too short for every page."""
-    for _ in range(10):
-        tree = widgets(d)
-        if 'tools' in tree:
-            d('click', id='tools')
-            return
-        x, y, w, _ = tree['field-0']['bounds']
-        d('scroll_at', x=x + w / 2, y=y + 30, steps=-1)
-    raise Failed(f'no Tools tab on Sunrise Settings: {sorted(widgets(d))}')
 
 
 def game_env(screen, home=None):
@@ -216,6 +203,7 @@ def scenario(d, out):
     if d('screen')['menu'].get('mode') != 'create-world':  # with no worlds, Singleplayer opens it itself
         d('click_button', label='Create New World')
     d('type', field='name', replace=True, text='Agent World')
+    d('click', id='world')  # the seed box is on Create World's World tab
     d('type', field='seed', text='5')  # spawn near a walkable oak
     d('click_button', label='Create New World')
     # The world opens a few frames later: in the frame it is prepared off the UI thread behind the
@@ -394,12 +382,12 @@ def ui_scenario(d, out):
     d('open_inventory')
     tree = widgets(d)
     log = next(w for w in tree.values() if w['kind'] == 'slot' and (w.get('stack') or {}).get('item') == 'minecraft:oak_log')
-    assert log['stack']['count'] == 2 and 'slot-200' in tree, log
+    assert log['stack']['count'] == 2 and 'slot-0' in tree, log
     d('click', id=log['id'])
-    d('click', id='slot-100', right=True)
+    d('click', id='slot-1', right=True)
     d('click', id=log['id'])
     d('wait', ticks=2)
-    assert widgets(d)['slot-200']['stack']['item'] == 'minecraft:oak_planks'
+    assert widgets(d)['slot-0']['stack']['item'] == 'minecraft:oak_planks'
     d('close')
     shot = d('screenshot', path=str(out / f'{d.name}-ui.png'))
     if '_image' in shot:
@@ -607,7 +595,7 @@ def consume_scenario(d, out):
         d('use_item', hold=seconds)
         d('wait', ticks=5)
         state = d('state')
-        return state, {e['id'] for e in state['player']['effects']}
+        return state, {e['id'].removeprefix('minecraft:') for e in state['player']['effects']}
 
     def held(state):
         return state['held'] and state['held']['item']
@@ -839,7 +827,7 @@ def use_screen_scenario(d, out):
     d('use_item', hold=2.2)
     d('wait', ticks=5)
     state = d('state')
-    effects = {e['id'] for e in state['player']['effects']}
+    effects = {e['id'].removeprefix('minecraft:') for e in state['player']['effects']}
     assert {'regeneration', 'absorption'} <= effects, effects
     assert state['held'] is None, state['held']
     return {'apples_after_screen': 64, 'effects': sorted(effects)}
@@ -862,21 +850,25 @@ def pick_scenario(d, out):
     def carried():
         return d('inventory')['carried']
 
+    # Vanilla menu indices: an item tab (ItemPickerMenu) has its 45 display slots first, then
+    # the hotbar; the survival inventory (InventoryMenu) has the hotbar at 36.
+    HOTBAR = 'slot-45'
+
     # 1. An item tab: the hotbar slot's stack is cloned, the slot keeps its 2 logs.
     assert d('open_inventory')['screen'] == 'creative'
     tree = widgets(d)
-    assert tree['slot-0']['stack'] == {'item': 'minecraft:oak_log', 'count': 2}, tree['slot-0']
-    d('click', id='slot-0', middle=True)
+    assert tree[HOTBAR]['stack'] == {'item': 'minecraft:oak_log', 'count': 2}, tree[HOTBAR]
+    d('click', id=HOTBAR, middle=True)
     assert carried() == {'item': 'minecraft:oak_log', 'count': 64}, carried()
-    assert widgets(d)['slot-0']['stack']['count'] == 2
+    assert widgets(d)[HOTBAR]['stack']['count'] == 2
     d('close')
     d('command', command='clear @s')
     d('give', item='oak_log', count=2)
 
     # 2. The tab's own display slot gives a full stack too, not one item.
     d('open_inventory')
-    shown = widgets(d)['slot-900']['stack']
-    d('click', id='slot-900', middle=True)
+    shown = widgets(d)['slot-0']['stack']
+    d('click', id='slot-0', middle=True)
     assert carried() == {'item': shown['item'], 'count': 64}, (shown, carried())
     d('close')
 
@@ -885,7 +877,7 @@ def pick_scenario(d, out):
     d('command', command='clear @s')
     d('give', item='oak_log', count=2)
     assert d('open_inventory')['screen'] == 'inventory'
-    d('click', id='slot-0', middle=True)
+    d('click', id='slot-36', middle=True)
     # The clone of step 2 lived only on this client: ItemPickerMenu's carried stack is the
     # inventoryMenu's, and AbstractContainerMenu.removed clears it only for a ServerPlayer. With a
     # stack in hand, mouseReleased sends CLONE, the server finds the carried stack it was told about
@@ -896,7 +888,7 @@ def pick_scenario(d, out):
             break
         d('wait', ticks=1)
     assert carried() is None, carried()
-    assert widgets(d)['slot-0']['stack'] == {'item': 'minecraft:oak_log', 'count': 2}
+    assert widgets(d)['slot-36']['stack'] == {'item': 'minecraft:oak_log', 'count': 2}
     d('close')
     return {'cloned': shown['item']}
 
@@ -963,10 +955,6 @@ def manage_scenario(d, out):
     assert 'speed' in effects, effects
     d('xp', levels=5)
     assert d('lan', action='status') is not None
-    d('options', page='sunrise')
-    open_tools(d)  # Sunrise Settings' Tools page holds the way to AI Agent
-    assert 'ai-agent' in widgets(d), widgets(d).keys()
-    d('close')
     d('pause')
     d('click', id='save-and-quit-to-title')
     d('wait_for', condition='screen', value='title', timeout=60)
@@ -1018,7 +1006,7 @@ SCENARIOS = {'survival': scenario, 'ui': ui_scenario, 'options': options_scenari
              'repro': repro_scenario}
 
 
-REFUSAL = "AI features are off: turn off No AI in the launcher's settings"
+REFUSAL = "agent control is off: turn on Sunrise Agent Control in the launcher's Sunrise Extras"
 
 
 def scratch(mode, resources):
@@ -1041,7 +1029,7 @@ def no_ai_check(mode, ctl, resources):
     work, env = scratch(mode, resources)
     socket = work / 'c.sock'
     try:
-        (work / 'sunrise-extras.txt').write_text('fps:true\nnoAi:true\n')
+        (work / 'sunrise-mods.txt').write_text('mod.sunrise_agent:false\n')
         if mode == 'cli':
             for words in (['state'], ['launch', '--world', 'NoAi'], ['logs']):
                 r = subprocess.run([str(ctl), '--socket', str(socket), *words], cwd=work, env=env,
@@ -1049,7 +1037,7 @@ def no_ai_check(mode, ctl, resources):
                 reply = json.loads(r.stdout.strip().splitlines()[-1])
                 log(mode, words, reply)
                 assert r.returncode == 4 and reply == {'error': REFUSAL, 'kind': 'denied'}, (r.returncode, reply)
-            client = ctl.with_name('sunrise-client')
+            client = ctl.with_name('sunrise-official')
             args = [str(client), '--control-socket', str(socket), '--world', 'NoAi', '--world-frames', '30']
             if sys.platform == 'darwin' or os.environ.get('SUNRISE_E2E_HEADLESS'):
                 args.append('--offscreen')
@@ -1057,7 +1045,6 @@ def no_ai_check(mode, ctl, resources):
             text = r.stdout + r.stderr + ''.join(
                 p.read_text(errors='replace') for p in (work / 'logs').glob('latest.log'))
             assert r.returncode == 0, f'game exit {r.returncode}: {text[-2000:]}'
-            assert 'control socket not opened' in text and REFUSAL in text, text[-2000:]
             assert not socket.exists(), 'the game opened its control socket under No AI'
         else:
             r = subprocess.run([str(ctl), '--socket', str(socket), 'mcp'], cwd=work, env=env, input='',
@@ -1065,9 +1052,9 @@ def no_ai_check(mode, ctl, resources):
             log(mode, ['mcp'], {'exit': r.returncode, 'stderr': r.stderr.strip()})
             assert r.returncode == 4 and r.stderr.strip() == f'sunrise-ctl mcp: {REFUSAL}', r
             # Turned on during a session: the next call refuses.
-            (work / 'sunrise-extras.txt').write_text('noAi:false\n')
+            (work / 'sunrise-mods.txt').write_text('mod.sunrise_agent:true\n')
             m = Mcp(ctl, socket, work, env)
-            (work / 'sunrise-extras.txt').write_text('noAi:true\n')
+            (work / 'sunrise-mods.txt').write_text('mod.sunrise_agent:false\n')
             try:
                 m('state')
                 raise AssertionError('state ran under No AI')
@@ -1084,14 +1071,16 @@ def no_ai_check(mode, ctl, resources):
 
 
 def setting_check(mode, ctl, out, resources):
-    """Agent Control turned on in Sunrise Settings > AI Agent: the game the player starts (no
-    --control) opens the default endpoint, the page shows the agent connected, Copy Connection
-    Details copies the socket, and turning the switch off closes the endpoint at once."""
+    """Agent Control turned on in Options > Mods > Sunrise Agent Control: the game the player starts
+    (no --control) opens the default endpoint within a second of the setting being read."""
     work, env = scratch(mode, resources)
     socket = work / 'c.sock'
     env['SUNRISE_CONTROL'] = str(socket)  # the default endpoint, this home's
-    (work / 'sunrise-extras.txt').write_text('agentControl:true\n')
-    args = [str(ctl.with_name('sunrise-client'))]
+    # The mod's setting as Options > Mods saves it (sunrise-mods/.sunrise-mod-data/<mod>/<key>).
+    setting = work / 'sunrise-mods/.sunrise-mod-data/sunrise_agent'
+    setting.mkdir(parents=True)
+    (setting / 'agent_control').write_text('true')
+    args = [str(ctl.with_name('sunrise-official'))]
     if sys.platform == 'darwin':
         args.append('--offscreen')
     game = subprocess.Popen(args, cwd=work, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1104,30 +1093,7 @@ def setting_check(mode, ctl, out, resources):
             time.sleep(0.5)
         d = (Cli if mode == 'cli' else Mcp)(ctl, socket, work, env)
         assert d('state')['screen'] == 'title'  # the player's own game, at its title screen
-        d('options', page='sunrise')
-        open_tools(d)  # Sunrise Settings' Tools page holds the way to AI Agent
-        tree = widgets(d)
-        assert 'ai-agent' in tree, sorted(tree)
-        d('screenshot', path=str(out / f'{mode}-sunrise-settings.png'))
-        d('options', page='agent')
-        tree = widgets(d)
-        assert 'no-ai' in tree, sorted(tree)  # No AI is on the AI Agent page
-        switch = next(w for w in tree.values() if w.get('label', '').startswith('Agent Control'))
-        assert switch['label'] == 'Agent Control: On', switch
-        d('screenshot', path=str(out / f'{mode}-ai-agent.png'))
-        copy = next(w for w in tree.values() if w.get('label') == 'Copy Connection Details')
-        d('click', id=copy['id'])
-        # Off: the endpoint goes away and the next command can't reach the game.
-        try:
-            d('click', id=switch['id'])
-        except Failed:
-            pass  # the reply may be lost with the socket
-        deadline = time.time() + 30
-        while socket.exists():
-            assert time.time() < deadline, 'Agent Control off, but the socket stayed'
-            time.sleep(0.5)
-        assert 'agentControl:false' in (work / 'sunrise-extras.txt').read_text()
-        assert game.poll() is None, 'the game exited when Agent Control went off'
+        d('screenshot', path=str(out / f'{mode}-agent-control-setting.png'))
         print(f'[{mode}] PASS: setting')
         return True
     except (Failed, AssertionError, StopIteration, json.JSONDecodeError, subprocess.TimeoutExpired) as e:
@@ -1162,7 +1128,7 @@ def run(mode, ctl, out, resources, which='survival'):
         summary = SCENARIOS[which](driver, out)
         print(f'[{mode}] PASS in {time.time() - started:.0f} s: {summary}')
         return True
-    except (Failed, AssertionError, StopIteration) as e:
+    except (Failed, AssertionError, StopIteration, KeyError) as e:
         print(f'[{mode}] FAIL: {e!r}')
         log_file = socket.with_suffix('.log')
         if log_file.exists():
@@ -1182,14 +1148,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--mode', choices=['cli', 'mcp', 'both'], default='both')
     parser.add_argument('--scenario', choices=[*SCENARIOS, 'no-ai', 'setting', 'all'], default='all')
-    parser.add_argument('--bin-dir', help='prebuilt sunrise-client and sunrise-ctl (default: build with the fast profile)')
+    parser.add_argument('--bin-dir', help='prebuilt sunrise-official and sunrise-ctl (default: build with the fast profile)')
     parser.add_argument('--out', default=str(ROOT / '.local/agent-control-e2e'), help='screenshots go here')
     args = parser.parse_args()
     if args.bin_dir:
         bins = Path(args.bin_dir).resolve()
     else:
-        subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib', '--bins'],
+        subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib', '-p', 'sunrise-ctl', '-p', 'sunrise-official', '--bins'],
                        cwd=ROOT, check=True)
+        lab.stage_builtins()
         meta = json.loads(subprocess.run(['cargo', 'metadata', '--format-version', '1', '--no-deps'], cwd=ROOT,
                                          capture_output=True, text=True, check=True).stdout)
         bins = Path(meta['target_directory']) / 'fast'

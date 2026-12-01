@@ -71,7 +71,7 @@ Cases:
 - osk_sign_done: on a sign Done (Menu) closes the sign with what was typed, as its Done button.
 - osk_chat_suggestions: over chat with the keyboard open, RT fills in the selected command suggestion (Tab) and the
   right stick picks another first (Up and Down), without closing the keyboard.
-Needs built fast binaries (`cargo build --profile fast -p sunrise-game -p sunrise-client-lib --bins`)
+Needs built fast binaries (`cargo build --profile fast -p sunrise-game -p sunrise-client-lib -p sunrise-ctl -p sunrise-official --bins`)
 and prepared resources in .local/sunrise-client/26.3. A case that can't run in this window (sunrise_bumpers where every
 page fits) prints `skip` with the reason and counts as skipped. Exit status 0 when no case fails and at least one ran,
 1 when one fails, 2 when every case was skipped.

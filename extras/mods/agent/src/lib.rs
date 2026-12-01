@@ -17,6 +17,7 @@ pub mod navigation;
 pub mod protocol;
 pub mod reads;
 pub mod record;
+pub mod screenshot;
 pub mod server;
 pub mod session;
 pub mod shortcuts;
@@ -30,6 +31,7 @@ use mod_api::{
     DebugKeyPressedEvent, Flow, HitHost, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
     LivingDamagePostEvent, MouseButtonPreEvent, MouseScrollingEvent, Registrar,
     RegistrationContext, RenderFramePreEvent, ScreenInitPostEvent, ScreenMouseMovedPreEvent,
+    ScreenshotTakenEvent,
 };
 use protocol::Handled;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,6 +135,7 @@ const FAMILIES: &[Family] = &[
     input::command,
     world::command,
     reads::command,
+    screenshot::command,
     events::command,
     trace::command,
     record::command,
@@ -223,7 +226,9 @@ impl mod_api::Hooks for Agent {
         follow_setting(host);
         let connected = connected();
         server::agent_connected(connected);
-        events::client_tick_post(host, connected);
+        // Events are compared while the endpoint is open, as the engine compared them: a
+        // `sunrise-ctl` command connects only for its own line.
+        events::client_tick_post(host, OPEN.load(Ordering::Acquire));
         record::client_tick_post(host);
         // The running task, turn and drops advance.
         if OPEN.load(Ordering::Acquire) {
@@ -274,6 +279,10 @@ impl mod_api::Hooks for Agent {
         Flow::Continue
     }
 
+    fn screenshot_taken(&self, _host: &mut dyn ClientHost, event: &mut ScreenshotTakenEvent) {
+        screenshot::taken(event.ticket, event.result);
+    }
+
     fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
         ui::screen_init_post(event.screen.rect);
     }
@@ -301,6 +310,14 @@ impl mod_api::Hooks for Agent {
         } else {
             Flow::Continue
         }
+    }
+
+    fn level_save(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::LevelSaveEvent<'_>,
+    ) {
+        server::level_save(host, event.dimension);
     }
 
     fn living_damage_post(&self, _host: &mut dyn HitHost, event: &mut LivingDamagePostEvent<'_>) {

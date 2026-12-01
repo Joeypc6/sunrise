@@ -127,7 +127,7 @@ def connected_saves(build):
         return sum(item['count'] for item in player['Inventory'] if item['id'] == 'minecraft:diamond')
 
     try:
-        client.raw('launch', '--headless', '--game', binary())
+        client.raw('launch', '--headless', '--game', binary().with_name('sunrise-official'))
         client.raw('connect', f'127.0.0.1:{port}', PLAYER)
         client.raw('wait-for', 'loaded', '--timeout', 300)
         server.wait_for(rf'{PLAYER} joined the game')
@@ -162,7 +162,7 @@ def signal_saves(build):
     client = lan_e2e.Game('sigterm', binary().with_name('sunrise-ctl'), lab.RESOURCES)
     file = directory / 'world' / 'players' / 'data' / f'{offline_uuid(PLAYER)}.dat'
     try:
-        client.raw('launch', '--headless', '--game', binary())
+        client.raw('launch', '--headless', '--game', binary().with_name('sunrise-official'))
         client.raw('connect', f'127.0.0.1:{port}', PLAYER)
         client.raw('wait-for', 'loaded', '--timeout', 300)
         server.wait_for(rf'{PLAYER} joined the game')
@@ -191,7 +191,8 @@ def signal_saves(build):
 
 
 def main():
-    subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib', '--bin', 'sunrise-client', '--bin', 'sunrise-ctl'], cwd=lab.ROOT, check=True)
+    subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib', '-p', 'sunrise-ctl', '-p', 'sunrise-official', '--bin', 'sunrise-client', '--bin', 'sunrise-ctl', '--bin', 'sunrise-official'], cwd=lab.ROOT, check=True)
+    lab.stage_builtins()
     build = lab.LOCAL / 'dedicated-crash-save'
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True)

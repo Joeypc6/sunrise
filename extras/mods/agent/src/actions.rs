@@ -1876,8 +1876,11 @@ pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, Str
         }
         "open-inventory" => {
             require_playing_screen(host)?;
-            host.open_inventory();
-            ok(json!({ "ok": true, "screen": screen_label(host) }))
+            if !host.open_inventory() {
+                return Err("the inventory did not open (a spectator, or in a portal)".into());
+            }
+            crate::ui::reply_after_frame(crate::events::current_reply()?);
+            Ok(Handled::Deferred)
         }
         "chat" => {
             // The words after `chat`, as the line split them.

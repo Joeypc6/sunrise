@@ -18,9 +18,10 @@ from tools.integration_env import suite_lock
 if __name__ == '__main__':
     # The official executable: joining a friend is Play with Friends' hook, which sunrise-client's
     # own executable doesn't register (docs/layers.md, "How a Sunrise crate plugs in").
-    subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-official', '-p', 'sunrise-client-lib',
+    subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-official', '-p', 'sunrise-client-lib', '-p', 'sunrise-ctl',
                     '-p', 'sunrise-relay', '--bin', 'sunrise-official', '--bin', 'sunrise-ctl',
                     '--bin', 'sunrise-relay'], cwd=lab.ROOT, check=True)
+    lab.stage_builtins()
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--format-version', '1', '--no-deps'], cwd=lab.ROOT, text=True))
     bins = Path(metadata['target_directory']) / 'fast'

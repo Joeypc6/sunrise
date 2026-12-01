@@ -437,6 +437,8 @@ pub fn status_value(host: &dyn ClientHost, input: Value) -> Value {
         "dimension": host.dimension(),
         "creative": player.and_then(|p| p.is_creative(host)).unwrap_or(false),
         "player": player_value,
+        // The player has spawned, no title is up and every chunk in view is drawn.
+        "ready": host.level_ready(),
         "yaw": rotation.map(|r| r[0]),
         "pitch": rotation.map(|r| r[1]),
         "target": target,

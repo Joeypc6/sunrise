@@ -79,6 +79,19 @@ struct HurtLog {
     attacks: Vec<(i32, Value)>,
 }
 
+/// A save the owner asked for (`save`, `save-all`, a recording's `world-root`), answered once
+/// every level it asked to save has been saved.
+struct SaveWait {
+    id: u64,
+    owner: PlayerRef,
+    /// The dimensions whose `level_save` has not fired yet.
+    left: std::collections::BTreeSet<String>,
+    /// The world's folder name, for `world-root`; `None` answers `{"ok": true}`.
+    folder: Option<String>,
+}
+
+static SAVES: Mutex<Vec<SaveWait>> = Mutex::new(Vec::new());
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -281,9 +294,16 @@ fn serve_payload(message: Message, context: &mut dyn IPayloadContext) -> Result<
             return Ok(());
         }
         let words = crate::protocol::words(&line);
-        match serve(host, sender, &words, &line) {
-            Ok(value) => value.to_string(),
-            Err(message) => crate::protocol::error_line(&message),
+        if let Some(&("save" | "save-all" | "world-root")) = words.first() {
+            match start_save(host, sender, id, words[0]) {
+                Ok(()) => return Ok(()),
+                Err(message) => crate::protocol::error_line(&message),
+            }
+        } else {
+            match serve(host, sender, &words, &line) {
+                Ok(value) => value.to_string(),
+                Err(message) => crate::protocol::error_line(&message),
+            }
         }
     };
     let token = TO_CLIENT.get().ok_or(NO_ANSWER)?;
@@ -291,6 +311,82 @@ fn serve_payload(message: Message, context: &mut dyn IPayloadContext) -> Result<
         .reply(context, &(id, answer))
         .map(drop)
         .map_err(|e| format!("{e:?}"))
+}
+
+/// Ask every loaded level to save, as the engine's save did on its server thread (vanilla's
+/// `save-all` is a dedicated-server command, so the integrated server's console has none). The
+/// answer goes out from [`level_save`] once each of them has been saved.
+fn start_save(
+    host: &mut dyn ServerHost,
+    owner: PlayerRef,
+    id: u64,
+    command: &str,
+) -> Result<(), String> {
+    let mut levels = Vec::new();
+    let _ = host
+        .levels()
+        .visit_levels(&mut |level| {
+            levels.push(level);
+            ControlFlow::Continue(())
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    let mut left = std::collections::BTreeSet::new();
+    for level in levels {
+        let name = level.dimension().id(&*host).map(|d| d.to_string());
+        if let Some(name) = name
+            && level.request_save(host)
+        {
+            left.insert(name);
+        }
+    }
+    if left.is_empty() {
+        return Err("no world is open".into());
+    }
+    let folder = if command == "world-root" {
+        let root = host.world_dir().ok_or("no world is open")?;
+        Some(
+            root.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
+    lock(&SAVES).push(SaveWait {
+        id,
+        owner,
+        left,
+        folder,
+    });
+    Ok(())
+}
+
+/// The `level_save` hook: a level a waiting save asked for is saved; a save whose levels are
+/// all saved is answered.
+pub fn level_save(host: &mut dyn ServerHost, dimension: &str) {
+    let done: Vec<SaveWait> = {
+        let mut saves = lock(&SAVES);
+        for save in saves.iter_mut() {
+            save.left.remove(dimension);
+        }
+        let (done, waiting) = std::mem::take(&mut *saves)
+            .into_iter()
+            .partition(|save| save.left.is_empty());
+        *saves = waiting;
+        done
+    };
+    let Some(token) = TO_CLIENT.get() else {
+        return;
+    };
+    for save in done {
+        let answer = match save.folder {
+            Some(folder) => json!({ "folder": folder }),
+            None => json!({ "ok": true }),
+        };
+        if let Err(e) = token.send(host, save.owner, &(save.id, answer.to_string())) {
+            log::warn!("Sunrise: the save's answer was not sent: {e:?}");
+        }
+    }
 }
 
 /// The UUID as commands take it.
@@ -450,19 +546,6 @@ fn serve(
         }
         "hurtlog" => Ok(hurt_log(host, owner)),
         "simulation" => simulation(host, owner, words),
-        "save" | "save-all" => {
-            // `save-all` also rewrites chunks that were not modified, as `save-all flush` does.
-            let command = if words[0] == "save-all" {
-                "save-all flush"
-            } else {
-                "save-all"
-            };
-            let result = host.commands().run_command_with_output(command);
-            if !result.success {
-                return Err(result.feedback.join("\n"));
-            }
-            ok()
-        }
         "setblock" => {
             let at = pos(words, 1)?;
             let state = arg(words, 4).map_err(|_| "missing block".to_string())?;
@@ -573,18 +656,6 @@ fn serve(
             Ok(json!({ "ok": success }))
         }
         "lan-status" => Ok(lan_status(host, owner)),
-        "world-root" => {
-            // The recording's copy: the world is saved first, then its folder is named.
-            let result = host.commands().run_command_with_output("save-all");
-            if !result.success {
-                return Err(format!(
-                    "saving the world for the recording: {}",
-                    result.feedback.join("\n")
-                ));
-            }
-            let root = host.world_dir().ok_or("no world is open")?;
-            Ok(json!({ "folder": root.file_name().map(|n| n.to_string_lossy().into_owned()) }))
-        }
         other => Err(format!("unknown command {other}; try help")),
     }
 }

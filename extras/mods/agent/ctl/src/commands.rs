@@ -146,9 +146,9 @@ const STATUS_REPLY: &[Field] = &[
     f("mobs", "integer", "mobs this side knows"),
     f("block_entities", "integer", "block entities loaded"),
     f(
-        "pending_chunks",
-        "integer",
-        "chunks still being generated, meshed, uploaded or received",
+        "ready",
+        "boolean",
+        "the player has spawned and no chunk is still being received, meshed or uploaded",
     ),
     f(
         "streaming",
@@ -1044,7 +1044,7 @@ mod tests {
     fn the_generated_reference_is_up_to_date() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/sunrise-ctl-commands.md"
+            "/../../../../docs/sunrise-ctl-commands.md"
         );
         let on_disk = std::fs::read_to_string(path).unwrap_or_default();
         assert!(

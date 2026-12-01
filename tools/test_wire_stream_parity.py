@@ -264,7 +264,7 @@ class HeadlessGame(Game):
                                 SUNRISE_TELEMETRY_URL='off', SUNRISE_TICK_SCRIPT=scripts / 'scenario.json')
         self.base = [str(lab.binary(bins, 'sunrise-ctl')), '--socket', str(work / 'c.sock')]
         self.log = self.home / 'logs' / 'latest.log'
-        reply = self('launch', '--game', lab.binary(bins, 'sunrise-client'), '--headless', '--resources', resources)
+        reply = self('launch', '--game', lab.binary(bins, 'sunrise-official'), '--headless', '--resources', resources)
         self.pid = reply.get('pid')
 
 
