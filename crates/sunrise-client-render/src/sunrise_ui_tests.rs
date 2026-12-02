@@ -56,10 +56,7 @@ fn sunrise_settings_keeps_shaders_pack_options_and_gameplay() {
         .iter()
         .map(|sheet| sheet.id)
         .collect();
-    assert_eq!(
-        ids,
-        [Tab::Shaders, Tab::PackOptions, Tab::Gameplay]
-    );
+    assert_eq!(ids, [Tab::Shaders, Tab::PackOptions, Tab::Gameplay]);
 }
 
 #[test]

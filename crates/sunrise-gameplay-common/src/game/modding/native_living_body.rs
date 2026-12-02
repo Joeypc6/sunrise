@@ -579,7 +579,8 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
             Target::Guest(conn) => Some(self.command_guest(conn)?.sleeping),
             // A client's copy of `SLEEPING_POS_ID`, which the server syncs for every entity.
             Target::Mob(id) if !self.is_logical_server() => Some(
-                self.entities.mobs
+                self.entities
+                    .mobs
                     .iter()
                     .find(|m| m.core.id == id && !m.removed)?
                     .extra
@@ -610,15 +611,19 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 g.bed.filter(|_| g.sleeping)
             }
             Target::Mob(id) if !self.is_logical_server() => {
-                self.entities.mobs
+                self.entities
+                    .mobs
                     .iter()
                     .find(|m| m.core.id == id && !m.removed)?
                     .extra
                     .sleeping_pos
             }
-            Target::Mob(id) => {
-                villager::sleeping_pos(self.entities.mobs.iter().find(|m| m.core.id == id && !m.removed)?)
-            }
+            Target::Mob(id) => villager::sleeping_pos(
+                self.entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id && !m.removed)?,
+            ),
             _ => None,
         }
     }

@@ -44,7 +44,10 @@ fn steps(client: &Client) {
         }
         let answer = answer(client, &line).to_string();
         let mut out = std::io::stdout().lock();
-        if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
+        if writeln!(out, "{answer}")
+            .and_then(|()| out.flush())
+            .is_err()
+        {
             break;
         }
     }

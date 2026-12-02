@@ -43,12 +43,7 @@ pub enum Tab {
 }
 
 /// The pages, in order.
-pub const TABS: [Tab; 4] = [
-    Tab::Shaders,
-    Tab::PackOptions,
-    Tab::Gameplay,
-    Tab::Extras,
-];
+pub const TABS: [Tab; 4] = [Tab::Shaders, Tab::PackOptions, Tab::Gameplay, Tab::Extras];
 
 /// A row, by the screen it comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

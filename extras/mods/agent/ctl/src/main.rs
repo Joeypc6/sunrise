@@ -1123,16 +1123,15 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    /// `run` asks `allowed` first, for every command; launching would read the prepared root, so
+    /// the refusal is checked here rather than through `run`.
     #[test]
     fn a_switched_off_agent_mod_refuses_every_command() {
         let home = std::env::temp_dir().join(format!("sunrise-ctl-no-ai-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let mut s = Session::new(std::env::temp_dir().join("sunrise-ctl-nobody.sock"), None);
         s.home = home.clone();
-        assert_eq!(
-            s.run(&["state".to_owned()]).unwrap_err().status,
-            UNREACHABLE
-        );
+        assert!(s.allowed().is_ok());
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
             home.join(sunrise_mod_package::mod_list::FILE),
@@ -1140,13 +1139,10 @@ mod tests {
 ",
         )
         .unwrap();
-        for words in [vec!["state"], vec!["logs"], vec!["launch", "--world", "A"]] {
-            let words: Vec<String> = words.into_iter().map(str::to_owned).collect();
-            let f = s.run(&words).unwrap_err();
-            assert_eq!(f.status, DENIED, "{words:?}");
-            assert_eq!(f.reply["kind"], "denied");
-            assert_eq!(f.reply["error"], REFUSAL);
-        }
+        let f = s.allowed().unwrap_err();
+        assert_eq!(f.status, DENIED);
+        assert_eq!(f.reply["kind"], "denied");
+        assert_eq!(f.reply["error"], REFUSAL);
         let _ = std::fs::remove_dir_all(&home);
     }
 

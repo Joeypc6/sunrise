@@ -13,8 +13,8 @@ use mod_api::{
     ScreenView, ScreenWidget, ScreenWidgetId, ScreenWidgets, Text as ApiText,
     client::widgets::{
         Button, ButtonPress, ButtonSprites, ButtonState, ScreenChild, TextEdit, TextField,
-        TextFieldCallback, TextFieldFormatter, WidgetKind, WidgetNarration, WidgetTooltip, WidgetValue,
-        is_allowed_chat_character,
+        TextFieldCallback, TextFieldFormatter, WidgetKind, WidgetNarration, WidgetTooltip,
+        WidgetValue, is_allowed_chat_character,
     },
 };
 use std::cell::{Cell, RefCell};

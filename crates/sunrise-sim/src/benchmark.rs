@@ -1381,10 +1381,7 @@ mod tests {
         let time = Step::Time { ticks: 6000 };
         assert_eq!(steps.iter().filter(|s| **s == time).count(), 6);
         assert!(!on, "the initial value is back");
-        assert_eq!(
-            steps.last().unwrap(),
-            &gpu_culling(Some(OnOffAuto::Off))
-        );
+        assert_eq!(steps.last().unwrap(), &gpu_culling(Some(OnOffAuto::Off)));
 
         let positions: Vec<_> = report
             .frames
@@ -1477,10 +1474,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn the_report_keeps_its_fields() {
-        let dir = std::env::temp_dir().join(format!(
-            "sunrise-benchmark-golden-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("sunrise-benchmark-golden-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (mut at, mut polls, mut opened) = ([0.0_f64; 3], 0_u64, false);
@@ -1500,7 +1495,8 @@ mod tests {
                         "size": [1280, 720],
                         "gpu_allocated_bytes": 1u64 << 30,
                     });
-                    s["display"] = json!({"width": 1920, "height": 1080, "scale": 1.0, "refresh_hz": 60});
+                    s["display"] =
+                        json!({"width": 1920, "height": 1080, "scale": 1.0, "refresh_hz": 60});
                     Ok(Reply::Status(Status(s)))
                 }
                 Step::OpenWorld { .. } => {

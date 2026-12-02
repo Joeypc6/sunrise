@@ -2,24 +2,14 @@
 //! on its standard input, replies on its standard output.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-fn resources() -> Option<PathBuf> {
-    let root = std::env::var_os("SUNRISE_TEST_RESOURCES").map_or_else(
-        || {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/sunrise-client")
-                .join(sunrise_core::VANILLA_VERSION)
-        },
-        PathBuf::from,
-    );
-    root.join("items.json").exists().then_some(root)
-}
+#[path = "../../sunrise-core/src/prepared_test_root.rs"]
+mod prepared_test_root;
 
 struct Game {
     child: Child,
@@ -56,9 +46,7 @@ impl Drop for Game {
 #[test]
 #[ignore = "daily"]
 fn driver_steps_answer_through_the_frame_loop() {
-    let Some(resources) = resources() else {
-        panic!("needs the prepared resources (.local/sunrise-client/26.3 or SUNRISE_TEST_RESOURCES)");
-    };
+    let resources = prepared_test_root::prepared_root(&[]);
     let root = tempfile::tempdir().unwrap();
     let game_dir = root.path().join("game");
     std::fs::create_dir_all(&game_dir).unwrap();
@@ -106,13 +94,20 @@ fn driver_steps_answer_through_the_frame_loop() {
 
     // A switch's report is its command's reply.
     let sides = game.step(3, json!({"step": "section-sides", "mode": "off"}));
-    assert_eq!(sides["reply"], json!({"ok": true, "sides": false}), "{sides}");
+    assert_eq!(
+        sides["reply"],
+        json!({"ok": true, "sides": false}),
+        "{sides}"
+    );
 
     // Refusals are the game's reasons, and a line that is no step is refused by the binary.
     let refused = game.step(4, json!({"step": "tp", "at": [0, 64, 0]}));
     assert_eq!(refused["error"], "no player yet", "{refused}");
     let unknown = game.step(5, json!({"step": "teleport"}));
-    assert!(unknown["error"].as_str().unwrap().starts_with("not a step"), "{unknown}");
+    assert!(
+        unknown["error"].as_str().unwrap().starts_with("not a step"),
+        "{unknown}"
+    );
 
     // The end of standard input quits the game.
     drop(game.input.take());

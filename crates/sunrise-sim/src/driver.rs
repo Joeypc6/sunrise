@@ -637,7 +637,9 @@ static INSTALLED: OnceLock<Mutex<Option<Queue>>> = OnceLock::new();
 /// binary's, before it starts the game. `Err` gives it back when one was already handed over.
 pub fn install(queue: Queue) -> Result<(), Queue> {
     let slot = INSTALLED.get_or_init(|| Mutex::new(None));
-    let mut slot = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if slot.is_some() {
         return Err(queue);
     }
@@ -671,7 +673,9 @@ mod tests {
             }
         );
         assert_eq!(
-            step(r#"{"step": "fly", "from": [1, 2, 3], "to": [4, 5, 6], "seconds": 12, "raw": true}"#),
+            step(
+                r#"{"step": "fly", "from": [1, 2, 3], "to": [4, 5, 6], "seconds": 12, "raw": true}"#
+            ),
             Step::Fly {
                 from: [1.0, 2.0, 3.0],
                 to: [4.0, 5.0, 6.0],
@@ -726,7 +730,10 @@ mod tests {
     #[test]
     fn reports_serialize_to_the_commands_replies() {
         let json = |report: Report| serde_json::to_value(report).unwrap();
-        assert_eq!(json(Report::Done(Done::OK)), serde_json::json!({"ok": true}));
+        assert_eq!(
+            json(Report::Done(Done::OK)),
+            serde_json::json!({"ok": true})
+        );
         assert_eq!(
             json(Report::SectionDraws(SectionDraws {
                 ok: true,
@@ -744,7 +751,9 @@ mod tests {
             serde_json::json!({"ok": true, "gpu_culling": true, "mode": "auto", "auto": "trial"})
         );
         assert_eq!(
-            json(Report::Frames(FrameSummary(serde_json::json!({"frames": 3})))),
+            json(Report::Frames(FrameSummary(
+                serde_json::json!({"frames": 3})
+            ))),
             serde_json::json!({"frames": 3})
         );
     }

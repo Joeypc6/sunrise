@@ -588,7 +588,9 @@ impl Parsed {
                     over_ms(ms)?;
                 }
                 if options.file.is_some() {
-                    return Err("a profile writes into the reports folder; trace takes a FILE".into());
+                    return Err(
+                        "a profile writes into the reports folder; trace takes a FILE".into(),
+                    );
                 }
                 Ok(())
             }

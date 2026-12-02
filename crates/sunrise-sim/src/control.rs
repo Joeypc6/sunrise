@@ -490,4 +490,3 @@ mod tests {
         assert!(stats.alloc_counts().is_empty() && stats.alloc_summary().is_null());
     }
 }
-

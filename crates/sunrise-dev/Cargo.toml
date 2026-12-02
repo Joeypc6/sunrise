@@ -14,6 +14,10 @@ name = "sunrise-dev"
 path = "src/main.rs"
 test = false
 
+[features]
+# Named by the prepared-root boundary its driver test includes (sunrise-core/src/prepared_test_root.rs).
+test-support = []
+
 [dependencies]
 sunrise-official = { path = "../sunrise-official" }
 sunrise-game = { path = "../sunrise-game", default-features = false, features = ["audio"] }
@@ -21,7 +25,7 @@ sunrise-sim = { path = "../sunrise-sim" }
 serde_json = "1"
 
 [dev-dependencies]
-sunrise-core = { path = "../sunrise-core" }
+sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
 tempfile = "3"
 
 [lints]
