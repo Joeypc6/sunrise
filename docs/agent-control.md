@@ -160,6 +160,50 @@ passes on without checking it).
 | Benchmarks and frame stats | (all) | yes | yes | `bench`, `stats`, `fly` |
 | Performance captures | `/profiler` | yes | yes | `profile [client\|server] start\|stop\|status\|mark`, `trace`; the file is read with `sunrise-perf` or `sunrise-perf mcp` ([perf-platform.md](perf-platform.md)), and its slow ring (the last 256 slow frames or ticks) rides in it; none of them is logged |
 
+## Mod tools
+
+A mod can offer the agent its own tools. `sunrise_agent` declares two client events
+([mod events](modding/src/concepts/mod-events.md)): `ListAgentTools`, posted when the agent asks which tools exist,
+and `CallAgentTool`, posted when it calls one. On the wire a tool is `<modid>.<tool>`; both parts follow the mod id
+rule (`[a-z0-9_]{1,64}`). A mod adds only its own tools, and only with an object schema (`{"type":"object",...}`);
+anything else is refused, logged and named in the reply's `refused`.
+
+```rust,ignore
+const SCAN_SCHEMA: &str = r#"{"type":"object","properties":{"radius":{"type":"integer"}}}"#;
+
+#[mod_api::sunrise_mod]
+impl Hooks for Radar {
+    #[cfg(feature = "sunrise_agent")]
+    #[subscribe]
+    fn agent_tools(&self, _host: &mut dyn ClientHost, event: &mut sunrise_agent::ListAgentTools) {
+        let _ = event.add(sunrise_agent::ToolSpec::new(MOD_ID, "scan", "Count ores around the player", SCAN_SCHEMA));
+    }
+
+    #[cfg(feature = "sunrise_agent")]
+    #[subscribe]
+    fn agent_call(&self, host: &mut dyn ClientHost, event: &mut sunrise_agent::CallAgentTool) {
+        if event.name().is(MOD_ID, "scan") {
+            let radius = event.args()["radius"].as_i64().unwrap_or(8);
+            event.answer(Ok(serde_json::json!({ "radius": radius, "found": count_ores(host, radius) })));
+        }
+    }
+}
+```
+
+Name `sunrise_agent` as an optional dependency, so the mod still loads with agent control off.
+
+- **Lines.** `mod-tools` lists the tools (`{"tools":[{name, description, inputSchema}], "refused":[...]}`); the
+  game asks the mods once and keeps the list until the endpoint closes or reopens. `mod-tool NAME JSON` calls one
+  and replies `{"result": ...}`. `hello` reports the feature `mod-tools` (protocol 0.1.1). `sunrise-ctl mod-tools`
+  and `sunrise-ctl mod-tool NAME JSON` send them from a shell.
+- **MCP.** `sunrise-ctl mcp` appends the game's mod tools to `tools/list` when a game is connected and offers the
+  feature, and forwards a dotted tool name to `mod-tool`.
+- **Errors.** A call nobody answered (the mod is switched off, or its listener panicked and was switched off for the
+  session), an unknown tool or an `Err` answer is a tool error (`isError: true`).
+- **Cost.** Only those two lines post the events; nothing runs per tick or frame.
+- **Later.** Handlers answer synchronously. A tool that needs ticks to finish (an answer of `Pending` and a
+  `finish_tool` call) is a follow-up.
+
 ## No AI
 
 One switch hides and turns off every AI feature: `noAi:true` in `<game home>/sunrise-extras.txt`.

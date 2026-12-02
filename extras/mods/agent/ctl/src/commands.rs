@@ -536,6 +536,12 @@ pub const COMMANDS: &[Cmd] = &[
     cmd!("mcp", Scripting, "mcp [--paced]", "serve the Model Context Protocol on stdin/stdout, one tool per command",
         "Add it to an MCP client as a stdio server: command sunrise-ctl, args [\"mcp\"] (with --socket PATH first if needed). The screenshot tool returns the image. --paced stops a single-player world between tool calls: the pause menu opens after each action and closes before the next, so time passes only while an action (or wait) runs, not while the agent thinks; reading tools (state, inventory, entities, events...) leave it paused.",
         ["sunrise-ctl mcp", "sunrise-ctl mcp --paced"], &[], mcp: false, local: true),
+    cmd!("mod-tools", Scripting, "mod-tools", "the tools installed mods offer the agent: name, description, input schema",
+        "Names are MODID.TOOL. The game asks the mods once per endpoint and keeps the list; refused lists the tools it would not take (a bad name or schema, or one another mod added). sunrise-ctl mcp lists these beside its own tools.",
+        ["sunrise-ctl mod-tools"], &[], mcp: false, local: false),
+    cmd!("mod-tool", Scripting, "mod-tool NAME [JSON]", "call a mod's tool with JSON arguments (default {})",
+        "Replies result, what the mod answered. A mod that is switched off, did not answer or answered an error is an error.",
+        ["sunrise-ctl mod-tool radar.scan '{\"radius\": 16}'"], &[], mcp: false, local: false),
     // Repro recordings
     cmd!("record-start", Scripting, "record-start [NAME] [--no-world]", "record input, state and the world for a bug repro",
         "Writes recordings/<stamp>-NAME/: inputs.jsonl (who caused each input: user, agent or game), state.jsonl (the player and world every second), events.jsonl and, in single player, a copy of the world. The recording starts from a fresh save. Replies once the world copy is done.",

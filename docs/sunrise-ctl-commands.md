@@ -137,6 +137,8 @@ Every command `sunrise-ctl` takes, its MCP tool in `sunrise-ctl mcp` (the launch
 | `script [FILE] [--keep-going]` | CLI only | Run commands from FILE (or stdin), one per line | none |
 | `sleep SECONDS` | CLI only | Wait (in scripts) | none |
 | `mcp [--paced]` | CLI only | Serve the Model Context Protocol on stdin/stdout, one tool per command | none |
+| `mod-tools` | CLI only | The tools installed mods offer the agent: name, description, input schema | none |
+| `mod-tool NAME [JSON]` | CLI only | Call a mod's tool with JSON arguments (default {}) | none |
 | `record-start [NAME] [--no-world]` | `record_start` | Record input, state and the world for a bug repro | `name` (string): folder name after the timestamp (default session)<br>`--no-world` (boolean): do not copy the world (a server session) |
 | `record-stop [--export]` | `record_stop` | Stop the recording (and write the repro zip) | `--export` (boolean): write the repro bundle too |
 | `record-status` | `record_status` | The running recording and replay, if any | none |

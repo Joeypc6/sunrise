@@ -58,3 +58,6 @@ API offers; the other commands the game's socket answers are test hooks and expe
 - `sunrise-ctl --api 0.1` (a tool change, the protocol stays 0.1.0): calls `hello` before the first command and refuses a
   game on another line or one without `hello` (exit status 5, `kind: "api"`). `0.1` takes 0.1.x; a full version must
   match exactly.
+- 0.1.1: mod-declared tools. `mod-tools` lists the tools mods offer (`<modid>.<tool>`), `mod-tool NAME JSON` calls
+  one, and `hello` reports the feature `mod-tools`; `sunrise-ctl mcp` lists and forwards them
+  ([agent-control.md](../agent-control.md#mod-tools)).

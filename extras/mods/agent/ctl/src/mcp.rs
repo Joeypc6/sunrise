@@ -43,6 +43,48 @@ fn tools() -> Vec<Value> {
         .collect()
 }
 
+/// The tools in a game's `mod-tools` reply, as MCP lists them; an entry without a dotted name
+/// or an object schema is left out.
+fn game_tools(reply: &Value) -> Vec<Value> {
+    reply["tools"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|t| {
+            t["name"].as_str().is_some_and(|n| n.contains('.'))
+                && t["inputSchema"]["type"] == "object"
+        })
+        .map(|t| {
+            json!({
+                "name": t["name"],
+                "description": t["description"].as_str().unwrap_or_default(),
+                "inputSchema": t["inputSchema"],
+            })
+        })
+        .collect()
+}
+
+/// Whether a `hello` reply offers `mod-tools`.
+fn offers_mod_tools(hello: &Value) -> bool {
+    hello["features"]
+        .as_array()
+        .is_some_and(|f| f.iter().any(|f| f == "mod-tools"))
+}
+
+/// A JSON value as an MCP text block.
+fn text(v: &Value) -> Value {
+    json!({ "type": "text", "text": serde_json::to_string_pretty(v).unwrap_or_default() })
+}
+
+/// A `mod-tool` reply as a tool result: the mod's answer, or the error.
+fn mod_tool_result(reply: Result<Value, crate::Failure>) -> (Vec<Value>, bool) {
+    match reply {
+        Ok(reply) => (vec![text(&reply["result"])], false),
+        Err(f) => (vec![text(&f.reply)], true),
+    }
+}
+
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -96,6 +138,22 @@ impl Session {
         reply["screen"].as_str().map(str::to_owned)
     }
 
+    /// The game's mod tools, when a game is connected and offers them; none otherwise.
+    fn mod_tools(&mut self) -> Vec<Value> {
+        match self.run(&["hello".to_owned()]) {
+            Ok(hello) if offers_mod_tools(&hello) => self
+                .run(&["mod-tools".to_owned()])
+                .map(|reply| game_tools(&reply))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `<modid>.<tool>`: the game posts the call to the mod.
+    fn call_mod_tool(&mut self, name: &str, args: &Value) -> (Vec<Value>, bool) {
+        mod_tool_result(self.run(&["mod-tool".to_owned(), name.to_owned(), args.to_string()]))
+    }
+
     /// `--paced`: an agent thinks between tool calls, often for many seconds, and in single
     /// player the world went on without it (a mob kept hitting). The pause menu stops a
     /// single-player world as vanilla's does; it is opened after an action and closed before
@@ -119,7 +177,6 @@ impl Session {
 
     /// One tool call: (content blocks, is_error).
     fn call_tool(&mut self, name: &str, args: &Value) -> (Vec<Value>, bool) {
-        let text = |v: &Value| json!({ "type": "text", "text": serde_json::to_string_pretty(v).unwrap_or_default() });
         let Some(cmd) = commands::COMMANDS
             .iter()
             .find(|c| c.mcp && commands::tool_name(c) == name)
@@ -191,12 +248,22 @@ impl Session {
     /// `server/discover`) and frames these results for the revision the request speaks.
     fn handle(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         match method {
-            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/list" => {
+                let mut list = tools();
+                list.extend(self.mod_tools());
+                Ok(json!({ "tools": list }))
+            }
             "tools/call" => {
                 let name = params
                     .get("name")
                     .and_then(Value::as_str)
                     .ok_or((-32602, "name is required".to_string()))?;
+                // A mod's tool (`<modid>.<tool>`) goes to the game, which knows the mods.
+                if name.contains('.') {
+                    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                    let (content, error) = self.call_mod_tool(name, &args);
+                    return Ok(json!({ "content": content, "isError": error }));
+                }
                 if !tools().iter().any(|t| t["name"] == name) {
                     return Err((-32602, format!("Unknown tool {name}")));
                 }
@@ -301,6 +368,59 @@ mod tests {
             let want = if want == "break_block" { "break" } else { want };
             assert!(names.contains(want), "{want}");
         }
+    }
+
+    #[test]
+    fn mod_tools_join_the_list_and_their_errors_are_tool_errors() {
+        assert!(offers_mod_tools(
+            &json!({ "features": ["game", "mod-tools"] })
+        ));
+        assert!(!offers_mod_tools(&json!({ "features": ["game"] })));
+        let reply = json!({ "tools": [
+            { "name": "radar.scan", "description": "Scan", "inputSchema": { "type": "object" } },
+            { "name": "noschema", "description": "", "inputSchema": { "type": "object" } },
+            { "name": "radar.bad", "description": "", "inputSchema": { "type": "string" } },
+        ], "refused": [] });
+        let listed = game_tools(&reply);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["name"], "radar.scan");
+        assert_eq!(listed[0]["inputSchema"]["type"], "object");
+        // Mod tool names never collide with sunrise-ctl's own (those have no dot).
+        assert!(
+            tools()
+                .iter()
+                .all(|t| !t["name"].as_str().unwrap().contains('.'))
+        );
+
+        let (content, error) = mod_tool_result(Ok(json!({ "result": { "found": 3 } })));
+        assert!(!error);
+        assert!(
+            content[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"found\": 3")
+        );
+        let (content, error) = mod_tool_result(Err(crate::Failure {
+            reply: json!({ "error": "radar.scan: no answer (mod radar is switched off, or its listener failed)" }),
+            status: 1,
+        }));
+        assert!(error);
+        assert!(content[0]["text"].as_str().unwrap().contains("no answer"));
+
+        // No game: the list is sunrise-ctl's own, and a mod tool call is a tool error.
+        let mut s = Session::new(
+            std::env::temp_dir().join("sunrise-ctl-mcp-modtools.sock"),
+            None,
+        );
+        let list = s.handle("tools/list", &json!({})).unwrap();
+        assert_eq!(list["tools"].as_array().unwrap().len(), tools().len());
+        let r = s
+            .handle(
+                "tools/call",
+                &json!({ "name": "radar.scan", "arguments": {} }),
+            )
+            .unwrap();
+        assert_eq!(r["isError"], true);
     }
 
     #[test]

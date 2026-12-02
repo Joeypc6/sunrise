@@ -5,14 +5,26 @@ use serde_json::{Value, json};
 
 /// The control protocol's version (`docs/api/stability.md`): before 1.0 an
 /// addition makes the next patch and a breaking change the next line.
-pub const PROTOCOL: &str = "0.1.0";
+pub const PROTOCOL: &str = "0.1.1";
 
 /// The command groups the game serves, as `help` chains them: what `hello` reports as its
 /// features. Unchanged by the move out of the engine, so `sunrise-ctl --api` and the
 /// launcher's `game_hello` see the same game.
 pub const FEATURES: &[&str] = &[
-    "game", "station", "blocks", "lan", "friends", "render", "sculk", "agent", "ui", "options",
-    "events", "saves", "pad",
+    "game",
+    "station",
+    "blocks",
+    "lan",
+    "friends",
+    "render",
+    "sculk",
+    "agent",
+    "ui",
+    "options",
+    "events",
+    "saves",
+    "pad",
+    "mod-tools",
 ];
 
 /// `hello`: the protocol the socket speaks, the game's release and the command groups it serves.
@@ -53,7 +65,7 @@ mod tests {
     fn hello_reports_the_protocol_release_and_features() {
         assert_eq!(
             hello("26.3.0").to_string(),
-            r#"{"features":["game","station","blocks","lan","friends","render","sculk","agent","ui","options","events","saves","pad"],"protocol":"0.1.0","release":"26.3.0"}"#
+            r#"{"features":["game","station","blocks","lan","friends","render","sculk","agent","ui","options","events","saves","pad","mod-tools"],"protocol":"0.1.1","release":"26.3.0"}"#
         );
     }
 

@@ -21,9 +21,12 @@ pub mod screenshot;
 pub mod server;
 pub mod session;
 pub mod shortcuts;
+pub mod tools;
 pub mod trace;
 pub mod ui;
 pub mod world;
+
+pub use tools::{CallAgentTool, ListAgentTools, ToolError, ToolName, ToolSpec};
 
 use mod_api::control::{ControlListener, ControlRequest};
 use mod_api::{
@@ -88,6 +91,8 @@ pub fn open_endpoint(path: &std::path::Path) -> std::io::Result<()> {
     let listener = ControlListener::open(path)?;
     log::info!("Sunrise: control socket {}", listener.path().display());
     *LISTENER.lock().unwrap_or_else(|p| p.into_inner()) = Some(listener);
+    // Mod tools are asked again on a new endpoint.
+    tools::forget();
     OPEN.store(true, Ordering::Release);
     Ok(())
 }
@@ -96,6 +101,7 @@ pub fn open_endpoint(path: &std::path::Path) -> std::io::Result<()> {
 pub fn close_endpoint() {
     OPEN.store(false, Ordering::Release);
     LISTENER.lock().unwrap_or_else(|p| p.into_inner()).take();
+    tools::forget();
 }
 
 /// Answer one line: the first family that knows the command replies.
@@ -112,6 +118,8 @@ fn answer(host: &mut dyn ClientHost, request: ControlRequest) {
         "hello" => Ok(Handled::Reply(protocol::hello(
             RELEASE.get().map_or("", String::as_str),
         ))),
+        // Mod tools take the whole line: their JSON keeps its spaces.
+        "mod-tools" | "mod-tool" => trace::agent_scope(|| tools::command(host, &request.line)),
         _ => trace::agent_scope(|| families(host, &words)),
     };
     events::set_current_reply(None);
