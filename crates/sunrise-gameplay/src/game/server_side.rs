@@ -377,6 +377,9 @@ pub mod native_goal_ticks;
 #[path = "modding/native_guest_turn_tests.rs"]
 pub mod native_guest_turn_tests;
 #[cfg(test)]
+#[path = "modding/native_agent_mobs_tests.rs"]
+mod native_agent_mobs_tests;
+#[cfg(test)]
 #[path = "modding/native_player_inventory_tests.rs"]
 mod native_player_inventory_tests;
 #[cfg(any(test, feature = "state-digest"))]

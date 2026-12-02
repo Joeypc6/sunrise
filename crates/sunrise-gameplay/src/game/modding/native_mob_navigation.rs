@@ -88,6 +88,44 @@ impl crate::game::ServerGame<'_> {
         )
     }
 
+    /// `DefaultRandomPos.getPosAway(mob, horizontal, vertical, away)`
+    /// (`MobsBackendMut::mob_pos_away`): the spot `AvoidEntityGoal` flees to, drawn from the
+    /// mob's own random source over the terrain the pathfinder reads. Nothing moves.
+    pub(in crate::game) fn mob_pos_away(
+        &mut self,
+        mob: MobRef,
+        horizontal: i32,
+        vertical: i32,
+        away: [f64; 3],
+    ) -> Option<[f64; 3]> {
+        if !(1..=1024).contains(&horizontal)
+            || !(1..=1024).contains(&vertical)
+            || !away.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
+            return None;
+        };
+        let index = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)?;
+        self.with_lifted_mobs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, mobs| {
+                mobs[index].default_random_pos_away(
+                    &game.mob_world_base(&[]),
+                    horizontal,
+                    vertical,
+                    away,
+                )
+            },
+        )
+    }
+
     /// `PathNavigation.moveTo(Path, speed)`: follow a path the mod computed.
     /// Each node is floored to its block, classified by the engine on submit
     /// (the classification never filters the path), trimmed as every `moveTo`

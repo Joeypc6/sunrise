@@ -1104,6 +1104,68 @@ impl crate::game::ServerGame<'_> {
         true
     }
 
+    /// An entity argument parsed and resolved as `player` typing a command would get it
+    /// (`ConfigServerHost::select_entities`): `EntityArgument.entities()` with the player's
+    /// permission level, then `EntitySelector.findEntities` from the player's own source.
+    pub(in crate::game) fn select_entities(
+        &mut self,
+        player: mod_api::PlayerRef,
+        selector: &str,
+    ) -> Result<Vec<mod_api::EntityRef>, String> {
+        if !self.common.is_logical_server() {
+            return Err("entities are selected on the server".into());
+        }
+        let level = self
+            .player_permission_level(player)
+            .ok_or("the player is not here")?;
+        let mut selected = Err("the player is not here".to_owned());
+        self.native_as_player_handle(player, |game| {
+            selected = game.select_entities_in_turn(level, selector);
+        });
+        selected
+    }
+
+    /// [`Self::select_entities`] in the player's turn: their permission and source.
+    fn select_entities_in_turn(
+        &mut self,
+        level: u8,
+        text: &str,
+    ) -> Result<Vec<mod_api::EntityRef>, String> {
+        let permission = std::mem::replace(&mut self.common.ui.registries.permission, level);
+        let parsed = {
+            let mut reader = sunrise_command::Reader::new(text);
+            ArgType::Entity {
+                single: false,
+                players: false,
+            }
+            .parse(&mut reader, &self.common.ui.registries)
+            .and_then(|arg| {
+                if reader.can_read() {
+                    // Brigadier's `command.unknown.argument`: text after the argument.
+                    Err(sunrise_command::CommandError::tr_at(
+                        "command.unknown.argument",
+                        &[],
+                        &reader,
+                    ))
+                } else {
+                    Ok(arg)
+                }
+            })
+        };
+        let source = self.server.command_source.replace(self.player_source());
+        let found = parsed.and_then(|arg| match arg {
+            Arg::Entity(selector) => self.resolve_entity_argument(&selector, false),
+            _ => Err(sunrise_command::CommandError::unexpected()),
+        });
+        self.server.command_source = source;
+        self.common.ui.registries.permission = permission;
+        let targets = found.map_err(|e| e.message.plain())?;
+        Ok(targets
+            .into_iter()
+            .filter_map(|target| self.native_command_entity_target(target))
+            .collect())
+    }
+
     pub fn player_perform_action(
         &mut self,
         player: PlayerRef,

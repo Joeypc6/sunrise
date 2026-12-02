@@ -358,6 +358,40 @@ who took over mid-test.
   `<name> <redacted>`. OS-level tools that inject keys (xdotool, computer-use) look like a
   person (`user`); only the agent's own socket is `agent`.
 
+### Mob control
+
+`mob SUB MOBS [ARGS]` orders mobs in a single-player world. It runs in the agent mod's server
+half on the integrated server, for the world's owner only, and never on a dedicated or another
+player's server.
+
+- **Selection.** `MOBS` is an entity argument as a command takes it, such as
+  `@e[type=minecraft:zombie,distance=..16,limit=3,sort=nearest]`, a player name or a UUID, or
+  entity ids (`12` or `12,15`). The engine's own selector parser and resolver
+  (`ServerHost::select_entities`, `EntityArgument` then `EntitySelector.findEntities`) resolve
+  it once per line, with the owner's permission and from the owner's position. Each reply
+  lists the `ids` it applied to and the `skipped` ones with why (`dead`, `not loaded`,
+  `not a mob`, `refused`, `no path`). `mob select` lists the picked entities with their kind
+  and position.
+- **Commands.** `move X Y Z [SPEED]` (`mob_move_to`), `follow ENTITY [SPEED]`, `attack ENTITY`
+  (`mob_set_target` and `mob_set_aggressive`), `stop` (`mob_stop`), `freeze on|off`
+  (`mob_set_no_ai`), `kill` (`entity_kill`), `look X Y Z` (`mob_look_at`),
+  `effect ID SECONDS [AMPLIFIER]` (`living_add_effect`), `attribute ID BASE`
+  (`living_set_attribute_base`), `flee ENTITY [SPEED]`, `damage AMOUNT [--by ENTITY]
+  [--type ID]` and `mount VEHICLE` / `dismount` (`entity_start_riding`,
+  `entity_stop_riding`).
+- **Damage.** `damage` hurts as `/damage TARGET AMOUNT TYPE by ENTITY` does: the source is
+  built the vanilla way from the type (`minecraft:generic` by default) with the `--by` entity
+  as both the direct and the causing one, and goes through `hurtServer`'s normal path
+  (`entity_hurt`), armor, cooldown and hooks included.
+- **Cheats.** `kill`, `attribute` and `damage` need what `/kill`, `/attribute` and `/damage`
+  need: permission level 2, which the owner has with cheats on.
+- **Orders.** `follow` and `flee` last until `mob stop`, the mob's or the other entity's death,
+  or the agent disconnecting. A follower paths to its leader every tick and stops within two
+  blocks. A fleeing mob picks a spot as `AvoidEntityGoal` does (`mob_pos_away`,
+  `DefaultRandomPos.getPosAway(mob, 16, 7, ...)`) whenever it has reached the last one and the
+  entity is within 16 blocks. One server-tick listener walks the ordered mobs only; with no
+  order it loads one atomic.
+
 ### Repro recordings
 
 A recording is one folder, a bundle is that folder plus the logs in one zip:

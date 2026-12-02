@@ -5096,6 +5096,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "sunrise-agent",
  "sunrise-assets",
  "sunrise-bench",
  "sunrise-command",

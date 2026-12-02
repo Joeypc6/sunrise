@@ -168,6 +168,23 @@ pub trait ConfigServerHost {
     /// when the request was taken; false with no world open and on a client.
     fn request_world_save(&mut self, flush: bool) -> bool;
     /// Side: server.
+    /// The entities an entity argument selects, as `player` typing a command would get them
+    /// (`EntityArgument.entities()` parsed, then `EntitySelector.findEntities`): a vanilla
+    /// selector such as `@e[type=minecraft:zombie,distance=..16,limit=3,sort=nearest]`, a
+    /// mod's registered selector token, a player name or an entity UUID. The selector is
+    /// parsed and resolved with the player's permission level, so `@` selectors need level 2
+    /// (`argument.entity.selector.not_allowed`), and from the player's position, rotation and
+    /// level, as the player's own command source. Resolved once: the handles are the entities
+    /// selected now, in selector order; an entity without a resolvable handle is left out.
+    /// `Err` carries the command's own message: a syntax error, trailing text after the
+    /// argument, or nothing selected (`argument.entity.notfound.entity`); also a stale or
+    /// dead player, and a client.
+    fn select_entities(
+        &mut self,
+        player: PlayerRef,
+        selector: &str,
+    ) -> Result<Vec<EntityRef>, String>;
+    /// Side: server.
     /// Visit the available rules in the server-wide store, with their borrowed namespaced IDs
     /// and typed values. Readable from `server_about_to_start`, before any level exists; level
     /// visits use the same store. Return `Break(())` to stop. An unavailable rule store returns

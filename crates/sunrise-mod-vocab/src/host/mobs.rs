@@ -229,6 +229,20 @@ pub trait MobsBackendMut {
     /// the mob's own goals may replace the path next tick. False for the
     /// dragon, which flies by its phase and keeps no navigation.
     fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool;
+    /// Side: server.
+    /// `DefaultRandomPos.getPosAway(mob, horizontal, vertical, away)`: a random spot up to
+    /// `horizontal` blocks across and `vertical` blocks up or down, on the side away from
+    /// `away`, the best of ten tries by the mob's walk target value, drawn from the mob's own
+    /// random source. `AvoidEntityGoal` picks where to flee with `(16, 7, avoided position)`
+    /// and then `mob_move_to`s it. Nothing moves. None when no try fits, for a non-finite
+    /// `away`, a range outside `1..=1024`, a stale or unavailable mob, the dragon, and a client.
+    fn mob_pos_away(
+        &mut self,
+        mob: MobRef,
+        horizontal: i32,
+        vertical: i32,
+        away: [f64; 3],
+    ) -> Option<[f64; 3]>;
     /// `PathNavigation.moveTo(Path, speed)`: follow a path the mod computed.
     /// Each [`PathNode`] is floored to its block, and the engine classifies
     /// the node's [`PathType`] on submit (the mod gives no types); the

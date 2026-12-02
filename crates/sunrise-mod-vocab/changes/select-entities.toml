@@ -1,0 +1,5 @@
+ids = [
+  "method:prelude::ConfigServerHost::select_entities",
+]
+why = "Lets a server mod pick entities by an entity argument as a player typing a command would (EntityArgument.entities() parsed with the player's permission, then EntitySelector.findEntities from the player's source), reusing the engine's own selector parser and resolver instead of a second syntax. The agent-control mod's `mob` lines select mobs with vanilla selectors such as @e[type=minecraft:zombie,distance=..16,limit=3,sort=nearest] (#7300 mob-control addendum). Daily: a_selector_resolves_as_the_owners_command_would."
+migrate = "Additive: nothing to change."

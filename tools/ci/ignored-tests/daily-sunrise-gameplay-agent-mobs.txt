@@ -1,0 +1,8 @@
+# The agent mod's mob orders (#7300 mob-control addendum): #[ignore = "daily"], each game fixture in a process of its own.
+# Rows: PACKAGE TEST TARGET daily REASON, sorted (README.md).
+sunrise-gameplay game::server_side::native_agent_mobs_tests::a_selector_resolves_as_the_owners_command_would lib daily child-process
+sunrise-gameplay game::server_side::native_agent_mobs_tests::mob_attack_sets_the_target_the_server_reports lib daily child-process
+sunrise-gameplay game::server_side::native_agent_mobs_tests::mob_freeze_holds_the_position_across_40_ticks lib daily child-process
+sunrise-gameplay game::server_side::native_agent_mobs_tests::mob_kill_fires_the_death_event_once lib daily child-process
+sunrise-gameplay game::server_side::native_agent_mobs_tests::mob_move_reaches_the_spot lib daily child-process
+sunrise-gameplay game::server_side::native_agent_mobs_tests::sourced_damage_hurts_with_the_source_damage_builds lib daily child-process

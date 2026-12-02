@@ -36,6 +36,8 @@ sunrise-sim = { path = "../sunrise-sim" }
 sunrise-level = { path = "../sunrise-level" }
 
 [dev-dependencies]
+# The agent mod's `mob` lines, driven through its server half (native_agent_mobs_tests).
+sunrise-agent = { path = "../../extras/mods/agent" }
 sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
 tempfile = "3"
 sunrise-java-properties = { path = "../sunrise-java-properties" }

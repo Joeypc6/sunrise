@@ -1,7 +1,7 @@
 //! The server half: what agent control asks of a single-player world, answered on its own
 //! integrated server (`give`, `summon`, `setblock`, `fill`, `getblock`, `container`, `time`, `xp`,
 //! `effect`, `enchant`, `potion`, `save`, `save-all`, `command`, `mobs`, `hurtlog`,
-//! `simulation`, `tp`).
+//! `simulation`, `tp`, and `mob`'s orders to mobs in [`crate::mobs`]).
 //!
 //! The mod is `side = "client"`, so it also runs on the integrated server of a world this window
 //! owns. The client half sends each request on the one payload `sunrise_agent:req` (a typed,
@@ -141,6 +141,9 @@ pub fn register(registrar: &mut dyn Registrar) {
 /// An agent connected or the last one left: the hurt log records only while one is connected,
 /// and empties when none is.
 pub fn agent_connected(connected: bool) {
+    if !connected {
+        crate::mobs::end_orders();
+    }
     if AGENT.swap(connected, Ordering::AcqRel) && !connected {
         let mut log = lock(&HURT_LOG);
         log.hurts.clear();
@@ -243,6 +246,7 @@ pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, Str
             | "hurtlog"
             | "simulation"
             | "tp"
+            | "mob"
     ) {
         return Ok(Handled::No);
     }
@@ -670,6 +674,7 @@ fn serve(
             Ok(json!({ "ok": success }))
         }
         "lan-status" => Ok(lan_status(host, owner)),
+        "mob" => crate::mobs::serve(host, owner, words),
         other => Err(format!("unknown command {other}; try help")),
     }
 }

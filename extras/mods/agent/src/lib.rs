@@ -13,6 +13,7 @@ pub mod actions;
 pub mod endpoint;
 pub mod events;
 pub mod input;
+pub mod mobs;
 pub mod navigation;
 pub mod protocol;
 pub mod reads;
@@ -319,6 +320,16 @@ impl mod_api::Hooks for Agent {
         event: &mut mod_api::WorldSavedEvent,
     ) {
         server::world_saved(host, event.wait);
+    }
+
+    fn server_tick(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ServerTickEvent<'_>,
+    ) {
+        if matches!(event.phase, mod_api::ServerTickPhase::ServerTickEnd { .. }) {
+            mobs::tick(host);
+        }
     }
 
     fn living_damage_post(&self, _host: &mut dyn HitHost, event: &mut LivingDamagePostEvent<'_>) {

@@ -59,7 +59,7 @@ POSITIONAL = {
     'record_start': ['name'], 'record_replay': ['name'], 'repro_export': ['name', 'path'],
     'turn': ['dyaw', 'dpitch'], 'interact': ['x', 'y', 'z'],
     'wait_for': ['condition', 'value'], 'open': ['world', 'seed', 'mode'], 'select': ['slot'],
-    'summon': ['kind', 'x', 'y', 'z'], 'interact_entity': ['id'], 'effect': ['id', 'seconds', 'amplifier'],
+    'summon': ['kind', 'x', 'y', 'z'], 'mob': ['sub', 'mobs', 'args'], 'interact_entity': ['id'], 'effect': ['id', 'seconds', 'amplifier'],
     'xp': ['levels'], 'options': ['page'], 'lan': ['action'], 'world_backup': ['folder'],
     'world_rename': ['folder', 'name'], 'world_delete': ['folder'], 'mouse': ['button', 'action'],
 }
@@ -1016,10 +1016,51 @@ def pause_save_scenario(d, out):
     return {'saved_on_pause': saved}
 
 
+def mobs_scenario(d, out):
+    # The mob-control addendum of #7300: a summoned cow picked by a selector, frozen (it holds its
+    # spot though told to move), moved once unfrozen, then killed. A creative world has cheats on:
+    # the selector and kill need permission level 2, as in a command.
+    d('open', world='Mobs', seed=7, mode='creative')
+    d('wait_for', condition='loaded', timeout=400)
+    d('wait_ready', seconds=400)
+    pos = d('state')['player']['position']
+    d('command', command='fill ~-6 ~-1 ~-6 ~6 ~-1 ~6 grass_block')
+    d('command', command='fill ~-6 ~ ~-6 ~6 ~3 ~6 air')
+    cow = d('summon', kind='cow', x=pos[0], y=pos[1], z=pos[2] + 3)['id']
+    d('wait', ticks=10)
+    picked = d('mob', sub='select', mobs='@e[type=minecraft:cow,distance=..8,limit=1,sort=nearest]')
+    assert picked['ids'] == [cow], picked
+
+    def where():
+        return d('mob', sub='select', mobs=str(cow))['entities'][0]['pos']
+
+    assert d('mob', sub='freeze', mobs=str(cow), args='on')['ids'] == [cow]
+    held = where()
+    d('mob', sub='move', mobs=str(cow), args=f'{pos[0] + 4} {pos[1]} {pos[2] + 3} 1.2')
+    d('wait', ticks=40)
+    assert where() == held, (where(), held)
+    d('mob', sub='freeze', mobs=str(cow), args='off')
+    moved = d('mob', sub='move', mobs=str(cow), args=f'{pos[0] + 4} {pos[1]} {pos[2] + 3} 1.2')
+    assert moved['ids'] == [cow], moved
+    reached = False
+    for _ in range(20):
+        d('wait', ticks=10)
+        at = where()
+        if abs(at[0] - (pos[0] + 4)) <= 1.5 and abs(at[2] - (pos[2] + 3)) <= 1.5:
+            reached = True
+            break
+    assert reached, where()
+    assert d('mob', sub='kill', mobs=str(cow))['ids'] == [cow]
+    d('wait', ticks=30)
+    gone = d('mob', sub='select', mobs=str(cow))
+    assert gone['ids'] == [] and gone['skipped'], gone
+    return {'cow': cow, 'reached': reached}
+
+
 SCENARIOS = {'survival': scenario, 'ui': ui_scenario, 'options': options_scenario, 'events': events_scenario,
              'consume': consume_scenario, 'copper-chest': copper_chest_scenario, 'use-screen': use_screen_scenario, 'pick': pick_scenario,
              'suggestions': suggestions_scenario, 'manage': manage_scenario, 'pause-save': pause_save_scenario,
-             'repro': repro_scenario}
+             'repro': repro_scenario, 'mobs': mobs_scenario}
 
 
 REFUSAL = "agent control is off: turn on Sunrise Agent Control in the launcher's Sunrise Extras"

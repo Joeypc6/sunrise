@@ -1,0 +1,5 @@
+ids = [
+  "handle:MobRef::pos_away",
+]
+why = "DefaultRandomPos.getPosAway, the spot AvoidEntityGoal flees to: a server mod that makes a mob flee from an entity picks the same spot vanilla would, from the mob's own random source, then mob_move_to's it. The agent-control mod's `mob flee` order uses it (#7300 mob-control addendum)."
+migrate = "Additive: nothing to change."
