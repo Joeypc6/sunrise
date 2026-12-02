@@ -10,6 +10,7 @@
 //! answered them. With no endpoint open that hook loads one atomic and returns.
 
 pub mod actions;
+pub mod capture;
 pub mod endpoint;
 pub mod events;
 pub mod input;
@@ -21,6 +22,7 @@ pub mod screenshot;
 pub mod server;
 pub mod session;
 pub mod shortcuts;
+pub mod testrec;
 pub mod trace;
 pub mod ui;
 pub mod world;
@@ -115,6 +117,9 @@ fn answer(host: &mut dyn ClientHost, request: ControlRequest) {
         _ => trace::agent_scope(|| families(host, &words)),
     };
     events::set_current_reply(None);
+    if handled.as_ref().is_ok_and(|h| *h != Handled::No) {
+        testrec::note_line(&request.line, &words);
+    }
     let line = match handled {
         Ok(Handled::Reply(value)) => value.to_string(),
         Ok(Handled::Deferred) => return,
@@ -137,6 +142,7 @@ const FAMILIES: &[Family] = &[
     reads::command,
     screenshot::command,
     events::command,
+    capture::command,
     trace::command,
     record::command,
     session::command,
@@ -230,6 +236,7 @@ impl mod_api::Hooks for Agent {
         // `sunrise-ctl` command connects only for its own line.
         events::client_tick_post(host, OPEN.load(Ordering::Acquire));
         record::client_tick_post(host);
+        testrec::client_tick_post();
         server::client_tick();
         // The running task, turn and drops advance.
         if OPEN.load(Ordering::Acquire) {
@@ -324,6 +331,19 @@ impl mod_api::Hooks for Agent {
     fn living_damage_post(&self, _host: &mut dyn HitHost, event: &mut LivingDamagePostEvent<'_>) {
         server::living_damage_post(event.entity, event.kind, event.source, event.container);
     }
+}
+
+/// Put a mod's event in the agent event log as kind `mod:<kind>` (`events`, `wait-for
+/// mod-event KIND`). While no agent is connected it costs one atomic load. Another mod calls it
+/// through an optional dependency on `sunrise_agent`:
+///
+/// ```rust,ignore
+/// mod_api::if_installed!(host, sunrise_agent, {
+///     sunrise_agent::emit(host, "crafted", serde_json::json!({ "item": "ae2:fluix_crystal" }));
+/// });
+/// ```
+pub fn emit(_host: &dyn mod_api::Host, kind: &str, data: serde_json::Value) {
+    events::emit(kind, data);
 }
 
 /// The factory `sunrise_mod_host::BuiltInMod` calls when the mod is on.

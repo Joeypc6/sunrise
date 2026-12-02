@@ -4,6 +4,7 @@
 mod commands;
 mod launch;
 mod mcp;
+mod testrun;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -833,6 +834,17 @@ fn main() -> ExitCode {
                 _ => script(&mut session, std::io::stdin().lock(), keep_going, pretty),
             }
         }
+        Some("test") => match session.allowed() {
+            Ok(()) => {
+                let (report, status) = session.run_tests(&args[1..]);
+                print(&report, pretty);
+                status
+            }
+            Err(f) => {
+                print(&f.reply, pretty);
+                f.status
+            }
+        },
         // Text for people; scripts and MCP get the JSON reply.
         Some("logs") => match session.run(&args) {
             Ok(reply) => {

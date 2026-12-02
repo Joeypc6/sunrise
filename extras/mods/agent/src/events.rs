@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 pub const HELP: &[&str] = &[
     "events [--since SEQ]           what happened (screen, chat, death, respawn, item, hurt, heal, food, dimension, world), oldest first",
     "wait-for screen NAME|widget ID|loaded|chat TEXT|event KIND [--timeout S] [--since SEQ]  reply once it holds (default 30 s; chat and event count from SEQ, else from now)",
+    "wait-for chunk X Z [loaded|rendered]|entity TYPE [near X Y Z R] [count N]|block X Y Z STATE  the client's view",
+    "wait-for log PATTERN [--mod ID] [--level L]|mod-event ID|ticks N|all JSON|any JSON  a log line (glob), a mod's emit, ticks, or a JSON list of conditions",
 ];
 
 /// Events kept for `events`.
@@ -39,17 +41,51 @@ pub struct Snapshot {
 /// kind of what dealt it.
 pub type Hit = (i64, String, Option<f32>, Option<String>);
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum Condition {
     Screen(String),
     Widget(String),
     Loaded,
     Chat(String),
     Event(String),
+    /// Chunk (`x`, `z`) is loaded, or (`rendered`) drawn.
+    Chunk {
+        x: i32,
+        z: i32,
+        rendered: bool,
+    },
+    /// At least `count` entities of `kind`, within `near`'s radius of its point when given.
+    Entity {
+        kind: String,
+        near: Option<([f64; 3], f64)>,
+        count: usize,
+    },
+    /// The block at `pos` is `state`: a full state string, or a block id.
+    Block {
+        pos: [i32; 3],
+        state: String,
+    },
+    /// A captured log line after `since` (set when the wait starts) matching the glob.
+    Log {
+        pattern: String,
+        filter: crate::capture::Filter,
+        since: u64,
+    },
+    /// A mod's `emit` of this kind (event `mod:ID`).
+    ModEvent(String),
+    /// `n` client ticks after `from` (set when the wait starts).
+    Ticks {
+        n: u64,
+        from: u64,
+    },
+    All(Vec<Condition>),
+    Any(Vec<Condition>),
 }
 
 struct Wait {
     condition: Condition,
+    /// The `wait-for log` conditions in it: each holds the log reader until the wait ends.
+    logs: usize,
     /// The event sequence number when the wait started.
     since: u64,
     started: Instant,
@@ -326,29 +362,246 @@ pub fn parse_wait(words: &[&str]) -> Result<(Condition, Duration, Option<u64>), 
             i += 1;
         }
     }
-    let usage =
-        "wait-for screen NAME|widget ID|loaded|chat TEXT|event KIND [--timeout S] [--since SEQ]";
-    let text = rest.get(1..).map(|r| r.join(" ")).unwrap_or_default();
-    let need = |text: String| {
-        if text.is_empty() {
-            Err(usage.to_string())
-        } else {
-            Ok(text)
-        }
-    };
-    let condition = match rest.first().copied() {
-        Some("screen") => Condition::Screen(need(text)?),
-        Some("widget") => Condition::Widget(need(text)?),
-        Some("loaded") => Condition::Loaded,
-        Some("chat") => Condition::Chat(need(text)?),
-        Some("event") => Condition::Event(need(text)?),
-        _ => return Err(usage.into()),
-    };
+    let condition = parse_condition(&rest)?;
     Ok((
         condition,
         Duration::from_secs_f64(timeout.clamp(0.0, 3600.0)),
         since,
     ))
+}
+
+const USAGE: &str = "wait-for screen NAME|widget ID|loaded|chat TEXT|event KIND|chunk X Z [loaded|rendered]|entity TYPE [near X Y Z R] [count N]|block X Y Z STATE|log PATTERN [--mod ID] [--level L]|mod-event ID|ticks N|all JSON|any JSON [--timeout S] [--since SEQ]";
+
+/// One condition out of its words (`--timeout` and `--since` already taken out).
+pub fn parse_condition(rest: &[&str]) -> Result<Condition, String> {
+    let text = rest.get(1..).map(|r| r.join(" ")).unwrap_or_default();
+    let need = |text: String| {
+        if text.is_empty() {
+            Err(USAGE.to_string())
+        } else {
+            Ok(text)
+        }
+    };
+    let args = rest.get(1..).unwrap_or_default();
+    let int = |w: &str| {
+        w.parse::<i32>()
+            .map_err(|_| format!("{w}: not a whole number"))
+    };
+    let num = |w: &str| w.parse::<f64>().map_err(|_| format!("{w}: not a number"));
+    Ok(match rest.first().copied() {
+        Some("screen") => Condition::Screen(need(text)?),
+        Some("widget") => Condition::Widget(need(text)?),
+        Some("loaded") => Condition::Loaded,
+        Some("chat") => Condition::Chat(need(text)?),
+        Some("event") => Condition::Event(need(text)?),
+        Some("chunk") => match args {
+            [x, z] | [x, z, "loaded"] => Condition::Chunk {
+                x: int(x)?,
+                z: int(z)?,
+                rendered: false,
+            },
+            [x, z, "rendered"] => Condition::Chunk {
+                x: int(x)?,
+                z: int(z)?,
+                rendered: true,
+            },
+            _ => return Err("wait-for chunk X Z [loaded|rendered]".into()),
+        },
+        Some("entity") => {
+            let usage = "wait-for entity TYPE [near X Y Z R] [count N]";
+            let (kind, mut more) = args.split_first().ok_or(usage)?;
+            let (mut near, mut count) = (None, 1);
+            loop {
+                match more {
+                    [] => break,
+                    ["near", x, y, z, r, tail @ ..] => {
+                        near = Some(([num(x)?, num(y)?, num(z)?], num(r)?));
+                        more = tail;
+                    }
+                    ["count", n, tail @ ..] => {
+                        count = n.parse().map_err(|_| format!("count {n}: not a count"))?;
+                        more = tail;
+                    }
+                    _ => return Err(usage.into()),
+                }
+            }
+            let kind = if kind.contains(':') {
+                (*kind).to_owned()
+            } else {
+                format!("minecraft:{kind}")
+            };
+            Condition::Entity { kind, near, count }
+        }
+        Some("block") => match args {
+            [x, y, z, state] => Condition::Block {
+                pos: [int(x)?, int(y)?, int(z)?],
+                state: (*state).to_owned(),
+            },
+            _ => return Err("wait-for block X Y Z STATE".into()),
+        },
+        Some("log") => {
+            let (filter, words) = crate::capture::Filter::parse(args)?;
+            let pattern = words.join(" ");
+            if pattern.is_empty() {
+                return Err("wait-for log PATTERN [--mod ID] [--level L]".into());
+            }
+            Condition::Log {
+                pattern,
+                filter,
+                since: 0,
+            }
+        }
+        Some("mod-event") => Condition::ModEvent(need(text)?),
+        Some("ticks") => match args {
+            [n] => Condition::Ticks {
+                n: n.parse().map_err(|_| format!("ticks {n}: not a count"))?,
+                from: 0,
+            },
+            _ => return Err("wait-for ticks N".into()),
+        },
+        Some(word @ ("all" | "any")) => {
+            let list: Vec<String> = serde_json::from_str(&text).map_err(|e| {
+                format!("wait-for {word} takes a JSON list of conditions, such as [\"screen playing\", \"ticks 20\"]: {e}")
+            })?;
+            if list.is_empty() {
+                return Err(format!("wait-for {word}: the list is empty"));
+            }
+            let parts = list
+                .iter()
+                .map(|c| parse_condition(&c.split_whitespace().collect::<Vec<_>>()))
+                .collect::<Result<Vec<_>, _>>()?;
+            if word == "all" {
+                Condition::All(parts)
+            } else {
+                Condition::Any(parts)
+            }
+        }
+        _ => return Err(USAGE.into()),
+    })
+}
+
+/// A new wait's starting points: the tick count and the log reader. Returns the log
+/// conditions armed, each released when the wait ends.
+fn arm(condition: &mut Condition, host: &dyn ClientHost) -> usize {
+    match condition {
+        Condition::Ticks { from, .. } => {
+            *from = ticks();
+            0
+        }
+        Condition::Log { since, .. } => {
+            *since = crate::capture::acquire(host);
+            1
+        }
+        Condition::All(parts) | Condition::Any(parts) => {
+            parts.iter_mut().map(|p| arm(p, host)).sum()
+        }
+        _ => 0,
+    }
+}
+
+/// What one tick's check of the waits reads at most once.
+struct Seen {
+    screen: String,
+    ui: Option<Value>,
+}
+
+fn holds(
+    condition: &Condition,
+    host: &mut dyn ClientHost,
+    seen: &mut Seen,
+    since_seq: u64,
+) -> bool {
+    match condition {
+        Condition::Screen(name) => seen.screen == *name,
+        Condition::Widget(id) => {
+            // The `ui` family's own widget ids, read once a tick while such a wait waits.
+            let value = seen
+                .ui
+                .get_or_insert_with(|| match crate::families(host, &["ui"]) {
+                    Ok(Handled::Reply(value)) => value,
+                    Ok(Handled::Deferred | Handled::No) | Err(_) => Value::Null,
+                });
+            has_widget(value, id)
+        }
+        Condition::Loaded => host.level_ready(),
+        Condition::Chat(text) => with(|e| {
+            since(&e.log, since_seq).any(|ev| {
+                ev["event"] == "chat"
+                    && ev["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains(text.as_str()))
+            })
+        }),
+        Condition::Event(kind) => {
+            with(|e| since(&e.log, since_seq).any(|ev| ev["event"] == kind.as_str()))
+        }
+        Condition::ModEvent(id) => {
+            let kind = format!("mod:{id}");
+            with(|e| since(&e.log, since_seq).any(|ev| ev["event"] == kind.as_str()))
+        }
+        Condition::Chunk { x, z, rendered } => {
+            if *rendered {
+                // R4.g: read only while such a wait is pending.
+                host.chunk_rendered(*x, *z)
+            } else {
+                player_level(&*host).is_some_and(|level| {
+                    let y = level.height(&*host).map_or(0, |(min_y, _)| min_y);
+                    level.is_loaded(&*host, [x.saturating_mul(16), y, z.saturating_mul(16)])
+                })
+            }
+        }
+        Condition::Entity { kind, near, count } => {
+            let reply = crate::reads::entities::entities_value(&*host, f64::MAX, Some(kind));
+            let found = reply["entities"].as_array().map_or(0, |list| {
+                list.iter()
+                    .filter(|e| match near {
+                        None => true,
+                        Some((at, r)) => e["pos"].as_array().is_some_and(|p| {
+                            let p: Vec<f64> = p.iter().filter_map(Value::as_f64).collect();
+                            p.len() == 3 && crate::world::distance([p[0], p[1], p[2]], *at) <= *r
+                        }),
+                    })
+                    .count()
+            });
+            found >= *count
+        }
+        Condition::Block { pos, state } => player_level(&*host).is_some_and(|level| {
+            let (id, full) = crate::world::names(&*host, level.block_state(&*host, *pos));
+            block_matches(state, &id, &full)
+        }),
+        Condition::Log {
+            pattern,
+            filter,
+            since,
+        } => crate::capture::seen(*since, pattern, filter),
+        Condition::Ticks { n, from } => ticks() >= from.saturating_add(*n),
+        Condition::All(parts) => parts.iter().all(|p| holds(p, host, seen, since_seq)),
+        Condition::Any(parts) => parts.iter().any(|p| holds(p, host, seen, since_seq)),
+    }
+}
+
+/// Whether `want` names the block whose id is `id` and whose state string is `full`: the whole
+/// state, or the id alone (`minecraft:` may be left out).
+pub fn block_matches(want: &str, id: &str, full: &str) -> bool {
+    let want = if want.contains(':') {
+        want.to_owned()
+    } else {
+        format!("minecraft:{want}")
+    };
+    want == full || want == id
+}
+
+fn player_level(host: &dyn ClientHost) -> Option<mod_api::LevelRef> {
+    host.local_player()?.entity().level(host)
+}
+
+/// A mod's event (`sunrise_agent::emit`): kind `mod:<kind>` in the event log. While no agent
+/// watches it costs one atomic load.
+pub fn emit(kind: &str, data: Value) {
+    if !WATCHING.load(Ordering::Acquire) {
+        return;
+    }
+    note(json!({ "event": format!("mod:{kind}"), "data": data }));
 }
 
 fn since(log: &VecDeque<Value>, seq: u64) -> impl Iterator<Item = &Value> {
@@ -421,36 +674,17 @@ pub fn client_tick_post(host: &mut dyn ClientHost, connected: bool) {
 
 fn answer_waits(host: &mut dyn ClientHost) {
     let waits = with(|e| std::mem::take(&mut e.waits));
-    let screen = screen_label(host);
-    let mut ui = None;
+    let mut seen = Seen {
+        screen: screen_label(host),
+        ui: None,
+    };
     let mut kept = Vec::new();
     for wait in waits {
-        let done = match &wait.condition {
-            Condition::Screen(name) => screen == *name,
-            Condition::Widget(id) => {
-                // The `ui` family's own widget ids, read once a tick while such a wait waits.
-                let value = ui.get_or_insert_with(|| match crate::families(host, &["ui"]) {
-                    Ok(Handled::Reply(value)) => value,
-                    Ok(Handled::Deferred | Handled::No) | Err(_) => Value::Null,
-                });
-                has_widget(value, id)
-            }
-            Condition::Loaded => host.level_ready(),
-            Condition::Chat(text) => with(|e| {
-                since(&e.log, wait.since).any(|ev| {
-                    ev["event"] == "chat"
-                        && ev["text"]
-                            .as_str()
-                            .is_some_and(|t| t.contains(text.as_str()))
-                })
-            }),
-            Condition::Event(kind) => {
-                with(|e| since(&e.log, wait.since).any(|ev| ev["event"] == kind.as_str()))
-            }
-        };
+        let done = holds(&wait.condition, host, &mut seen, wait.since);
+        let screen = &seen.screen;
         let waited = wait.started.elapsed();
         let reply = if done {
-            json!({ "ok": true, "waited_seconds": waited.as_secs_f64(), "screen": screen })
+            json!({ "ok": true, "waited_seconds": waited.as_secs_f64(), "screen": screen, "tick": ticks() })
         } else if waited >= wait.timeout {
             json!({
                 "error": format!(
@@ -463,6 +697,9 @@ fn answer_waits(host: &mut dyn ClientHost) {
             kept.push(wait);
             continue;
         };
+        for _ in 0..wait.logs {
+            crate::capture::release();
+        }
         wait.reply.send(reply.to_string());
     }
     let pending = with(|e| {
@@ -478,7 +715,7 @@ pub fn has_waits() -> bool {
 }
 
 /// `events` and `wait-for`; `Handled::No` for any other.
-pub fn command(_host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, String> {
+pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, String> {
     match words[0] {
         "events" => {
             let (old_seq, limit) = parse_events(&words[1..])?;
@@ -493,12 +730,14 @@ pub fn command(_host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, St
             })))
         }
         "wait-for" => {
-            let (condition, timeout, since) = parse_wait(&words[1..])?;
+            let (mut condition, timeout, since) = parse_wait(&words[1..])?;
             let reply = current_reply()?;
+            let logs = arm(&mut condition, host);
             with(|e| {
                 let since = since.unwrap_or(e.seq);
                 e.waits.push(Wait {
                     condition,
+                    logs,
                     since,
                     started: Instant::now(),
                     timeout,
@@ -647,6 +886,129 @@ mod tests {
         );
         assert!(parse_wait(&["screen"]).is_err());
         assert!(parse_wait(&["soon"]).is_err());
+    }
+
+    #[test]
+    fn parses_the_client_view_conditions() {
+        let c = |words: &str| parse_wait(&words.split(' ').collect::<Vec<_>>()).map(|w| w.0);
+        assert_eq!(
+            c("chunk 3 -4").unwrap(),
+            Condition::Chunk {
+                x: 3,
+                z: -4,
+                rendered: false
+            }
+        );
+        assert_eq!(
+            c("chunk 3 -4 rendered").unwrap(),
+            Condition::Chunk {
+                x: 3,
+                z: -4,
+                rendered: true
+            }
+        );
+        assert!(c("chunk 3").is_err() && c("chunk 3 4 drawn").is_err());
+        assert_eq!(
+            c("entity zombie near 1 64 -2.5 8 count 3").unwrap(),
+            Condition::Entity {
+                kind: "minecraft:zombie".into(),
+                near: Some(([1.0, 64.0, -2.5], 8.0)),
+                count: 3
+            }
+        );
+        assert_eq!(
+            c("entity ae2:tiny_tnt").unwrap(),
+            Condition::Entity {
+                kind: "ae2:tiny_tnt".into(),
+                near: None,
+                count: 1
+            }
+        );
+        assert!(
+            c("entity").is_err()
+                && c("entity zombie near 1 2 3").is_err()
+                && c("entity cow count x").is_err()
+        );
+        assert_eq!(
+            c("block 1 -60 2 minecraft:stone").unwrap(),
+            Condition::Block {
+                pos: [1, -60, 2],
+                state: "minecraft:stone".into()
+            }
+        );
+        assert!(c("block 1 2 stone").is_err());
+    }
+
+    #[test]
+    fn parses_log_mod_ticks_and_lists() {
+        let c = |words: &str| parse_wait(&words.split(' ').collect::<Vec<_>>()).map(|w| w.0);
+        let Condition::Log {
+            pattern,
+            filter,
+            since,
+        } = c("log grid * lost --mod ae2 --level warn --timeout 5").unwrap()
+        else {
+            panic!("not a log wait");
+        };
+        assert_eq!((pattern.as_str(), since), ("grid * lost", 0));
+        assert_eq!(filter.module.as_deref(), Some("ae2"));
+        assert_eq!(filter.level, Some(log::Level::Warn));
+        assert!(c("log --mod ae2").is_err());
+        assert_eq!(
+            c("mod-event crafted").unwrap(),
+            Condition::ModEvent("crafted".into())
+        );
+        assert_eq!(c("ticks 20").unwrap(), Condition::Ticks { n: 20, from: 0 });
+        assert!(c("ticks").is_err() && c("ticks -1").is_err());
+        assert_eq!(
+            c(r#"all ["screen playing", "any [\"ticks 5\", \"loaded\"]"]"#).unwrap(),
+            Condition::All(vec![
+                Condition::Screen("playing".into()),
+                Condition::Any(vec![Condition::Ticks { n: 5, from: 0 }, Condition::Loaded]),
+            ])
+        );
+        assert!(c("any []").is_err() && c("all screen").is_err() && c(r#"all ["soon"]"#).is_err());
+    }
+
+    #[test]
+    fn a_block_matches_its_state_or_its_id() {
+        let full = "minecraft:oak_log[axis=y]";
+        assert!(block_matches(
+            "minecraft:oak_log[axis=y]",
+            "minecraft:oak_log",
+            full
+        ));
+        assert!(block_matches("oak_log", "minecraft:oak_log", full));
+        assert!(!block_matches("oak_log[axis=x]", "minecraft:oak_log", full));
+        assert!(!block_matches("stone", "minecraft:oak_log", full));
+    }
+
+    #[test]
+    fn emit_costs_nothing_unwatched_and_names_its_kind() {
+        let count = || {
+            with(|e| {
+                e.log
+                    .iter()
+                    .filter(|ev| ev["event"] == "mod:test_emit")
+                    .count()
+            })
+        };
+        let was = WATCHING.swap(false, Ordering::AcqRel);
+        emit("test_emit", json!({ "n": 1 }));
+        assert_eq!(count(), 0);
+        WATCHING.store(true, Ordering::Release);
+        emit("test_emit", json!({ "n": 2 }));
+        WATCHING.store(was, Ordering::Release);
+        assert_eq!(count(), 1);
+        let data = with(|e| {
+            e.log
+                .iter()
+                .rev()
+                .find(|ev| ev["event"] == "mod:test_emit")
+                .unwrap()["data"]
+                .clone()
+        });
+        assert_eq!(data, json!({ "n": 2 }));
     }
 
     #[test]

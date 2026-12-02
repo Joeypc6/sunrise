@@ -36,7 +36,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The `help` lines of this family, as the engine listed them.
 pub const HELP: &[&str] = &[
     "record-start [NAME] [--no-world]  record input, state and the world for a bug repro",
+    "record-start --test NAME          record the agent's lines and waits as a test (sunrise-ctl test)",
     "record-stop [--export]            stop the recording (and write the repro zip)",
+    "record-stop --expect PATH...      stop a test recording, expecting these state paths as they are",
     "record-status                     the running recording and replay, if any",
     "record-list                       the recordings and bundles on disk",
     "record-replay NAME [--stop] [--in-place] [--keep-world] [--timeout S]  replay a recording, best effort",
@@ -192,7 +194,7 @@ pub fn recording() -> bool {
 
 /// The game home (`--home`, else `SUNRISE_HOME`, else `sunrise` in the platform data folder):
 /// the folder `logs/` is in, where the engine kept recordings and bundles too.
-fn game_home(host: &dyn ClientHost) -> PathBuf {
+pub(crate) fn game_home(host: &dyn ClientHost) -> PathBuf {
     let logs = host.logs_dir();
     let home = logs.parent().map(Path::to_path_buf);
     home.unwrap_or(logs)
@@ -262,7 +264,7 @@ fn parse_rfc3339(text: &str) -> Option<SystemTime> {
     Some(UNIX_EPOCH + Duration::from_secs(secs))
 }
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     let slug: String = name
         .chars()
         .map(|c| {
@@ -304,7 +306,7 @@ fn spawn_lines(path: &Path) -> io::Result<(Sender<String>, thread::JoinHandle<()
 }
 
 /// Copy a world without its lock or symlinks; the recording's own snapshot.
-fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
@@ -418,7 +420,7 @@ fn keyframe_state(mut state: Value) -> Value {
 
 /// A read through the mod's own dispatcher (`state`, `entities 48`, `status`); null when no
 /// family answers it now.
-fn read(host: &mut dyn ClientHost, words: &[&str]) -> Value {
+pub(crate) fn read(host: &mut dyn ClientHost, words: &[&str]) -> Value {
     match crate::families(host, words) {
         Ok(Handled::Reply(value)) => value,
         Ok(Handled::Deferred | Handled::No) | Err(_) => Value::Null,
@@ -483,7 +485,21 @@ pub fn input_section() -> Value {
 /// This family's commands; `Handled::No` for any other.
 pub fn command(host: &mut dyn ClientHost, words: &[&str]) -> Result<Handled, String> {
     match words[0] {
+        "record-start" if words.contains(&"--test") => match &words[1..] {
+            ["--test", name] => crate::testrec::start(host, name),
+            _ => Err("record-start --test NAME".into()),
+        },
+        "record-start" if crate::testrec::running() => {
+            Err("a test recording is running; record-stop first".into())
+        }
         "record-start" => record_start(host, &words[1..]),
+        "record-stop" if crate::testrec::running() || words.contains(&"--expect") => {
+            match &words[1..] {
+                [] => crate::testrec::stop(host, &[]),
+                ["--expect", paths @ ..] if !paths.is_empty() => crate::testrec::stop(host, paths),
+                _ => Err("record-stop --expect PATH... (JSON pointers into state)".into()),
+            }
+        }
         "record-stop" => {
             let mut export = false;
             for arg in &words[1..] {

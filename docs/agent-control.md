@@ -318,7 +318,24 @@ turn the switch off.
 ### Waits and events
 
 - `wait-for screen NAME|widget ID|loaded|chat TEXT|event KIND [--timeout S] [--since SEQ]`
-  replies when the condition holds, or with `kind: timeout`.
+  replies when the condition holds, or with `kind: timeout`. The default timeout is 30 s, at
+  most 3600 s. The client view's conditions:
+  - `chunk X Z [loaded|rendered]`: chunk coordinates; `rendered` reads
+    `ClientViewClientHost::chunk_rendered`, only while the wait is pending (never true headless);
+  - `entity TYPE [near X Y Z R] [count N]`: at least N (default 1) of the mobs, items and orbs
+    `entities` reads, within R blocks of the point;
+  - `block X Y Z STATE`: the full state string (`minecraft:furnace[facing=north,lit=true]`) or a
+    block id;
+  - `log PATTERN [--mod ID] [--level L]`: a new line of the game's log (see Capture). PATTERN is a
+    glob anywhere in the line (`*` any text, `?` one character; without either a substring):
+    the workspace has no `regex` dependency, so the wait takes no regular expression;
+  - `mod-event ID`: a mod's `emit` of kind ID (event `mod:ID`), counted like `event`;
+  - `ticks N`: N client ticks from the wait;
+  - `all JSON` and `any JSON`: a JSON list of conditions, each written as after `wait-for`, and
+    nested freely: `wait-for any ["event death", "all [\"ticks 20\", \"screen playing\"]"]`.
+
+  Waits are checked in `client_tick_post`, and only while one is pending; a log wait's glob is
+  set up once, when the wait is made.
 - `events [--since SEQ]` returns what happened since SEQ: screens, chat, deaths, respawns, items,
   damage (`hurt`, with the damage type, the amount and what dealt it), `heal`, `food`, dimensions
   and worlds (the newest 256). `hurt` and `death` carry the player's position: a death drops the
@@ -394,6 +411,50 @@ A recording is one folder, a bundle is that folder plus the logs in one zip:
   `state.jsonl` is the oracle for where the re-run should have ended. A server recording replays
   only `--in-place`, into the same world.
 
+### Capture
+
+- `capture start [--logs] [--mod ID] [--level L]`, `capture read [--since SEQ]` and
+  `capture stop` serve the game's log lines, numbered (`seq`, `level`, `target`, `text`; the
+  newest 2048). The game writes `logs/latest.log` (`sunrise_level::logging`, vanilla's
+  `[HH:MM:SS] [thread/LEVEL]: message`); the mod reads it from where the capture started, on its
+  own thread, only while a capture or a `wait-for log` runs. Nothing runs while both are off.
+- `--mod ID` keeps the lines of a log target: a mod's target is its id (the log prefixes another
+  crate's message with `[target] `; the game's own lines are `sunrise`). `--level` keeps the
+  lines at least that severe.
+- A mod puts its own events in the event log with `sunrise_agent::emit(host, kind, json)`, as kind
+  `mod:<kind>` with the value under `data`; `events` and `wait-for mod-event KIND` see them.
+  While no agent is connected it costs one atomic load. The agent mod is an optional
+  dependency, so the call goes inside `if_installed!`:
+
+  ```rust,ignore
+  mod_api::if_installed!(host, sunrise_agent, {
+      sunrise_agent::emit(host, "crafted", serde_json::json!({ "item": "ae2:fluix_crystal" }));
+  });
+  ```
+
+### Recorded tests
+
+- `record-start --test NAME` (single player) saves the world (`save-all`, then a copy, as a repro
+  recording does) and records the agent lines the session sends, not the window's input: every
+  action as `{"do": LINE}` and every `wait-for` as `{"wait": CONDITION}` (without `--since`),
+  each with its `tick` from the start. Reads that change nothing (`events`, `status`, `capture`,
+  the record commands, screenshots) are left out.
+- `record-stop [--expect PATH...]` adds `{"expect": {"cmd": "state", "path": PATH, "eq": VALUE}}`
+  for each JSON pointer, with its value in the final `state` (`"absent": true` when there is
+  none), and writes `tests/NAME.sunrise-test` (JSON lines, a `sunrise-test/1` header first) in
+  the game home beside `tests/NAME.world/`.
+- An expectation compares exact JSON (`eq`), or takes `"exists": true` or `"absent": true`;
+  `cmd` may be any read (`state`, `inventory`...). There are no tolerances: expect values a run
+  repeats exactly.
+- `sunrise-ctl test FILE... [--offscreen] [--junit OUT]` runs each file in a fresh game: it copies
+  the world into the game home's `saves/`, launches the game on it as `launch` does, waits until
+  it is ready, and runs the steps paced as `mcp --paced` is (the pause menu holds the world
+  between steps). It prints each step's pass or fail and each file's first mismatch, quits the
+  game, removes the copy and exits 0 only when every step passed (1 otherwise). A failed `do` or
+  `wait` skips the steps after it; a failed expectation does not. `--junit` writes a JUnit XML
+  report with a suite per file and a case per step. No game may be listening on the socket.
+- `record-replay` of user input is unchanged.
+
 ### Repeatable screenshots
 
 `SUNRISE_STILL=1` (a dev switch, off by default) makes a frozen scene draw the same frame in every
@@ -466,7 +527,10 @@ of the frame ([#8750](https://github.com/horizon-rust/horizon/issues/8750)).
   - `sunrise_core::no_ai`;
   - `options_ui`: the AI Agent page, and that with No AI on it shows No AI alone;
   - `input_trace`: origins, the ring, the intrusion rule, `input-log` and the recording writer;
-  - `repro`: the format's round trip, the folder slug and the world copy.
+  - `repro`: the format's round trip, the folder slug and the world copy;
+  - the agent mod: every `wait-for` condition's parsing, the capture filter, `emit`, and the
+    test recording's steps and expectations; sunrise-ctl: the test format, expectation matching
+    and the JUnit report.
 - **`tools/agent_control_e2e.py`** drives a real game, offscreen on macOS and on a virtual screen
   on Linux, through the CLI and MCP:
   - `survival`, `ui`, `options`, `events`, `consume`, `pick`, `suggestions`;
@@ -474,7 +538,9 @@ of the frame ([#8750](https://github.com/horizon-rust/horizon/issues/8750)).
   - `no-ai`: every surface refuses;
   - `setting`: Agent Control on opens the endpoint, the AI Agent page, Copy, and off closes it;
   - `repro`: origins in `state`/`input-log`, record-start/stop, the bundle's entries, and a
-    replay ending near the recorded state.
+    replay ending near the recorded state;
+  - `tests`: a recorded test with a few actions and an expectation passes under `sunrise-ctl
+    test` (with a JUnit report), and the same test with a tampered expectation exits 1.
 - The launcher's MCP server (`sunrise-launcher mcp`) is tested in [sunrise-launcher](https://github.com/sunrise-org/sunrise-launcher).
 
 ## Later

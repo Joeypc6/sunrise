@@ -133,6 +133,7 @@ class Mcp:
     def __init__(self, ctl, socket, cwd, env):
         self.proc = subprocess.Popen([str(ctl), '--socket', str(socket), 'mcp'], cwd=cwd, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.base, self.env = [str(ctl), '--socket', str(socket)], env
         self.next_id = 0
         self.cwd = cwd
         init = self.rpc('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
@@ -1016,10 +1017,75 @@ def pause_save_scenario(d, out):
     return {'saved_on_pause': saved}
 
 
+def ctl_run(d, *words):
+    """sunrise-ctl outside the driver: (exit status, the last JSON line)."""
+    result = subprocess.run(d.base + [str(w) for w in words], cwd=d.cwd, env=d.env, capture_output=True,
+                            text=True, timeout=1200)
+    out = result.stdout.strip().splitlines()
+    reply = json.loads(out[-1]) if out else {'error': result.stderr.strip()}
+    log('ctl', list(map(str, words)), reply)
+    return result.returncode, reply
+
+
+def tests_scenario(d, out):
+    # A recorded test (#7300 section 6): record a few actions and an expectation, then
+    # `sunrise-ctl test` runs it in a fresh game on the recorded world; a tampered expectation fails.
+    d('click', id='singleplayer')
+    if 'game' not in widgets(d):
+        d('click', id='create-new-world')
+    d('type', field='name', replace=True, text='Tests')
+    d('click', id='create-new-world')
+    d('wait_for', condition='loaded', timeout=400)
+    d('command', command='difficulty peaceful')
+    d('command', command='gamerule advance_time false')
+    status, started = ctl_run(d, 'record-start', '--test', 'smoke')
+    assert status == 0 and started.get('ok'), started
+    d('give', item='stone', count=2)
+    d('wait_for', condition='ticks', value='10', timeout=10)
+    d('command', command='time set day')
+    d('wait_for', condition='all', value='["ticks 5", "loaded"]', timeout=10)
+    status, stopped = ctl_run(d, 'record-stop', '--expect', '/player/health', '/player/food')
+    assert status == 0 and stopped['steps'] >= 4 and stopped['expects'] == 2, stopped
+    test = Path(stopped['file'])
+    lines = [json.loads(line) for line in test.read_text().splitlines()]
+    assert lines[0]['format'] == 'sunrise-test/1', lines[0]
+    assert any(line.get('do', '').startswith('give') for line in lines), lines
+    assert any(line.get('wait', '').startswith('ticks 10') for line in lines), lines
+    assert (test.parent / 'smoke.world/level.dat').is_file()
+    # The runner starts its own game on the socket.
+    d('quit')
+    deadline = time.time() + 60
+    while time.time() < deadline and ctl_run(d, 'status')[0] == 0:
+        time.sleep(0.5)
+    time.sleep(2)
+    offscreen = ['--offscreen'] if sys.platform == 'darwin' or os.environ.get('SUNRISE_E2E_HEADLESS') else []
+    junit = Path(d.cwd) / 'smoke.xml'
+    status, report = ctl_run(d, 'test', test, *offscreen, '--junit', junit)
+    assert status == 0 and report['ok'] and report['passed'] == 1, report
+    xml = junit.read_text()
+    assert 'failures="0"' in xml and '<testcase' in xml, xml
+    # Tampered: the expected health is not what the run gives.
+    tampered = test.with_name('tampered.sunrise-test')
+    text = test.read_text().replace('"name":"smoke"', '"name":"tampered"').replace('"world":"smoke.world"',
+                                                                                   '"world":"tampered.world"')
+    health = next(line for line in lines if line.get('expect', {}).get('path') == '/player/health')
+    text = text.replace(json.dumps(health, separators=(',', ':')),
+                        json.dumps({'expect': {'cmd': 'state', 'path': '/player/health', 'eq': 7.5}},
+                                   separators=(',', ':')))
+    assert '7.5' in text, text
+    tampered.write_text(text)
+    shutil.copytree(test.parent / 'smoke.world', test.parent / 'tampered.world')
+    status, report = ctl_run(d, 'test', tampered, *offscreen)
+    assert status == 1 and not report['ok'], report
+    failure = report['tests'][0]['first_failure']
+    assert '/player/health' in failure and '7.5' in failure, failure
+    return {'steps': len(lines) - 1, 'tampered': failure}
+
+
 SCENARIOS = {'survival': scenario, 'ui': ui_scenario, 'options': options_scenario, 'events': events_scenario,
              'consume': consume_scenario, 'copper-chest': copper_chest_scenario, 'use-screen': use_screen_scenario, 'pick': pick_scenario,
              'suggestions': suggestions_scenario, 'manage': manage_scenario, 'pause-save': pause_save_scenario,
-             'repro': repro_scenario}
+             'repro': repro_scenario, 'tests': tests_scenario}
 
 
 REFUSAL = "agent control is off: turn on Sunrise Agent Control in the launcher's Sunrise Extras"
