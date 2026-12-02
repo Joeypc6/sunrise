@@ -863,8 +863,7 @@ def pick_scenario(d, out):
         return d('inventory')['carried']
 
     # Vanilla menu indices of the player's InventoryMenu: the hotbar is 36..44, on an item tab
-    # too (its display slots are the client-only ItemPickerMenu's, which the mod API does not
-    # expose, so step 2 is skipped until it does).
+    # too. The tab's display slots are the client-only ItemPickerMenu's: `catalog-N` widgets.
     HOTBAR = 'slot-36'
 
     # 1. An item tab: the hotbar slot's stack is cloned, the slot keeps its 2 logs.
@@ -878,8 +877,19 @@ def pick_scenario(d, out):
     d('command', command='clear @s')
     d('give', item='oak_log', count=2)
 
-    # 2. The tab's own display slot gives a full stack too, not one item: needs the item tab's
-    # slots as widgets (known gap, see the PR).
+    # 2. The tab's own display slot gives a full stack too, not one item.
+    assert d('open_inventory')['screen'] == 'creative'
+    tree = widgets(d)
+    cell = next((w for k, w in sorted(tree.items()) if k.startswith('catalog-') and w.get('stack')), None)
+    if cell is None:
+        raise Failed(f'no catalog cell with a stack on the creative tab: {sorted(tree)[:20]}')
+    shown = cell['stack']['item']
+    d('click', id=cell['id'], middle=True)
+    held = carried()
+    assert held and held['item'] == shown and held['count'] > 1, (cell, held)
+    d('close')
+    d('command', command='clear @s')
+    d('give', item='oak_log', count=2)
 
     # 3. Survival: the middle button over a slot does nothing.
     d('command', command='gamemode survival')
@@ -899,7 +909,7 @@ def pick_scenario(d, out):
     assert carried() is None, carried()
     assert widgets(d)[HOTBAR]['stack'] == {'item': 'minecraft:oak_log', 'count': 2}
     d('close')
-    return {'cloned': 'minecraft:oak_log', 'display_slot': 'skipped: no typed read of the item tab'}
+    return {'cloned': 'minecraft:oak_log', 'display_slot': shown, 'display_count': held['count']}
 
 
 def suggestions_scenario(d, out):

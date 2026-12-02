@@ -310,8 +310,28 @@ fn nodes(host: &mut dyn ClientHost) -> Vec<Node> {
             });
         }
     }
+    // A creative item or search tab's catalog cells (`ItemPickerMenu`'s, not the player's
+    // menu): `catalog-N`, left to right then top to bottom, clicked where they are drawn.
+    if let Some(menu) = menu
+        && let Some(cells) = menu.creative_catalog(host)
+    {
+        for (i, (rect, stack)) in cells.into_iter().enumerate() {
+            nodes.push(Node {
+                id: format!("catalog-{i}"),
+                kind: CATALOG,
+                label: None,
+                rect,
+                enabled: true,
+                value: Some(stack.map_or(Value::Null, |s| stack_value(host, &s))),
+                slot: None,
+            });
+        }
+    }
     nodes
 }
+
+/// The kind of a creative tab's catalog cell: a stack like a slot's, clicked at its centre.
+const CATALOG: &str = "catalog";
 
 fn node_value(node: &Node) -> Value {
     let mut v = json!({
@@ -324,7 +344,7 @@ fn node_value(node: &Node) -> Value {
         v["label"] = json!(label);
     }
     if let Some(value) = &node.value {
-        v[if node.slot.is_some() {
+        v[if node.slot.is_some() || node.kind == CATALOG {
             "stack"
         } else {
             "value"
