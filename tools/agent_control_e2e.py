@@ -259,7 +259,14 @@ def scenario(d, out):
         items = d('entities', radius=8, type='item')['entities']
         drop = next((e for e in items if e['item']['item'] == log_id), None)
         if drop is not None and walks:
-            d('goto', x=drop['pos'][0], y=drop['pos'][1], z=drop['pos'][2], near=walks.pop(0), timeout=20)
+            near = walks.pop(0)
+            try:
+                d('goto', x=drop['pos'][0], y=drop['pos'][1], z=drop['pos'][2], near=near, timeout=20)
+            except Failed as e:
+                # A drop on leaves or a ledge the path search won't route to: walk straight at it.
+                if 'no walking path' not in str(e):
+                    raise
+                d('goto', x=drop['pos'][0], y=drop['pos'][1], z=drop['pos'][2], near=near, timeout=20, direct=True)
             d('wait', ticks=10)
             continue
         d('wait', ticks=1)
@@ -294,8 +301,10 @@ def scenario(d, out):
     if not any(s.get('item') == planks_id for s in hotbar):
         raise Failed(f'{planks_id} did not land in the hotbar: {hotbar}')
     target = placed = None
-    for dx, dz in [(2, 0), (-2, 0), (0, 2), (0, -2), (2, 1), (1, 2), (-2, -1), (-1, -2)]:
-        at = (p[0] + dx, p[1], p[2] + dz)
+    # Beside the player at its own height, then a block up (a player in a dip has dirt beside it).
+    ring = [(2, 0), (-2, 0), (0, 2), (0, -2), (2, 1), (1, 2), (-2, -1), (-1, -2), (2, 2), (-2, 2), (2, -2), (-2, -2)]
+    for dx, dz, dy in [(dx, dz, dy) for dy in (0, 1) for dx, dz in ring]:
+        at = (p[0] + dx, p[1] + dy, p[2] + dz)
         here = d('block', x=at[0], y=at[1], z=at[2])['block']
         below = d('block', x=at[0], y=at[1] - 1, z=at[2])['block']
         if here not in ('minecraft:air', 'minecraft:short_grass') or below in ('minecraft:air', 'minecraft:water'):
