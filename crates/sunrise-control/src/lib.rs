@@ -122,9 +122,9 @@ fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Writes the endpoint file so that only this user can read it, even over an older file
-/// (`sunrise_server_files::private_file`).
-use sunrise_server_files::private_file::write_private;
+/// Writes the endpoint file so that only this user can read it, even over an older file.
+pub mod private_file;
+use private_file::write_private;
 
 /// Constant-time comparison of the presented token.
 fn same_token(a: &str, b: &str) -> bool {

@@ -5,6 +5,6 @@ pub use crate::client::widgets::{
 };
 pub use crate::client::widgets::{
     ScreenWidget, ScreenWidgetId, ScreenWidgets, ScrollPanel, SelectionList, Slider,
-    SolidColorWidget, SpriteIconButton, StringWidget, TextEdit, TextField, WidgetKind,
-    WidgetTooltip, WidgetValue,
+    SolidColorWidget, SpriteIconButton, StringWidget, TextEdit, TextField, WidgetTooltip,
 };
+pub use crate::client::widgets::{WidgetKind, WidgetValue};

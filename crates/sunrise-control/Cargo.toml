@@ -9,7 +9,6 @@ description = "The local control endpoint: Unix socket, or localhost TCP with a 
 [dependencies]
 getrandom = "0.3"
 serde_json = "1"
-sunrise-server-files = { path = "../sunrise-server-files" }
 
 [lints]
 workspace = true

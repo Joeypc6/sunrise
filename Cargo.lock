@@ -4930,7 +4930,6 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "serde_json",
- "sunrise-server-files",
 ]
 
 [[package]]
@@ -5818,6 +5817,7 @@ dependencies = [
  "getrandom 0.3.4",
  "log",
  "serde",
+ "sunrise-control",
  "sunrise-core",
  "sunrise-java-properties",
  "sunrise-protocol",
