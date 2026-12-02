@@ -225,3 +225,92 @@ fn inject_window_focus_moves_the_focus_the_game_reads() {
         });
     });
 }
+
+/// `ClientViewClientHost::block_lid_openness`, `sign_lines` and `piston_motion` (#7300): each
+/// reads what this client draws at the block, and None where there is nothing of its kind.
+#[test]
+#[ignore = "daily"]
+fn block_entity_reads_answer_the_lid_sign_and_moving_block_as_drawn() {
+    use mod_api::prelude::ClientViewClientHost;
+    use mod_api::{BlockPos, PistonMotion, SignLines};
+    own_process(
+        "block_entity_reads_answer_the_lid_sign_and_moving_block_as_drawn",
+        || {
+            with_client_game(|game| {
+                game.common.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(sunrise_level::chunk::Chunk::with_layout(
+                        0,
+                        0,
+                        game.common.world.layout(),
+                    )),
+                );
+                let registry = &game.pack.assets.registry;
+                let chest = registry.default_state("minecraft:chest").unwrap();
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                let at = BlockPos::new(0, 65, 0);
+                game.world.set(0, 65, 0, chest).unwrap();
+                game.world.set(1, 65, 0, stone).unwrap();
+                assert_eq!(
+                    ClientViewClientHost::block_lid_openness(&*game, at),
+                    Some(0.0)
+                );
+                game.client.be_anims.chests.insert(
+                    [0, 65, 0],
+                    sunrise_client::block_entity_anim::ChestLid {
+                        should_be_open: true,
+                        openness: 0.7,
+                        o_openness: 0.6,
+                    },
+                );
+                assert_eq!(
+                    ClientViewClientHost::block_lid_openness(&*game, at),
+                    Some(0.7)
+                );
+                let stone_at = BlockPos::new(1, 65, 0);
+                assert_eq!(
+                    ClientViewClientHost::block_lid_openness(&*game, stone_at),
+                    None
+                );
+
+                assert_eq!(ClientViewClientHost::sign_lines(&*game, at), None);
+                let mut sign = sunrise_level::signs_data::SignData::default();
+                sign.front.lines[0] = "Hello".into();
+                sign.back.lines[3] = "Back".into();
+                game.world.block_entities.insert(
+                    (2, 65, 0),
+                    sunrise_level::containers::BlockEntity::Sign(sign),
+                );
+                let lines =
+                    |a: &str, d: &str| [a.to_string(), String::new(), String::new(), d.to_string()];
+                assert_eq!(
+                    ClientViewClientHost::sign_lines(&*game, BlockPos::new(2, 65, 0)),
+                    Some(SignLines {
+                        front: lines("Hello", ""),
+                        back: lines("", "Back"),
+                    })
+                );
+
+                assert_eq!(ClientViewClientHost::piston_motion(&*game, at), None);
+                game.world.moving_pistons.push((
+                    [3, 65, 0],
+                    sunrise_world::piston_shape::MovingPistonState {
+                        moved_state: stone,
+                        direction: sunrise_core::geometry::Direction::East,
+                        extending: true,
+                        source: false,
+                        progress: 0.5,
+                        previous_progress: 0.0,
+                    },
+                ));
+                assert_eq!(
+                    ClientViewClientHost::piston_motion(&*game, BlockPos::new(3, 65, 0)),
+                    Some(PistonMotion {
+                        progress: 0.5,
+                        extending: true,
+                    })
+                );
+            });
+        },
+    );
+}

@@ -1,0 +1,5 @@
+ids = [
+  "method:prelude::ClientViewClientHost::block_lid_openness",
+]
+why = "Lets a client mod read how far a chest's or shulker box's lid is drawn open (ChestLidController.getOpenness, ShulkerBoxBlockEntity.getProgress at partial tick 1.0), so the agent-control mod's block command keeps its lid field without engine code (#7300)."
+migrate = "Additive: nothing to change."

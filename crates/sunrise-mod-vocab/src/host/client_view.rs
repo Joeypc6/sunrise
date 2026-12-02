@@ -187,4 +187,19 @@ pub trait ClientViewClientHost {
     /// Cost: one look per section of that one chunk. Call it while waiting for terrain to
     /// appear, never on every frame or for every chunk in view.
     fn chunk_rendered(&self, x: i32, z: i32) -> bool;
+    /// Side: client.
+    /// How far the lid of the chest or shulker box at `pos` is open, 0..1, as this client draws
+    /// it at the end of the tick: `ChestBlockEntity.getOpenNess(1.0)` (its
+    /// `ChestLidController`) for a chest, trapped chest, ender chest or copper chest, and
+    /// `ShulkerBoxBlockEntity.getProgress(1.0)` for a shulker box. None for any other block, and outside a client world.
+    fn block_lid_openness(&self, pos: BlockPos) -> Option<f32>;
+    /// Side: client.
+    /// The text of the sign or hanging sign at `pos` as this client has it: each side's four
+    /// `SignText` messages as plain text. None when no sign block entity is there.
+    fn sign_lines(&self, pos: BlockPos) -> Option<SignLines>;
+    /// Side: client.
+    /// The block a piston is moving through `pos`, as this client animates it
+    /// (`PistonMovingBlockEntity.getProgress(1.0)` and `isExtending`). None when no moving
+    /// block is there.
+    fn piston_motion(&self, pos: BlockPos) -> Option<PistonMotion>;
 }

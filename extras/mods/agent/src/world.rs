@@ -3,7 +3,7 @@
 //! Every read goes through the typed level reads, so it sees what the server sent this client
 //! for the chunks it holds, as the engine's commands did.
 use crate::protocol::Handled;
-use mod_api::{BlockState, ClientHost, HostBlockStates, LevelRef, LightLayer};
+use mod_api::{BlockPos, BlockState, ClientHost, HostBlockStates, LevelRef, LightLayer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -64,12 +64,26 @@ pub(crate) fn names(host: &dyn ClientHost, state: Option<BlockState>) -> (String
 
 pub(crate) fn block_json(host: &dyn ClientHost, level: LevelRef, at: [i32; 3]) -> Value {
     let (block, state) = names(host, level.block_state(host, at));
-    json!({
+    let mut v = json!({
         "pos": at,
         "block": block,
         "state": state,
         "loaded": level.is_loaded(host, at),
-    })
+    });
+    let pos = BlockPos::new(at[0], at[1], at[2]);
+    // How far a chest's or a shulker box's lid is open, 0..1, as drawn.
+    if let Some(lid) = host.block_lid_openness(pos) {
+        v["lid"] = json!(lid);
+    }
+    // The lines of a sign, as this client has them.
+    if let Some(sign) = host.sign_lines(pos) {
+        v["sign"] = json!({ "front": sign.front, "back": sign.back });
+    }
+    // A block a piston moves, as this client animates it.
+    if let Some(piston) = host.piston_motion(pos) {
+        v["moving"] = json!({ "progress": piston.progress, "extending": piston.extending });
+    }
+    v
 }
 
 pub(crate) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {

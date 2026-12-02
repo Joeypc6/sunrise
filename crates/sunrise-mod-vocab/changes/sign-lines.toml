@@ -1,0 +1,6 @@
+ids = [
+  "method:prelude::ClientViewClientHost::sign_lines",
+  "type:SignLines",
+]
+why = "Lets a client mod read a sign's front and back lines as this client has them (the SignText messages as plain text), so the agent-control mod's block command keeps its sign field without engine code (#7300)."
+migrate = "Additive: nothing to change."

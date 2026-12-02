@@ -1,0 +1,6 @@
+ids = [
+  "method:prelude::ClientViewClientHost::piston_motion",
+  "type:PistonMotion",
+]
+why = "Lets a client mod read a block a piston is moving (PistonMovingBlockEntity.getProgress and isExtending), so the agent-control mod's block command keeps its moving field without engine code (#7300)."
+migrate = "Additive: nothing to change."

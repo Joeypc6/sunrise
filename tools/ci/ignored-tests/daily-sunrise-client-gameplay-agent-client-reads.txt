@@ -1,5 +1,6 @@
-# The P9 client reads (#7300): each is #[ignore = "daily"] and runs its game fixture in a process of its own.
+# The client reads an agent mod answers with (#7300): each is #[ignore = "daily"] and runs its game fixture in a process of its own.
 # Rows: PACKAGE TEST TARGET daily REASON, sorted (README.md).
+sunrise-client-gameplay game::client_side::native_client_reads_tests::block_entity_reads_answer_the_lid_sign_and_moving_block_as_drawn lib daily child-process
 sunrise-client-gameplay game::client_side::native_client_reads_tests::chat_input_reads_the_box_and_its_shown_suggestions lib daily child-process
 sunrise-client-gameplay game::client_side::native_client_reads_tests::chat_lines_reads_the_newest_whole_messages_oldest_first lib daily child-process
 sunrise-client-gameplay game::client_side::native_client_reads_tests::inject_window_focus_moves_the_focus_the_game_reads lib daily child-process

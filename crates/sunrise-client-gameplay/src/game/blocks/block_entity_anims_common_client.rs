@@ -47,6 +47,43 @@ impl ClientGame<'_> {
     pub(in crate::game) fn chest_lid(&self, pos: [i32; 3], partial: f32) -> f32 {
         self.client.be_anims.lid(pos, partial)
     }
+    /// A mod's `block_lid_openness`: a chest's `getOpenNess(1.0)` or a shulker box's
+    /// `getProgress(1.0)`, as drawn; None for a block with no lid.
+    pub(in crate::game) fn block_lid_openness(&self, pos: mod_api::BlockPos) -> Option<f32> {
+        let p = [pos.x, pos.y, pos.z];
+        let state = self.common.world.block(p[0], p[1], p[2]);
+        match self.client.be_anims.ticker(state.0) {
+            Some(Ticker::Lid) => Some(self.chest_lid(p, 1.0)),
+            Some(Ticker::Shulker { .. }) => Some(self.block_anim(p, 1.0).shulker.0),
+            _ => None,
+        }
+    }
+    /// A mod's `sign_lines`: the client's sign block entity at `pos`, both sides as plain text.
+    pub(in crate::game) fn sign_lines(&self, pos: mod_api::BlockPos) -> Option<mod_api::SignLines> {
+        match self.common.world.block_entities.get(&(pos.x, pos.y, pos.z)) {
+            Some(sunrise_level::containers::BlockEntity::Sign(sign)) => Some(mod_api::SignLines {
+                front: sign.front.lines.clone(),
+                back: sign.back.lines.clone(),
+            }),
+            _ => None,
+        }
+    }
+    /// A mod's `piston_motion`: the client's `PistonMovingBlockEntity` at `pos`.
+    pub(in crate::game) fn piston_motion(
+        &self,
+        pos: mod_api::BlockPos,
+    ) -> Option<mod_api::PistonMotion> {
+        let p = [pos.x, pos.y, pos.z];
+        self.common
+            .world
+            .moving_pistons
+            .iter()
+            .find(|(at, _)| *at == p)
+            .map(|(_, piston)| mod_api::PistonMotion {
+                progress: piston.progress,
+                extending: piston.extending,
+            })
+    }
     /// End of the block-entity animation tick: sync client shulker collision snapshots.
     pub(in crate::game) fn finish_block_entity_anims(&mut self) {
         if !self.common.is_logical_server() {

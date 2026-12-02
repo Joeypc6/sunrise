@@ -356,7 +356,7 @@ impl ClientGame<'_> {
             self.close_sign_editor();
             return true;
         }
-        let Some((cx, top, line_height, max_width, lines)) = self.sign_lines(b.width) else {
+        let Some((cx, top, line_height, max_width, lines)) = self.sign_edit_lines(b.width) else {
             return false;
         };
         let shift = self.has_shift_down();
@@ -390,7 +390,7 @@ impl ClientGame<'_> {
         false
     }
     /// Centre x, the first line's y, the line height, the width limit and the four lines.
-    pub(in crate::game::client_side) fn sign_lines(
+    pub(in crate::game::client_side) fn sign_edit_lines(
         &self,
         width: f32,
     ) -> Option<(f32, f32, f32, f32, Vec<String>)> {
