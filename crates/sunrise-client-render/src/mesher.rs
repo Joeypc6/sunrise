@@ -45,6 +45,14 @@ pub use mod_tint::{
 #[cfg(test)]
 pub(crate) use sides::sort_tinted;
 pub use sides::{Part, Sides, group_parts};
+
+/// Give back the calling thread's mesh sort and compact-layout buffers, which keep the
+/// capacity of the largest section that thread meshed. A meshing worker calls it when it goes
+/// idle, beside dropping its [`MeshScratch`] (#7429); the next section allocates them again.
+pub fn release_thread_scratch() {
+    sides::release_sort_scratch();
+    packed::release_records_scratch();
+}
 use std::sync::Arc;
 use sunrise_assets::model::Direction as ModelDirection;
 use sunrise_connected::{Axes as CtmAxes, Face as CtmFace};
@@ -241,12 +249,13 @@ mod vertex_tests {
         let bounds: [f32; 12] = [
             0.5, 0.5, 0.125, 0.875, -0.25, 0.625, 0.5, 0.5, 0.875, 0.125, 1.25, 0.375,
         ];
-        for shape in face.shapes {
-            assert_eq!(shape.bounds.map(f32::to_bits), bounds.map(f32::to_bits));
-            assert!(shape.partial);
-        }
-        assert!(!face.shapes[0].cubic);
-        assert!(face.shapes[1].cubic);
+        assert_eq!(
+            face.shape.bounds.map(f32::to_bits),
+            bounds.map(f32::to_bits)
+        );
+        assert!(face.shape.partial);
+        assert!(!face.shape.is_cubic(false));
+        assert!(face.shape.is_cubic(true));
         assert_eq!(face.uv_fixed, [[0, 0], [1, 2], [49152, 65535], [65535, 0]]);
     }
 
@@ -3049,9 +3058,9 @@ impl Mesher<'_> {
         } else {
             lighting::cardinal(self.nether_shading, shade_face)
         };
-        // The quad's shape (bounds, partial, cubic), baked per face for full and
-        // non-full blocks: a pure function of the quad and the block's `full`.
-        let shape = &face.shapes[usize::from(state.full)];
+        // The quad's shape (one bounds array and partial flag, plus both
+        // non-full and full cubic answers), baked once per face.
+        let shape = &face.shape;
         // Grey level per vertex before tinting, vanilla light coords, and ambient occlusion factor.
         let (gray, coords, ao_factor) = if ao {
             let info = &self.tables.info;

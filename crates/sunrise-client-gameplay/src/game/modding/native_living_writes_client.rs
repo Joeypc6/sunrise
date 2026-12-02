@@ -21,7 +21,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?
+                    .find(|m| m.core.id == id && !m.removed)?
                     .hurt_time,
             ),
             Target::Stand(id) => Some(
@@ -29,7 +29,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?
+                    .find(|a| a.core.id == id)?
                     .hurt_time,
             ),
             Target::Dragon(id) => Some(
@@ -58,7 +58,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?
+                    .find(|m| m.core.id == id && !m.removed)?
                     .death_time,
             ),
             Target::Stand(id) => Some(i32::from(
@@ -66,7 +66,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?
+                    .find(|a| a.core.id == id)?
                     .death_time,
             )),
             Target::Dragon(id) => Some(

@@ -142,8 +142,8 @@ impl crate::game::ClientGame<'_> {
                     && m.species() == sunrise_sim::mobs::Species::Rabbit
                 {
                     let sample = (
-                        m.position,
-                        m.velocity,
+                        m.core.position,
+                        m.core.velocity,
                         f64::from(m.width()),
                         m.ground.supporting_block.map(|p| [p.x, p.y, p.z]),
                     );
@@ -231,7 +231,7 @@ impl crate::game::ClientGame<'_> {
                 .mob_index
                 .get(&self.common.entities.mobs, p.id as u32)
         {
-            let (at, w, h) = (m.position, f64::from(m.width()), f64::from(m.height()));
+            let (at, w, h) = (m.core.position, f64::from(m.width()), f64::from(m.height()));
             self.death_poof([at.x, at.y, at.z], w, h);
         }
         if p.event == sunrise_gameplay_common::game::totem_common::TOTEM_EVENT {
@@ -244,7 +244,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == p.id as u32)
+                .any(|m| m.core.id == p.id as u32)
         {
             self.poof_particles(p.id as u32);
         }
@@ -261,7 +261,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|pr| pr.id == p.id as u32)
+                .find(|pr| pr.core.id == p.id as u32)
                 .and_then(|pr| {
                     let item = match pr.kind {
                         sunrise_sim::projectiles::ProjectileKind::Snowball => "minecraft:snowball",
@@ -269,7 +269,10 @@ impl crate::game::ClientGame<'_> {
                         sunrise_sim::projectiles::ProjectileKind::Thrown(t) => t.item,
                         _ => return None,
                     };
-                    Some(([pr.position.x, pr.position.y, pr.position.z], item))
+                    Some((
+                        [pr.core.position.x, pr.core.position.y, pr.core.position.z],
+                        item,
+                    ))
                 });
             if let Some((at, item)) = crumbs {
                 self.item_burst(at, item);
@@ -297,8 +300,8 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == p.id as u32)
-                    .map(|m| [m.position.x, m.position.y, m.position.z])
+                    .find(|m| m.core.id == p.id as u32)
+                    .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z])
             };
             if let Some(at) = at {
                 self.honey_entity_particles(at, p.event);
@@ -339,7 +342,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == p.id as u32)
+            .find(|a| a.core.id == p.id as u32)
         {
             a.client_effects.list.retain(|e| e.id != id);
         }
@@ -399,7 +402,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dropped
                 .iter_mut()
-                .find(|d| d.id == id as u32)
+                .find(|d| d.core.id == id as u32)
         {
             item.no_gravity = *no_gravity;
         }
@@ -439,7 +442,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id == id as u32 && &*m.kind.id == "minecraft:mannequin");
+            .any(|m| m.core.id == id as u32 && &*m.kind.id == "minecraft:mannequin");
         let other = mannequin
             || self
                 .client
@@ -462,7 +465,7 @@ impl crate::game::ClientGame<'_> {
                         // setPosToBed leaves the server's position alone
                         // when the client's bed has no sleep shape.
                         if let Some(at) = at {
-                            m.position = at;
+                            m.core.position = at;
                             m.previous = at;
                         }
                         m.head_pitch = 0.0;
@@ -653,7 +656,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .orbs
                 .iter_mut()
-                .find(|orb| orb.id == id as u32)
+                .find(|orb| orb.core.id == id as u32)
         {
             match (index, value) {
                 (1, Value::Int(air)) => orb.air = *air,
@@ -803,7 +806,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id as u32)
+            .find(|m| m.core.id == id as u32)
             .map(|m| m.kind.id.to_string())
     }
 }

@@ -88,7 +88,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .dropped
             .iter()
-            .find(|item| item.id == id)
+            .find(|item| item.id() == id)
     }
 
     /// `ItemEntity.getItem` as the server synced it (`DATA_ITEM`).
@@ -121,7 +121,7 @@ impl crate::game::ClientGame<'_> {
         let Some(Target::Orb(id)) = self.native_client_entity_target(entity) else {
             return Ok(None);
         };
-        Ok(self.common.entities.orbs.iter().find(|orb| orb.id == id))
+        Ok(self.common.entities.orbs.iter().find(|orb| orb.id() == id))
     }
 
     /// Narrows a tracked entity to an experience orb.
@@ -151,7 +151,7 @@ impl crate::game::ClientGame<'_> {
             return None;
         };
         self.common.entities.mobs.iter().find(|m| {
-            m.id == id
+            m.id() == id
                 && !m.removed
                 && matches!(m.species(), Species::Villager | Species::WanderingTrader)
         })

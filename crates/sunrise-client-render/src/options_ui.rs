@@ -6587,13 +6587,54 @@ mod tests {
                 );
                 let key = format!("options.inactivityFpsLimit.{mode}.tooltip");
                 assert!(lang::has(&key));
-                let mut expected = HudBatch::scratch([480, 480]);
-                ui::tooltip(
-                    &mut expected,
-                    &atlas,
-                    &atlas.font.split(&tr(&key), 170.0),
-                    cursor,
+                // The tooltip text split 170 wide (`Button`'s tooltip width), worked out by hand:
+                // the test atlas's font advances every glyph 6 px, so a line is the longest run
+                // of words of at most 28 characters (168 px).
+                let lines: &[&str] = match mode {
+                    "afk" => &[
+                        "Limits framerate to 30 when",
+                        "the game is not getting any",
+                        "player input for more than a",
+                        "minute. Further limits it to",
+                        "10 after 9 more minutes.",
+                    ],
+                    _ => &[
+                        "Limits framerate only when",
+                        "the game window is",
+                        "minimized.",
+                    ],
+                };
+                let split = atlas.font.split(&tr(&key), 170.0);
+                assert_eq!(
+                    split.iter().map(Text::plain).collect::<Vec<_>>(),
+                    lines,
+                    "the tooltip's wrapped lines"
                 );
+                // Where vanilla's `MenuTooltipPositioner` puts a hovered widget's tooltip
+                // (`WidgetTooltipHolder`, #7411), worked out from its constants rather than our
+                // positioner: x is the pointer's + 12 (the box fits left of the screen's edge
+                // - 5); y is the pointer's + 3, then, with room below the widget, + `getOffset`
+                // = round(lerp(4 / 20, 20 - 3, 5)) = round(14.6) = 15 for a pointer 4 px below
+                // the 20 px widget's top.
+                let (w, h) = (
+                    lines
+                        .iter()
+                        .map(|l| atlas.font.width(l))
+                        .fold(0.0, f32::max),
+                    10.0 * lines.len() as f32,
+                );
+                assert_eq!(option.h, 20.0);
+                assert!(
+                    option.x + 13.0 + w <= 480.0 - 5.0,
+                    "fits right of the pointer"
+                );
+                assert!(
+                    option.y + 40.0 + h + 6.0 <= 480.0 - 5.0,
+                    "room below the widget"
+                );
+                let (x, y) = (cursor.0 + 12.0, cursor.1 + 3.0 + 15.0);
+                let mut expected = HudBatch::scratch([480, 480]);
+                ui::tooltip_box(&mut expected, &atlas, &split, x, y, w, h);
                 assert!(!expected.vertices.is_empty());
                 assert_eq!(
                     foreground_end,
@@ -6768,25 +6809,26 @@ mod tests {
             ui.click(s, &atlas, at.0, at.1, size, [960, 960], false, false)
         };
         assert_eq!(
-            press(&mut ui, &mut s, crate::extras::Item::Sort),
+            press(&mut ui, &mut s, crate::extras::Item::OwnNameTag),
             vec![Event::ButtonClick, Event::Changed]
         );
-        assert!(s.extras.sort);
+        assert!(s.extras.own_name_tag);
         assert_eq!(
             press(&mut ui, &mut s, crate::extras::Item::Pregen),
             vec![Event::ButtonClick, Event::Changed]
         );
         assert!(s.extras.pregen);
+        ui.sunrise.show(Tab::Shaders);
         assert_eq!(
-            press(&mut ui, &mut s, crate::extras::Item::SortKey),
+            press(&mut ui, &mut s, crate::extras::Item::ShaderPackKey),
             vec![Event::ButtonClick]
         );
-        assert_eq!(ui.selected_key, Some(crate::extras::SORT_KEY));
+        assert_eq!(ui.selected_key, Some(crate::extras::SHADER_PACK_KEY));
         assert_eq!(
             ui.key(&mut s, &atlas, winit::keyboard::KeyCode::KeyC, None),
             vec![Event::Changed]
         );
-        assert_eq!(s.extras.sort_key, "key.keyboard.c");
+        assert_eq!(s.extras.shader_pack_key, "key.keyboard.c");
         assert_eq!(
             crate::extras::Extras::parse(&s.extras.serialize()),
             s.extras
@@ -7341,11 +7383,11 @@ mod tests {
         );
         assert_eq!(s.extras.shader_pack_key, "key.keyboard.k");
         // Reset All puts every Sunrise key back too.
-        s.extras.sort_key = "key.keyboard.y".into();
+        s.extras.shader_pack_key = "key.keyboard.y".into();
         for (name, _) in crate::extras::KEYS {
             assert!(s.extras.reset_key(name));
         }
-        assert_eq!(s.extras.sort_key, "key.keyboard.unknown");
+        assert_eq!(s.extras.shader_pack_key, "key.keyboard.k");
         assert!(!s.extras.reset_key("key.attack"));
     }
 
@@ -7526,7 +7568,7 @@ mod tests {
 
     #[test]
     fn extras_and_vanilla_bindings_accept_mouse_buttons() {
-        use crate::extras::{Extras, SORT_KEY};
+        use crate::extras::{Extras, SHADER_PACK_KEY};
         use winit::event::MouseButton;
         for button in [
             MouseButton::Left,
@@ -7535,7 +7577,7 @@ mod tests {
             MouseButton::Back,
             MouseButton::Forward,
         ] {
-            for name in [SORT_KEY, "key.jump"] {
+            for name in [SHADER_PACK_KEY, "key.jump"] {
                 let mut ui = OptionsUi::default();
                 let mut s = Settings::default();
                 ui.selected_key = Some(name);
@@ -7543,7 +7585,7 @@ mod tests {
                 assert_eq!(ui.selected_key, None);
                 let value = keybinds::mouse_name(button);
                 match name {
-                    SORT_KEY => assert_eq!(s.extras.sort_key, value),
+                    SHADER_PACK_KEY => assert_eq!(s.extras.shader_pack_key, value),
                     _ => assert_eq!(s.keys.get(name), value),
                 }
                 assert_eq!(Extras::parse(&s.extras.serialize()), s.extras);
@@ -7562,7 +7604,7 @@ mod tests {
         let mut ui = OptionsUi::default();
         ui.show(Page::Extras);
         for (right, expected) in [(false, "key.mouse.left"), (true, "key.mouse.right")] {
-            ui.selected_key = Some(crate::extras::SORT_KEY);
+            ui.selected_key = Some(crate::extras::SHADER_PACK_KEY);
             assert_eq!(
                 ui.click(
                     &mut s,
@@ -7576,7 +7618,7 @@ mod tests {
                 ),
                 vec![Event::Changed]
             );
-            assert_eq!(s.extras.sort_key, expected);
+            assert_eq!(s.extras.shader_pack_key, expected);
             assert_eq!(ui.selected_key, None);
             assert_eq!(ui.page(), Page::Extras);
         }
@@ -8010,14 +8052,14 @@ mod tests {
         );
         ui.show(Page::Extras);
         settings.extras.wheel_cycles_settings = true;
-        let sort = SunriseRow::Extra(ExtraRow::Item(crate::extras::Item::Sort));
-        let cursor = ui.sunrise.point_at(&settings, gui, sort);
-        assert!(!settings.extras.sort);
+        let tag = SunriseRow::Extra(ExtraRow::Item(crate::extras::Item::OwnNameTag));
+        let cursor = ui.sunrise.point_at(&settings, gui, tag);
+        assert!(!settings.extras.own_name_tag);
         assert!(
             ui.wheel_input(&mut settings, gui, cursor, [480, 600], 1.0)
                 .0
         );
-        assert!(settings.extras.sort);
+        assert!(settings.extras.own_name_tag);
     }
 
     #[test]
@@ -8062,17 +8104,17 @@ mod tests {
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
 
-        // 1. Gameplay page: with the wheel extra on, the wheel on the Sort switch cycles it
+        // 1. Gameplay page: with the wheel extra on, the wheel on the OwnNameTag switch cycles it
         s.extras.wheel_cycles_settings = true;
         ui.show(Page::Extras);
         let size = (480.0, 600.0);
-        let sort = SunriseRow::Extra(ExtraRow::Item(crate::extras::Item::Sort));
-        let cursor = ui.sunrise.point_at(&s, size, sort);
-        assert!(!s.extras.sort);
+        let tag = SunriseRow::Extra(ExtraRow::Item(crate::extras::Item::OwnNameTag));
+        let cursor = ui.sunrise.point_at(&s, size, tag);
+        assert!(!s.extras.own_name_tag);
         ui.wheel(&mut s, size, cursor, [854, 480], 1.0);
-        assert!(s.extras.sort);
+        assert!(s.extras.own_name_tag);
         ui.wheel(&mut s, size, cursor, [854, 480], 1.0);
-        assert!(!s.extras.sort);
+        assert!(!s.extras.own_name_tag);
     }
 
     /// Vanilla's wheel scrolls the list (`AbstractScrollArea.mouseScrolled`); with the

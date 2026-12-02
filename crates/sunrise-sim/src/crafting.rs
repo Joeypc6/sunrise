@@ -214,6 +214,9 @@ pub enum Recipe {
         height: usize,
         cells: Vec<Option<Ingredient>>,
         result: Template,
+        /// `mirrored`: whether the horizontally mirrored grid matches as well;
+        /// a recipe with `"mirrored": false` matches only its written pattern.
+        mirrored: bool,
     },
     Shapeless {
         ingredients: Vec<Ingredient>,
@@ -658,14 +661,6 @@ impl<'a> Input<'a> {
         self.cells.iter().flatten().count()
     }
 }
-/// What recipes need to know about an item.
-#[derive(Clone, Debug)]
-struct Facts {
-    /// Index into the dye colours when the item has the `dye` component.
-    dye: Option<usize>,
-    info: crate::items::ItemInfo,
-    max_stack: u32,
-}
 /// The tables recipes consult.
 pub struct Context<'a> {
     recipes: &'a Recipes,
@@ -674,15 +669,18 @@ pub struct Context<'a> {
     pub map_scale: &'a dyn Fn(i32) -> Option<u8>,
 }
 impl Context<'_> {
-    fn facts(&self, stack: &ItemStack) -> Option<&Facts> {
-        self.recipes.facts.get(&stack.item)
+    fn item_info(&self, stack: &ItemStack) -> Option<&crate::items::ItemInfo> {
+        self.recipes.items.get(&stack.item)
     }
     /// `itemStack.has(DataComponents.DYE)`.
     fn dye(&self, stack: &ItemStack) -> Option<usize> {
         self.recipes.stack_dye(stack)
     }
     fn max_stack(&self, item: &str) -> u32 {
-        self.recipes.facts.get(item).map_or(64, |f| f.max_stack)
+        self.recipes
+            .items
+            .get(item)
+            .map_or(64, |info| info.max_stack)
     }
 }
 impl Special {
@@ -1313,7 +1311,10 @@ pub struct Recipes {
     registry_ids: BTreeSet<String>,
     /// `category` and `group` of each crafting recipe, by file name.
     pub meta: HashMap<String, (String, String)>,
-    facts: HashMap<Arc<str>, Facts>,
+    /// Shared immutable item definitions from the loaded [`crate::items::Items`] snapshot.
+    items: Arc<HashMap<Arc<str>, crate::items::ItemInfo>>,
+    /// Index into `sunrise_level::dyes::DYES` for items carrying a default `dye` component.
+    dyes: HashMap<Arc<str>, usize>,
     /// The `#minecraft:curse` enchantments.
     pub(crate) curses: HashSet<String>,
     /// The first cooking recipe of each kind taking each item, built at the
@@ -1343,7 +1344,8 @@ fn bounds(v: Option<&Value>, default: (i64, i64), open: (i64, i64)) -> (i64, i64
         _ => default,
     }
 }
-/// `Util.isSymmetrical` is not needed: both orientations are tried.
+/// `Util.isSymmetrical` is not needed: both orientations are tried unless the
+/// recipe sets `"mirrored": false`.
 /// `ShapedRecipePattern.shrink`: the pattern without empty border rows and columns.
 pub(crate) fn shrink(pattern: &[Vec<char>]) -> Vec<Vec<char>> {
     let rows: Vec<&Vec<char>> = pattern
@@ -2245,6 +2247,7 @@ fn decode_vanilla_recipe(
                         keys.insert(ch, ingredient(value)?);
                     }
                     let pattern = shrink(&pattern);
+                    let mirrored = v["mirrored"].as_bool().unwrap_or(true);
                     let height = pattern.len();
                     let width = pattern.first().map_or(0, Vec::len);
                     let mut cells = Vec::with_capacity(width * height);
@@ -2284,6 +2287,7 @@ fn decode_vanilla_recipe(
                                 height,
                                 cells,
                                 result,
+                                mirrored,
                             })
                         }
                         _ => None,
@@ -2426,7 +2430,8 @@ impl Recipes {
             by_type: HashMap::new(),
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
-            facts: HashMap::new(),
+            items: Arc::default(),
+            dyes: HashMap::new(),
             curses: HashSet::new(),
             cook_index: std::sync::OnceLock::new(),
             property_additions: PropertyAdditions::default(),
@@ -2436,7 +2441,7 @@ impl Recipes {
     /// The item's default `dye` component as an index into
     /// `sunrise_level::dyes::DYES`.
     pub(crate) fn item_dye(&self, item: &str) -> Option<usize> {
-        self.facts.get(item).and_then(|f| f.dye)
+        self.dyes.get(item).copied()
     }
 
     /// A stack's effective `dye` component (`ItemStack.get(DataComponents.DYE)`):
@@ -2450,14 +2455,12 @@ impl Recipes {
         {
             return None;
         }
-        if let Some(Tag::String(name)) = stack.data().and_then(|d| d.other("minecraft:dye")) {
-            let name = name.to_string_lossy();
-            if let Some(index) = sunrise_level::dyes::DYES
+        if let Some(Tag::String(name)) = stack.data().and_then(|d| d.other("minecraft:dye"))
+            && let Some(index) = sunrise_level::dyes::DYES
                 .iter()
-                .position(|(dye, _)| *dye == name.as_str())
-            {
-                return Some(index);
-            }
+                .position(|(dye, _)| name.0.iter().copied().eq(dye.encode_utf16()))
+        {
+            return Some(index);
         }
         self.item_dye(&stack.item)
     }
@@ -2618,22 +2621,16 @@ impl Recipes {
                 DecodedRecipe::Ignored => {}
             }
         }
-        let facts = items
+        let dyes = items
             .items
             .iter()
-            .map(|(id, info)| {
-                (
-                    id.clone(),
-                    Facts {
-                        dye: info.dye.as_deref().and_then(|d| {
-                            sunrise_level::dyes::DYES
-                                .iter()
-                                .position(|(name, _)| *name == d)
-                        }),
-                        info: info.clone(),
-                        max_stack: info.max_stack,
-                    },
-                )
+            .filter_map(|(id, info)| {
+                let dye = info.dye.as_deref().and_then(|d| {
+                    sunrise_level::dyes::DYES
+                        .iter()
+                        .position(|(name, _)| *name == d)
+                })?;
+                Some((id.clone(), dye))
             })
             .collect();
         Self {
@@ -2652,7 +2649,8 @@ impl Recipes {
                 .map(|(kind, files)| (kind, files.into()))
                 .collect(),
             meta,
-            facts,
+            items: Arc::clone(&items.items),
+            dyes,
             curses,
             cook_index: Default::default(),
             property_additions: sources.property_additions.clone(),
@@ -2711,6 +2709,7 @@ impl Recipes {
                 height,
                 cells,
                 result,
+                mirrored,
             } => {
                 if *width != input.width
                     || *height != input.height
@@ -2730,7 +2729,7 @@ impl Recipes {
                         })
                     })
                 };
-                (matches(false) || matches(true)).then(|| Some(result.create()))
+                (matches(false) || (*mirrored && matches(true))).then(|| Some(result.create()))
             }
             Recipe::Shapeless {
                 ingredients,
@@ -3437,7 +3436,8 @@ mod tests {
             by_type: HashMap::new(),
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
-            facts: HashMap::new(),
+            items: Arc::default(),
+            dyes: HashMap::new(),
             curses: HashSet::new(),
             cook_index: Default::default(),
             property_additions: PropertyAdditions::default(),
@@ -3882,7 +3882,8 @@ mod tests {
             by_type: HashMap::new(),
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
-            facts: HashMap::new(),
+            items: Arc::default(),
+            dyes: HashMap::new(),
             curses: HashSet::new(),
             cook_index: Default::default(),
             property_additions: PropertyAdditions::default(),
@@ -4031,6 +4032,100 @@ mod tests {
         };
         assert!(slots[1].shown.as_ref().is_some_and(Vec::is_empty));
     }
+
+    const MIRRORED_PATTERN: &str = r#"{
+        "type": "minecraft:crafting_shaped",
+        "pattern": ["AB", "A "],
+        "key": {
+            "A": "minecraft:oak_planks",
+            "B": "minecraft:stick"
+        },
+        "result": {"id": "minecraft:stick", "count": 2}
+    }"#;
+
+    fn shaped_recipe(json: &str, items: &Items) -> Recipes {
+        let sources = ResolvedSources::resolve(
+            vec![(
+                "mymod:shaped".to_owned(),
+                serde_json::from_str(json).unwrap(),
+            )],
+            items,
+            &crate::test_resources::server_load(),
+        )
+        .unwrap();
+        Recipes::from_resolved(&std::env::temp_dir(), items, &PackOverlay::NONE, &sources).unwrap()
+    }
+
+    /// A 3x3 grid with the given non-empty cells (slot, item).
+    fn shaped_grid(cells: &[(usize, &str)]) -> Vec<Option<ItemStack>> {
+        let mut grid = vec![None; 9];
+        for (slot, item) in cells {
+            grid[*slot] = Some(ItemStack::new(item, 1));
+        }
+        grid
+    }
+
+    fn written_grid() -> Vec<Option<ItemStack>> {
+        shaped_grid(&[
+            (0, "minecraft:oak_planks"),
+            (1, "minecraft:stick"),
+            (3, "minecraft:oak_planks"),
+        ])
+    }
+
+    fn mirrored_grid() -> Vec<Option<ItemStack>> {
+        shaped_grid(&[
+            (0, "minecraft:stick"),
+            (1, "minecraft:oak_planks"),
+            (4, "minecraft:oak_planks"),
+        ])
+    }
+
+    /// A shaped recipe matches its pattern mirrored as well unless it opts out.
+    #[test]
+    fn shaped_recipe_mirroring_defaults_to_true() {
+        let items = Items::for_tests(HashMap::new());
+        let recipes = shaped_recipe(MIRRORED_PATTERN, &items);
+        assert!(recipes.recipe_matches(lc(), "mymod:shaped", &written_grid(), 3));
+        assert!(recipes.recipe_matches(lc(), "mymod:shaped", &mirrored_grid(), 3));
+    }
+
+    /// `mirrored: false` keeps only the written orientation.
+    #[test]
+    fn shaped_recipe_can_opt_out_of_mirroring() {
+        let items = Items::for_tests(HashMap::new());
+        let json = MIRRORED_PATTERN.replace(r#""result""#, r#""mirrored": false, "result""#);
+        let recipes = shaped_recipe(&json, &items);
+        assert!(recipes.recipe_matches(lc(), "mymod:shaped", &written_grid(), 3));
+        assert!(
+            !recipes.recipe_matches(lc(), "mymod:shaped", &mirrored_grid(), 3),
+            "a mirrored grid must not match a recipe that opted out"
+        );
+    }
+
+    /// The content route omits the default and keeps `mirrored: false`, and the
+    /// client reparses both the same way.
+    #[test]
+    fn recipe_content_keeps_the_mirrored_flag() {
+        let items = Items::for_tests(HashMap::new());
+        let types = ["minecraft:crafting".to_owned()];
+        let opted_out = MIRRORED_PATTERN.replace(r#""result""#, r#""mirrored": false, "result""#);
+        for (json, sent) in [(MIRRORED_PATTERN, None), (opted_out.as_str(), Some(false))] {
+            let server = shaped_recipe(json, &items);
+            let content = server.recipe_content(&types);
+            assert_eq!(content.len(), 1);
+            assert_eq!(content[0].1.get("mirrored").and_then(Value::as_bool), sent);
+            let (client, _) = Recipes::empty()
+                .with_recipe_content(&items, content, &types)
+                .unwrap();
+            assert!(client.recipe_matches(lc(), "mymod:shaped", &written_grid(), 3));
+            assert_eq!(
+                client.recipe_matches(lc(), "mymod:shaped", &mirrored_grid(), 3),
+                sent.is_none(),
+                "the client keeps the server's answer for {json}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4097,5 +4192,56 @@ mod crafting_remainder_tests {
             .unwrap();
         assert_eq!(written.generation, 1);
         assert_eq!(written.pages, ["page"]);
+    }
+
+    #[test]
+    fn recipes_share_item_rows_for_dye_max_stack_and_repair() {
+        let root = std::env::temp_dir().join(format!(
+            "sunrise-recipe-shared-items-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
+        let json = r#"{
+            "minecraft:red_dye": {"minecraft:dye": "red", "minecraft:max_stack_size": 64},
+            "minecraft:ender_pearl": {"minecraft:max_stack_size": 16},
+            "minecraft:iron_sword": {"minecraft:max_stack_size": 1, "minecraft:max_damage": 250, "minecraft:damage": 0}
+        }"#;
+        std::fs::write(root.join("items.json"), json).unwrap();
+        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+        let items = Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let sources = ResolvedSources {
+            recipes: Vec::new(),
+            property_additions: PropertyAdditions::default(),
+            failures: Vec::new(),
+        };
+        let recipes = Recipes::from_decoded(&items, HashSet::new(), &sources);
+        assert!(Arc::ptr_eq(&recipes.items, &items.items));
+        assert_eq!(recipes.dyes.len(), 1);
+        assert!(recipes.item_dye("minecraft:red_dye").is_some());
+        assert!(recipes.item_dye("minecraft:iron_sword").is_none());
+
+        let ctx = Context {
+            recipes: &recipes,
+            context: crate::test_resources::server_loop_context(),
+            map_scale: &|_| None,
+        };
+        assert_eq!(ctx.max_stack("minecraft:ender_pearl"), 16);
+        assert_eq!(ctx.max_stack("minecraft:unknown_item"), 64);
+
+        let mut a = ItemStack::new("minecraft:iron_sword", 1);
+        a.damage = 200;
+        let mut b = ItemStack::new("minecraft:iron_sword", 1);
+        b.damage = 150;
+        let grid = [Some(a), Some(b), None, None];
+        let input = Input::of(&grid, 2).unwrap();
+        let repaired = Special::RepairItem
+            .assemble(&ctx, &input)
+            .expect("shared item prototype enables repair_item assembly");
+        assert_eq!(&*repaired.item, "minecraft:iron_sword");
+        // remaining = (250-200) + (250-150) + 250*5/100 = 50 + 100 + 12 = 162 -> damage = 88.
+        assert_eq!(repaired.damage, 88);
     }
 }

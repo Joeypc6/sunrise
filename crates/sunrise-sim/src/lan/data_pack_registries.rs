@@ -1030,18 +1030,19 @@ impl PackRegistryDefinitions {
             })
             .collect();
         items.install_registries(enchantments, instruments);
-        items.songs = self
-            .entries
-            .get("minecraft:jukebox_song")
-            .into_iter()
-            .flatten()
-            .filter_map(|((namespace, path), entry)| match entry {
-                Some((Definition::JukeboxSong(song, _), _)) => {
-                    Some((format!("{namespace}:{path}"), song.clone()))
-                }
-                _ => None,
-            })
-            .collect();
+        items.songs = Arc::new(
+            self.entries
+                .get("minecraft:jukebox_song")
+                .into_iter()
+                .flatten()
+                .filter_map(|((namespace, path), entry)| match entry {
+                    Some((Definition::JukeboxSong(song, _), _)) => {
+                        Some((format!("{namespace}:{path}"), song.clone()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        );
         Ok(())
     }
 }

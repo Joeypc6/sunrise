@@ -2260,7 +2260,10 @@ pub mod stack_limit_tests {
     fn active_registry_limits_survive_world_replacement_and_owner_drop() {
         fn catalog_with(maximum: u32) -> Items {
             let mut items = catalog();
-            items.items.get_mut("minecraft:stick").unwrap().max_stack = maximum;
+            Arc::make_mut(&mut items.items)
+                .get_mut("minecraft:stick")
+                .unwrap()
+                .max_stack = maximum;
             items
         }
 

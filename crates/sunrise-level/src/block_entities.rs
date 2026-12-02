@@ -170,8 +170,9 @@ pub struct BlockEntities {
     /// an empty slice means the declarations have not yet been compiled.
     stateful_entities: Arc<[bool]>,
     /// The energy buffers of mod blocks' block entities, by block state id;
-    /// built with `states`, like the containers.
-    mod_energy: FxHashMap<u32, Arc<ModEnergyBuffer>>,
+    /// built with `states`, like the containers. `None` until the game builds it: the
+    /// declared-buffer table is built only by the server's block entity pass.
+    mod_energy: Option<FxHashMap<u32, Arc<ModEnergyBuffer>>>,
     /// The positions of the mod block entities (`BlockEntity::Mod`) by chunk,
     /// for the renderer: the mesher lists block entities by their template,
     /// which leaves out a mod block whose template has none. One taken out
@@ -527,11 +528,17 @@ impl BlockEntities {
             .unwrap_or(false)
     }
     pub fn set_mod_energy(&mut self, energy: FxHashMap<u32, Arc<ModEnergyBuffer>>) {
-        self.mod_energy = energy;
+        self.mod_energy = Some(energy);
+    }
+    /// Whether the energy buffer table is built (`set_mod_energy`), even an empty one: until
+    /// then (always on a client, and on a server before its first block entity pass),
+    /// [`Self::mod_energy`] cannot tell a block with no buffer.
+    pub fn has_mod_energy_table(&self) -> bool {
+        self.mod_energy.is_some()
     }
     /// The energy buffer of a mod block's block entity in block state `state`.
     pub fn mod_energy(&self, state: u32) -> Option<&Arc<ModEnergyBuffer>> {
-        self.mod_energy.get(&state)
+        self.mod_energy.as_ref()?.get(&state)
     }
 
     fn next(&mut self) -> u32 {
@@ -1352,6 +1359,18 @@ impl BlockEntities {
             .is_some_and(|ticker| ticker.slot == slot)
             && self.map.contains_key(&pos)
     }
+    /// The live block entity and its runtime generation for a slot from `tickers`,
+    /// reading each table once instead of repeating `is_live` + `get` + `generation`.
+    pub fn live_entity(&self, (pos, slot): (Pos, u32)) -> Option<(&BlockEntity, u64)> {
+        if !self
+            .live
+            .get(&pos)
+            .is_some_and(|ticker| ticker.slot == slot)
+        {
+            return None;
+        }
+        Some((self.map.get(&pos)?, *self.generations.get(&pos)?))
+    }
     /// Register a `BlockCapabilityCache` validity flag to be cleared if the block entity at `pos`
     /// is added, replaced, removed, or cleared.
     pub fn register_capability_listener(
@@ -1898,6 +1917,34 @@ mod tests {
         b.insert(r, test_block());
         b.clear();
         assert!(b.boxes.is_empty());
+    }
+
+    #[test]
+    fn live_entity_returns_entry_and_generation_only_for_live_slot() {
+        let mut b = level();
+        let p = (3, 64, -2);
+        let mut s = std::collections::HashMap::from([(p, 1u32)]);
+        b.insert(p, hopper());
+        let tickers = b.tickers(|pos| s.get(&pos).copied().unwrap_or(0));
+        assert_eq!(tickers.len(), 1);
+        let slot = tickers[0];
+        let expected_gen = b.generation(&p).unwrap();
+        let (entity, generation) = b.live_entity(slot).expect("live ticker returns entry");
+        assert!(matches!(entity, BlockEntity::Chest(items) if items.len() == 5));
+        assert_eq!(generation, expected_gen);
+        // Removing and re-inserting allocates a new slot and generation; the old slot is stale.
+        b.remove(&p);
+        assert!(b.live_entity(slot).is_none());
+        b.insert(p, hopper());
+        let new_tickers = b.tickers(|pos| s.get(&pos).copied().unwrap_or(0));
+        assert_eq!(new_tickers.len(), 1);
+        assert!(b.live_entity(slot).is_none());
+        let (_, new_gen) = b.live_entity(new_tickers[0]).expect("new slot is live");
+        assert_ne!(new_gen, expected_gen);
+        // Removed entity is no longer live.
+        s.remove(&p);
+        b.remove(&p);
+        assert!(b.live_entity(new_tickers[0]).is_none());
     }
 
     #[test]

@@ -11,11 +11,19 @@ use mod_api::{
     SpecialModelCollector, SpecialModelGeometry, SpecialModelQuad, SpecialModelSubmitOptions,
     SpecialModelTints,
 };
+use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Factory producing the initial [`AnimationController`]s for each animated instance.
 pub type ControllerFactory = Arc<dyn Fn() -> Vec<AnimationController> + Send + Sync>;
+
+fn resolve_runtime(runtime: &Option<Arc<crate::GeckoLibRuntime>>) -> &crate::GeckoLibRuntime {
+    match runtime {
+        Some(rt) => rt,
+        None => crate::runtime(),
+    }
+}
 
 /// Submit a posed [`BakedGeoModel`] to Sunrise's [`BlockEntityDrawContext`] (used by
 /// `GeoEntityRenderer`, `GeoBlockRenderer`, and `GeoArmorRenderer`).
@@ -424,24 +432,40 @@ pub struct GeoEntityRenderer {
     animation_set_id: Option<String>,
     default_animation: Option<String>,
     controller_factory: Option<ControllerFactory>,
+    animatable: Option<Arc<dyn Any + Send + Sync>>,
     instances: Arc<AnimatableInstanceCache>,
+    runtime: Option<Arc<crate::GeckoLibRuntime>>,
     tint_rgb: u32,
 }
 
 impl GeoEntityRenderer {
     /// Create a GeckoLib entity renderer referencing a model in [`crate::GeckoLibCache`].
     pub fn new(model_id: impl Into<String>, texture_sprite: impl Into<String>) -> Self {
+        Self::new_with_runtime(None, model_id, texture_sprite)
+    }
+
+    fn new_with_runtime(
+        runtime: Option<Arc<crate::GeckoLibRuntime>>,
+        model_id: impl Into<String>,
+        texture_sprite: impl Into<String>,
+    ) -> Self {
         let instances = Arc::new(AnimatableInstanceCache::new());
-        crate::runtime().register_instance_cache(&instances);
+        resolve_runtime(&runtime).register_instance_cache(&instances);
         Self {
             model_id: model_id.into(),
             texture_sprite: texture_sprite.into(),
             animation_set_id: None,
             default_animation: None,
             controller_factory: None,
+            animatable: None,
             instances,
+            runtime,
             tint_rgb: 0x00FF_FFFF,
         }
+    }
+
+    fn rt(&self) -> &crate::GeckoLibRuntime {
+        resolve_runtime(&self.runtime)
     }
 
     /// Attach an animation set and default looping animation name from [`crate::GeckoLibCache`].
@@ -466,6 +490,14 @@ impl GeoEntityRenderer {
         self
     }
 
+    /// Attach the animatable this renderer animates, so controller state handlers and keyframe
+    /// handlers read it through [`AnimationTest::animatable`](crate::AnimationTest::animatable)
+    /// and [`GeoRenderState::animatable`].
+    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+        self.animatable = Some(animatable);
+        self
+    }
+
     /// Set the RGB tint multiplier (default white `0xFFFFFF`).
     pub fn with_tint(mut self, tint_rgb: u32) -> Self {
         self.tint_rgb = tint_rgb;
@@ -483,7 +515,7 @@ impl GeoEntityRenderer {
             let geo_state = if let Some(existing) = entity.render_data(&geo_render_state_key()) {
                 existing
             } else {
-                owned_state = build_entity_geo_render_state(entity);
+                owned_state = build_entity_geo_render_state(entity, self.animatable.as_ref());
                 &owned_state
             };
             let is_moving = entity
@@ -491,6 +523,7 @@ impl GeoEntityRenderer {
                 .is_some_and(|l| l.walk_animation_speed > 0.015);
             return drive_instance_controllers(
                 DriveControllersArgs {
+                    rt: self.rt(),
                     model,
                     instances: &self.instances,
                     instance_id: i64::from(entity.id),
@@ -502,13 +535,14 @@ impl GeoEntityRenderer {
                     geo_state,
                 },
                 |mgr| {
-                    crate::runtime()
+                    self.rt()
                         .triggers()
                         .drain_entity_matching(entity.id, mgr, age);
                 },
             );
         }
         pose_looping_animation(
+            self.rt(),
             model,
             self.animation_set_id.as_deref(),
             self.default_animation.as_deref(),
@@ -517,9 +551,15 @@ impl GeoEntityRenderer {
     }
 }
 
-fn build_entity_geo_render_state(entity: &mod_api::EntityRenderState) -> GeoRenderState {
+fn build_entity_geo_render_state(
+    entity: &mod_api::EntityRenderState,
+    animatable: Option<&Arc<dyn Any + Send + Sync>>,
+) -> GeoRenderState {
     let age = f64::from(entity.age);
     let mut state = GeoRenderState::new(age, entity.partial, 0);
+    if let Some(animatable) = animatable {
+        state.set_animatable(Arc::clone(animatable));
+    }
     state.add_data(DataTickets::TICK, age);
     state.add_data(DataTickets::ENTITY_YAW, entity.yaw);
     state.add_data(DataTickets::ENTITY_PITCH, entity.pitch);
@@ -535,6 +575,7 @@ fn build_entity_geo_render_state(entity: &mod_api::EntityRenderState) -> GeoRend
 }
 
 struct DriveControllersArgs<'a> {
+    rt: &'a crate::GeckoLibRuntime,
     model: &'a BakedGeoModel,
     instances: &'a AnimatableInstanceCache,
     instance_id: i64,
@@ -552,7 +593,7 @@ where
 {
     let anims = args
         .animation_set_id
-        .and_then(|id| crate::runtime().cache().get_animations(id));
+        .and_then(|id| args.rt.cache().get_animations(id));
     let mgr_arc = args.instances.manager_for(args.instance_id, |mgr| {
         for c in (args.factory)() {
             mgr.add_controller(c);
@@ -587,13 +628,14 @@ where
 }
 
 fn pose_looping_animation(
+    rt: &crate::GeckoLibRuntime,
     model: &BakedGeoModel,
     animation_set_id: Option<&str>,
     animation_name: Option<&str>,
     age_ticks: f64,
 ) -> BoneSnapshots {
     if let (Some(set_id), Some(anim_name)) = (animation_set_id, animation_name)
-        && let Some(anims) = crate::runtime().cache().get_animations(set_id)
+        && let Some(anims) = rt.cache().get_animations(set_id)
         && let Some(anim) = anims.get(anim_name)
     {
         let age_seconds = age_ticks / 20.0;
@@ -633,7 +675,7 @@ impl mod_api::EntityRenderer for GeoEntityRenderer {
         entity: &mod_api::EntityRenderState,
         draw: &mut dyn BlockEntityDrawContext,
     ) -> Result<(), String> {
-        let Some(model) = crate::runtime().cache().get_model(&self.model_id) else {
+        let Some(model) = self.rt().cache().get_model(&self.model_id) else {
             return Ok(());
         };
         let snapshots = self.pose_for_entity(&model, entity);
@@ -658,23 +700,39 @@ pub struct GeoBlockRenderer {
     animation_set_id: Option<String>,
     default_animation: Option<String>,
     controller_factory: Option<ControllerFactory>,
+    animatable: Option<Arc<dyn Any + Send + Sync>>,
     instances: Arc<AnimatableInstanceCache>,
+    runtime: Option<Arc<crate::GeckoLibRuntime>>,
     tint_rgb: u32,
 }
 
 impl GeoBlockRenderer {
     pub fn new(model_id: impl Into<String>, texture_sprite: impl Into<String>) -> Self {
+        Self::new_with_runtime(None, model_id, texture_sprite)
+    }
+
+    fn new_with_runtime(
+        runtime: Option<Arc<crate::GeckoLibRuntime>>,
+        model_id: impl Into<String>,
+        texture_sprite: impl Into<String>,
+    ) -> Self {
         let instances = Arc::new(AnimatableInstanceCache::new());
-        crate::runtime().register_instance_cache(&instances);
+        resolve_runtime(&runtime).register_instance_cache(&instances);
         Self {
             model_id: model_id.into(),
             texture_sprite: texture_sprite.into(),
             animation_set_id: None,
             default_animation: None,
             controller_factory: None,
+            animatable: None,
             instances,
+            runtime,
             tint_rgb: 0x00FF_FFFF,
         }
+    }
+
+    fn rt(&self) -> &crate::GeckoLibRuntime {
+        resolve_runtime(&self.runtime)
     }
 
     pub fn with_animation(
@@ -698,6 +756,14 @@ impl GeoBlockRenderer {
         self
     }
 
+    /// Attach the animatable this renderer animates, so controller state handlers and keyframe
+    /// handlers read it through [`AnimationTest::animatable`](crate::AnimationTest::animatable)
+    /// and [`GeoRenderState::animatable`].
+    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+        self.animatable = Some(animatable);
+        self
+    }
+
     /// Pose and submit the animated block entity model into `draw`.
     pub fn submit(&self, age_ticks: f64, partial_tick: f32, draw: &mut dyn BlockEntityDrawContext) {
         self.submit_at([0, 0, 0], age_ticks, partial_tick, draw);
@@ -712,11 +778,14 @@ impl GeoBlockRenderer {
         partial_tick: f32,
         draw: &mut dyn BlockEntityDrawContext,
     ) {
-        let Some(model) = crate::runtime().cache().get_model(&self.model_id) else {
+        let Some(model) = self.rt().cache().get_model(&self.model_id) else {
             return;
         };
         let snapshots = if let Some(factory) = &self.controller_factory {
             let mut geo_state = GeoRenderState::new(age_ticks, partial_tick, 0);
+            if let Some(animatable) = &self.animatable {
+                geo_state.set_animatable(Arc::clone(animatable));
+            }
             geo_state.add_data(DataTickets::TICK, age_ticks);
             geo_state.add_data(
                 DataTickets::POSITION,
@@ -724,6 +793,7 @@ impl GeoBlockRenderer {
             );
             drive_instance_controllers(
                 DriveControllersArgs {
+                    rt: self.rt(),
                     model: &model,
                     instances: &self.instances,
                     instance_id: pack_block_pos(pos),
@@ -735,13 +805,12 @@ impl GeoBlockRenderer {
                     geo_state: &geo_state,
                 },
                 |mgr| {
-                    crate::runtime()
-                        .triggers()
-                        .drain_block_entity(pos, mgr, age_ticks);
+                    self.rt().triggers().drain_block_entity(pos, mgr, age_ticks);
                 },
             )
         } else {
             pose_looping_animation(
+                self.rt(),
                 &model,
                 self.animation_set_id.as_deref(),
                 self.default_animation.as_deref(),
@@ -777,7 +846,9 @@ pub struct GeoItemRenderer {
     default_animation: Option<String>,
     syncable_id: Option<String>,
     controller_factory: Option<ControllerFactory>,
+    animatable: Option<Arc<dyn Any + Send + Sync>>,
     instances: Arc<AnimatableInstanceCache>,
+    runtime: Option<Arc<crate::GeckoLibRuntime>>,
 }
 
 impl GeoItemRenderer {
@@ -799,8 +870,14 @@ impl GeoItemRenderer {
             default_animation,
             syncable_id: None,
             controller_factory: None,
+            animatable: None,
             instances,
+            runtime: None,
         })
+    }
+
+    fn rt(&self) -> &crate::GeckoLibRuntime {
+        resolve_runtime(&self.runtime)
     }
 
     /// Set the singleton syncable ID used to match [`crate::network::SingletonAnimTriggerPayload`]s.
@@ -819,6 +896,14 @@ impl GeoItemRenderer {
         self
     }
 
+    /// Attach the animatable this renderer animates, so controller state handlers and keyframe
+    /// handlers read it through [`AnimationTest::animatable`](crate::AnimationTest::animatable)
+    /// and [`GeoRenderState::animatable`].
+    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+        self.animatable = Some(animatable);
+        self
+    }
+
     fn pose_for_stack(
         &self,
         argument: &(Option<i64>, Option<mod_api::EntityRef>),
@@ -831,9 +916,13 @@ impl GeoItemRenderer {
             .unwrap_or(0);
         if let Some(factory) = &self.controller_factory {
             let mut geo_state = GeoRenderState::new(age, partial_tick, 0);
+            if let Some(animatable) = &self.animatable {
+                geo_state.set_animatable(Arc::clone(animatable));
+            }
             geo_state.add_data(DataTickets::TICK, age);
             return drive_instance_controllers(
                 DriveControllersArgs {
+                    rt: self.rt(),
                     model: &self.model,
                     instances: &self.instances,
                     instance_id,
@@ -846,7 +935,7 @@ impl GeoItemRenderer {
                 },
                 |mgr| {
                     if let Some(sync_id) = &self.syncable_id {
-                        crate::runtime()
+                        self.rt()
                             .triggers()
                             .drain_singleton(sync_id, instance_id, mgr, age);
                     }
@@ -854,6 +943,7 @@ impl GeoItemRenderer {
             );
         }
         pose_looping_animation(
+            self.rt(),
             &self.model,
             self.animation_set_id.as_deref(),
             self.default_animation.as_deref(),
@@ -944,7 +1034,10 @@ impl mod_api::Component for EquippableComponent {
 /// Resolve the effective `minecraft:equippable` component for `stack`: explicit removal
 /// (`!minecraft:equippable`) yields `None`, explicit patch override wins, otherwise falls back
 /// to the item's default component cached on `default_components_bound`.
-fn effective_equippable(stack: &mod_api::ItemStack) -> Option<EquippableData> {
+fn effective_equippable(
+    rt: &crate::GeckoLibRuntime,
+    stack: &mod_api::ItemStack,
+) -> Option<EquippableData> {
     use mod_api::Component;
     if let Some(components) = stack.components() {
         let patch = components.as_nbt();
@@ -955,15 +1048,19 @@ fn effective_equippable(stack: &mod_api::ItemStack) -> Option<EquippableData> {
             return EquippableComponent.decode(tag);
         }
     }
-    crate::runtime().default_equippable(stack.item())
+    rt.default_equippable(stack.item())
 }
 
 /// Vanilla `HumanoidArmorLayer.shouldRender(equippable, slot)` gate mirrored by GeckoLib's
 /// `GeoArmorRenderer.StackForRender.find`: requires effective `minecraft:equippable` (item
 /// default plus patch) with a matching equipment slot name (`head`/`chest`/`legs`/`feet`) and
 /// a non-empty `asset_id`.
-fn slot_matches_equippable(stack: &mod_api::ItemStack, slot: ArmorLayerSlot) -> bool {
-    let Some(eq) = effective_equippable(stack) else {
+fn slot_matches_equippable(
+    rt: &crate::GeckoLibRuntime,
+    stack: &mod_api::ItemStack,
+    slot: ArmorLayerSlot,
+) -> bool {
+    let Some(eq) = effective_equippable(rt, stack) else {
         return false;
     };
     let expected = match slot {
@@ -1005,20 +1102,37 @@ pub struct GeoArmorLayer {
     animation_set_id: Option<String>,
     default_animation: Option<String>,
     controller_factory: Option<ControllerFactory>,
+    animatable: Option<Arc<dyn Any + Send + Sync>>,
     instances: Arc<AnimatableInstanceCache>,
+    runtime: Option<Arc<crate::GeckoLibRuntime>>,
     tint_rgb: u32,
 }
 
 impl GeoArmorLayer {
+    /// The layer's item default `minecraft:equippable` is read when item defaults are bound
+    /// (`default_components_bound`), so build the layer in a setup hook such as
+    /// `register_entity_layers`; one built after the last bind draws the stock armour until the
+    /// next bind (a resource reload).
     pub fn new(
         slot: ArmorLayerSlot,
         item: mod_api::ItemKey,
         model_id: impl Into<String>,
         texture_sprite: impl Into<String>,
     ) -> Self {
+        Self::new_with_runtime(None, slot, item, model_id, texture_sprite)
+    }
+
+    fn new_with_runtime(
+        runtime: Option<Arc<crate::GeckoLibRuntime>>,
+        slot: ArmorLayerSlot,
+        item: mod_api::ItemKey,
+        model_id: impl Into<String>,
+        texture_sprite: impl Into<String>,
+    ) -> Self {
         let instances = Arc::new(AnimatableInstanceCache::new());
-        crate::runtime().register_instance_cache(&instances);
-        crate::runtime().register_armor_item(item);
+        let rt = resolve_runtime(&runtime);
+        rt.register_instance_cache(&instances);
+        rt.register_armor_item(item);
         Self {
             slot,
             item,
@@ -1027,9 +1141,15 @@ impl GeoArmorLayer {
             animation_set_id: None,
             default_animation: None,
             controller_factory: None,
+            animatable: None,
             instances,
+            runtime,
             tint_rgb: 0x00FF_FFFF,
         }
+    }
+
+    fn rt(&self) -> &crate::GeckoLibRuntime {
+        resolve_runtime(&self.runtime)
     }
 
     pub fn with_animation(
@@ -1054,6 +1174,14 @@ impl GeoArmorLayer {
         self
     }
 
+    /// Attach the animatable this renderer animates, so controller state handlers and keyframe
+    /// handlers read it through [`AnimationTest::animatable`](crate::AnimationTest::animatable)
+    /// and [`GeoRenderState::animatable`].
+    pub fn with_animatable<A: Send + Sync + 'static>(mut self, animatable: Arc<A>) -> Self {
+        self.animatable = Some(animatable);
+        self
+    }
+
     pub fn with_tint(mut self, tint_rgb: u32) -> Self {
         self.tint_rgb = tint_rgb;
         self
@@ -1071,11 +1199,11 @@ impl mod_api::EntityRenderLayer for GeoArmorLayer {
         let Some(worn) = entity.worn_equipment(self.slot) else {
             return Ok(());
         };
-        if worn.item() != self.item || !slot_matches_equippable(worn, self.slot) {
+        if worn.item() != self.item || !slot_matches_equippable(self.rt(), worn, self.slot) {
             draw_stock_fallback(self.slot, stock);
             return Ok(());
         }
-        let Some(geo_model) = crate::runtime().cache().get_model(&self.model_id) else {
+        let Some(geo_model) = self.rt().cache().get_model(&self.model_id) else {
             draw_stock_fallback(self.slot, stock);
             return Ok(());
         };
@@ -1084,12 +1212,13 @@ impl mod_api::EntityRenderLayer for GeoArmorLayer {
             let instance_id = worn
                 .get(&crate::StackAnimatableIdComponent)
                 .unwrap_or_else(|| i64::from(entity.id));
-            let geo_state = build_entity_geo_render_state(entity);
+            let geo_state = build_entity_geo_render_state(entity, self.animatable.as_ref());
             let is_moving = entity
                 .living
                 .is_some_and(|l| l.walk_animation_speed > 0.015);
             drive_instance_controllers(
                 DriveControllersArgs {
+                    rt: self.rt(),
                     model: &geo_model,
                     instances: &self.instances,
                     instance_id,
@@ -1101,13 +1230,14 @@ impl mod_api::EntityRenderLayer for GeoArmorLayer {
                     geo_state: &geo_state,
                 },
                 |mgr| {
-                    crate::runtime()
+                    self.rt()
                         .triggers()
                         .drain_entity_matching(entity.id, mgr, age);
                 },
             )
         } else {
             pose_looping_animation(
+                self.rt(),
                 &geo_model,
                 self.animation_set_id.as_deref(),
                 self.default_animation.as_deref(),
@@ -1162,13 +1292,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(anims.get("flap").unwrap().length, f64::MAX);
-        crate::runtime()
-            .cache()
+        let rt = crate::GeckoLibRuntime::new();
+        rt.cache()
             .insert_animations("test:molang_flap", Arc::new(anims));
 
         // 5 ticks = 0.25s -> sin(90 deg) * 90 deg = +90 deg (+PI/2 rad).
         let at_quarter =
-            pose_looping_animation(&model, Some("test:molang_flap"), Some("flap"), 5.0);
+            pose_looping_animation(&rt, &model, Some("test:molang_flap"), Some("flap"), 5.0);
         let z_quarter = at_quarter.get("wing").unwrap().rotation.z;
         assert!(
             (z_quarter - std::f32::consts::FRAC_PI_2).abs() < 1e-4,
@@ -1177,7 +1307,7 @@ mod tests {
 
         // 15 ticks = 0.75s -> sin(270 deg) * 90 deg = -90 deg (-PI/2 rad).
         let at_three_quarters =
-            pose_looping_animation(&model, Some("test:molang_flap"), Some("flap"), 15.0);
+            pose_looping_animation(&rt, &model, Some("test:molang_flap"), Some("flap"), 15.0);
         let z_three_quarters = at_three_quarters.get("wing").unwrap().rotation.z;
         assert!(
             (z_three_quarters + std::f32::consts::FRAC_PI_2).abs() < 1e-4,
@@ -1212,11 +1342,12 @@ mod tests {
             }"#,
         )
         .unwrap();
-        crate::runtime()
-            .cache()
+        let rt = crate::GeckoLibRuntime::new();
+        rt.cache()
             .insert_animations("test:negate_x", Arc::new(anims));
 
-        let snapshots = pose_looping_animation(&model, Some("test:negate_x"), Some("shift"), 5.0);
+        let snapshots =
+            pose_looping_animation(&rt, &model, Some("test:negate_x"), Some("shift"), 5.0);
         let bone = model.get_bone("arm").unwrap();
         let snap = snapshots.get("arm").unwrap();
 
@@ -1269,24 +1400,29 @@ mod tests {
             }"#,
         )
         .unwrap();
-        crate::runtime()
-            .cache()
+        let rt = Arc::new(crate::GeckoLibRuntime::new());
+        rt.cache()
             .insert_animations("test:ctrl_set", Arc::new(anims));
 
-        let renderer = GeoEntityRenderer::new("test:ctrl_model", "minecraft:block/stone")
-            .with_controllers("test:ctrl_set", || {
-                vec![
-                    AnimationController::new("main", 0, |test| {
-                        test.set_and_continue(RawAnimation::begin().then_loop("idle"))
-                    })
-                    .triggerable_anim("strike", RawAnimation::begin().then_play("strike")),
-                ]
-            });
+        let renderer = GeoEntityRenderer::new_with_runtime(
+            Some(Arc::clone(&rt)),
+            "test:ctrl_model",
+            "minecraft:block/stone",
+        )
+        .with_controllers("test:ctrl_set", || {
+            vec![
+                AnimationController::new("main", 0, |test| {
+                    test.set_and_continue(RawAnimation::begin().then_loop("idle"))
+                })
+                .triggerable_anim("strike", RawAnimation::begin().then_play("strike")),
+            ]
+        });
 
         let factory = renderer.controller_factory.as_ref().unwrap();
         let geo0 = GeoRenderState::new(0.0, 0.0, 0);
         let s0 = drive_instance_controllers(
             DriveControllersArgs {
+                rt: &rt,
                 model: &model,
                 instances: &renderer.instances,
                 instance_id: 77,
@@ -1297,11 +1433,12 @@ mod tests {
                 is_moving: false,
                 geo_state: &geo0,
             },
-            |mgr| crate::runtime().triggers().drain_entity(77, mgr, 0.0),
+            |mgr| rt.triggers().drain_entity(77, mgr, 0.0),
         );
         let geo1 = GeoRenderState::new(10.0, 0.0, 0);
         let s1 = drive_instance_controllers(
             DriveControllersArgs {
+                rt: &rt,
                 model: &model,
                 instances: &renderer.instances,
                 instance_id: 77,
@@ -1312,7 +1449,7 @@ mod tests {
                 is_moving: false,
                 geo_state: &geo1,
             },
-            |mgr| crate::runtime().triggers().drain_entity(77, mgr, 10.0),
+            |mgr| rt.triggers().drain_entity(77, mgr, 10.0),
         );
         assert!(
             s1.get("wing").unwrap().translation.x > s0.get("wing").unwrap().translation.x + 1.0,
@@ -1322,7 +1459,7 @@ mod tests {
         );
 
         // Queue a synced trigger payload for entity 77 and verify next frame plays "strike".
-        crate::runtime().triggers().push_entity(
+        rt.triggers().push_entity(
             77,
             crate::network::PendingAnimCommand::Trigger {
                 controller_name: Some("main".into()),
@@ -1332,6 +1469,7 @@ mod tests {
         let geo2 = GeoRenderState::new(11.0, 0.0, 0);
         let s2 = drive_instance_controllers(
             DriveControllersArgs {
+                rt: &rt,
                 model: &model,
                 instances: &renderer.instances,
                 instance_id: 77,
@@ -1342,7 +1480,7 @@ mod tests {
                 is_moving: false,
                 geo_state: &geo2,
             },
-            |mgr| crate::runtime().triggers().drain_entity(77, mgr, 11.0),
+            |mgr| rt.triggers().drain_entity(77, mgr, 11.0),
         );
         assert!(
             (s2.get("wing").unwrap().translation.y - 16.0).abs() < 1e-3,
@@ -1378,8 +1516,8 @@ mod tests {
             }"#,
         )
         .unwrap();
-        crate::runtime()
-            .cache()
+        let rt = Arc::new(crate::GeckoLibRuntime::new());
+        rt.cache()
             .insert_animations("test:wand_anims", Arc::new(anims));
 
         let renderer = GeoItemRenderer {
@@ -1396,11 +1534,13 @@ mod tests {
                         .triggerable_anim("cast", RawAnimation::begin().then_play("cast")),
                 ]
             })),
+            animatable: None,
             instances: Arc::new(AnimatableInstanceCache::new()),
+            runtime: Some(Arc::clone(&rt)),
         };
 
         // Trigger only stack #101, not stack #202.
-        crate::runtime().triggers().push_singleton(
+        rt.triggers().push_singleton(
             "mymod:wand".into(),
             101,
             crate::network::PendingAnimCommand::Trigger {
@@ -1480,13 +1620,14 @@ mod tests {
             }"#,
         )
         .unwrap();
-        crate::runtime()
-            .cache()
+        let rt = Arc::new(crate::GeckoLibRuntime::new());
+        rt.cache()
             .insert_model("mymod:armor/dragon_armor", Arc::new(armor_model));
 
         let dragon_chest = mod_api::__private::parts_installation::item_key(42);
         let iron_chest = mod_api::__private::parts_installation::item_key(7);
-        let layer = GeoArmorLayer::new(
+        let layer = GeoArmorLayer::new_with_runtime(
+            Some(Arc::clone(&rt)),
             ArmorLayerSlot::Chest,
             dragon_chest,
             "mymod:armor/dragon_armor",
@@ -1622,13 +1763,14 @@ mod tests {
         //    (not patched by hand onto the ItemStack): once defaults are bound, the plain stack
         //    draws GeckoLib armour, and an explicit `!minecraft:equippable` removal suppresses it.
         let vanilla_chest = mod_api::__private::parts_installation::item_key(99);
-        let vanilla_layer = GeoArmorLayer::new(
+        let vanilla_layer = GeoArmorLayer::new_with_runtime(
+            Some(Arc::clone(&rt)),
             ArmorLayerSlot::Chest,
             vanilla_chest,
             "mymod:armor/dragon_armor",
             "mymod:armor/dragon_armor",
         );
-        crate::runtime().refresh_armor_defaults_with(|item| {
+        rt.refresh_armor_defaults_with(|item| {
             (item == vanilla_chest).then(|| {
                 use mod_api::Component;
                 EquippableComponent.encode(EquippableData {
@@ -1742,20 +1884,24 @@ mod tests {
             }"#,
         )
         .unwrap();
-        crate::runtime()
-            .cache()
+        let rt = Arc::new(crate::GeckoLibRuntime::new());
+        rt.cache()
             .insert_model("mymod:armor/multi", Arc::new(model));
-        crate::runtime()
-            .cache()
+        rt.cache()
             .insert_animations("mymod:armor/multi_anims", Arc::new(anims));
 
-        let entity_renderer = GeoEntityRenderer::new("mymod:armor/multi", "mymod:armor/multi")
-            .with_controllers("mymod:armor/multi_anims", || {
-                vec![AnimationController::new("body_ctrl", 0, |_| {
-                    PlayState::Stop
-                })]
-            });
-        let head_layer = GeoArmorLayer::new(
+        let entity_renderer = GeoEntityRenderer::new_with_runtime(
+            Some(Arc::clone(&rt)),
+            "mymod:armor/multi",
+            "mymod:armor/multi",
+        )
+        .with_controllers("mymod:armor/multi_anims", || {
+            vec![AnimationController::new("body_ctrl", 0, |_| {
+                PlayState::Stop
+            })]
+        });
+        let head_layer = GeoArmorLayer::new_with_runtime(
+            Some(Arc::clone(&rt)),
             ArmorLayerSlot::Head,
             head_item,
             "mymod:armor/multi",
@@ -1767,7 +1913,8 @@ mod tests {
                     .triggerable_anim("glow", RawAnimation::begin().then_play("glow")),
             ]
         });
-        let chest_layer = GeoArmorLayer::new(
+        let chest_layer = GeoArmorLayer::new_with_runtime(
+            Some(Arc::clone(&rt)),
             ArmorLayerSlot::Chest,
             chest_item,
             "mymod:armor/multi",
@@ -1823,7 +1970,7 @@ mod tests {
 
         // 1a. Named trigger for "chest_ctrl" passes through GeoEntityRenderer and head_layer
         //     untouched and drives chest_layer.
-        crate::runtime().triggers().push_entity(
+        rt.triggers().push_entity(
             777,
             crate::network::PendingAnimCommand::Trigger {
                 controller_name: Some("chest_ctrl".into()),
@@ -1850,14 +1997,14 @@ mod tests {
         //     triggerable animation on the same tick, and unowned named commands are dropped on
         //     the next tick instead of queuing forever.
         let state_b = make_state_at(12.0);
-        crate::runtime().triggers().push_entity(
+        rt.triggers().push_entity(
             777,
             crate::network::PendingAnimCommand::Trigger {
                 controller_name: None,
                 anim_name: "glow".into(),
             },
         );
-        crate::runtime().triggers().push_entity(
+        rt.triggers().push_entity(
             777,
             crate::network::PendingAnimCommand::Trigger {
                 controller_name: Some("nonexistent_ctrl".into()),
@@ -1888,7 +2035,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            crate::runtime().triggers().pending_entity_count(777),
+            rt.triggers().pending_entity_count(777),
             0,
             "expired broadcast and unowned named commands must be dropped on the next tick"
         );
@@ -1916,5 +2063,197 @@ mod tests {
             mgr.add_controller(AnimationController::new("ok", 0, |_| PlayState::Stop));
         });
         assert!(recovered.lock().unwrap().has_controller("ok"));
+    }
+
+    #[test]
+    fn shipped_renderers_expose_animatable_to_controllers_and_keyframe_handlers() {
+        use crate::RawAnimation;
+        use mod_api::{EntityRenderLayer, StockLayer, StockLayerDraw};
+        use std::sync::Mutex;
+
+        struct TestAnim {
+            tag: &'static str,
+        }
+        struct NoopDraw;
+        impl BlockEntityDrawContext for NoopDraw {
+            fn push(&mut self) {}
+            fn pop(&mut self) {}
+            fn translate(&mut self, _: [f32; 3]) {}
+            fn rotate_about(&mut self, _: [f32; 3], _: f32, _: [f32; 3]) {}
+            fn scale(&mut self, _: [f32; 3]) {}
+            fn quad(&mut self, _: &str, _: [[f32; 3]; 4], _: [f32; 4], _: u32) -> bool {
+                true
+            }
+        }
+        struct NoopStock;
+        impl StockLayerDraw for NoopStock {
+            fn draw_stock_layer(&mut self, _: StockLayer) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let model = Arc::new(
+            parse_geometry_json(
+                r#"{
+                  "format_version": "1.12.0",
+                  "minecraft:geometry": [{
+                    "description": { "identifier": "geometry.anim_probe" },
+                    "bones": [
+                      { "name": "root", "pivot": [0, 0, 0], "cubes": [] },
+                      { "name": "armorBody", "pivot": [0, 24, 0], "cubes": [] }
+                    ]
+                  }]
+                }"#,
+            )
+            .unwrap(),
+        );
+        let anims = parse_animations_json(
+            r#"{
+              "format_version": "1.8.0",
+              "animations": {
+                "ping": {
+                  "animation_length": 1.0,
+                  "bones": { "root": { "position": [0, 1, 0] } },
+                  "timeline": { "0.25": "ding" }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        let rt = Arc::new(crate::GeckoLibRuntime::new());
+        rt.cache()
+            .insert_model("mymod:anim_probe", Arc::clone(&model));
+        rt.cache()
+            .insert_animations("mymod:anim_probe_anims", Arc::new(anims));
+
+        let seen_state: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_kf: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let make_factory = || {
+            let s = Arc::clone(&seen_state);
+            let k = Arc::clone(&seen_kf);
+            move || {
+                let s2 = Arc::clone(&s);
+                let k2 = Arc::clone(&k);
+                vec![
+                    AnimationController::new("probe", 0, move |test| {
+                        if let Some(a) = test.animatable::<TestAnim>() {
+                            s2.lock().unwrap().push(a.tag);
+                        }
+                        test.set_and_continue(RawAnimation::begin().then_play("ping"))
+                    })
+                    .with_custom_instruction_keyframe_handler(
+                        move |data, state| {
+                            if let Some(a) = state.animatable::<TestAnim>() {
+                                k2.lock().unwrap().push((a.tag, data.instructions.clone()));
+                            }
+                        },
+                    ),
+                ]
+            }
+        };
+
+        // 1. GeoEntityRenderer (advance from tick 0 -> 10 to cross the 0.25s keyframe).
+        let entity_renderer = GeoEntityRenderer::new_with_runtime(
+            Some(Arc::clone(&rt)),
+            "mymod:anim_probe",
+            "mymod:anim_probe",
+        )
+        .with_controllers("mymod:anim_probe_anims", make_factory())
+        .with_animatable(Arc::new(TestAnim { tag: "entity" }));
+        let chest_item = mod_api::__private::parts_installation::item_key(88);
+        let mut chest_stack = mod_api::ItemStack::of(chest_item);
+        chest_stack
+            .set(
+                &EquippableComponent,
+                EquippableData {
+                    slot: "chest".to_owned(),
+                    asset_id: Some("mymod:probe".to_owned()),
+                },
+            )
+            .unwrap();
+        let make_entity = |age: f32| -> mod_api::EntityRenderState {
+            mod_api::__private::built::EntityRenderState {
+                id: 901,
+                partial: 0.0,
+                age,
+                yaw: 0.0,
+                pitch: 0.0,
+                position: [0.0; 3],
+                size: [0.6, 1.8],
+                eye_height: 1.62,
+                distance_to_camera_sq: 1.0,
+                living: None,
+                tnt_fuse: None,
+                orb_value: None,
+                painting: None,
+                item_frame: None,
+                attachments: None,
+                equipment: Some(Box::new([None, Some(chest_stack.clone()), None, None])),
+            }
+            .into()
+        };
+        mod_api::EntityRenderer::submit(&entity_renderer, &make_entity(0.0), &mut NoopDraw)
+            .unwrap();
+        mod_api::EntityRenderer::submit(&entity_renderer, &make_entity(10.0), &mut NoopDraw)
+            .unwrap();
+
+        // 2. GeoBlockRenderer.
+        let block_renderer = GeoBlockRenderer::new_with_runtime(
+            Some(Arc::clone(&rt)),
+            "mymod:anim_probe",
+            "mymod:anim_probe",
+        )
+        .with_controllers("mymod:anim_probe_anims", make_factory())
+        .with_animatable(Arc::new(TestAnim { tag: "block" }));
+        block_renderer.submit_at([1, 2, 3], 0.0, 0.0, &mut NoopDraw);
+        block_renderer.submit_at([1, 2, 3], 10.0, 0.0, &mut NoopDraw);
+
+        // 3. GeoItemRenderer.
+        let item_renderer = GeoItemRenderer {
+            model: Arc::clone(&model),
+            baked: BakedSpecialGeoModel {
+                bone_geometries: HashMap::new(),
+            },
+            animation_set_id: Some("mymod:anim_probe_anims".into()),
+            default_animation: None,
+            syncable_id: None,
+            controller_factory: Some(Arc::new(make_factory())),
+            animatable: None,
+            instances: Arc::new(AnimatableInstanceCache::new()),
+            runtime: Some(Arc::clone(&rt)),
+        }
+        .with_animatable(Arc::new(TestAnim { tag: "item" }));
+        item_renderer.pose_for_stack(&(Some(303), None), 0.0, 0.0);
+        item_renderer.pose_for_stack(&(Some(303), None), 10.0, 0.0);
+
+        // 4. GeoArmorLayer.
+        let armor_layer = GeoArmorLayer::new_with_runtime(
+            Some(Arc::clone(&rt)),
+            ArmorLayerSlot::Chest,
+            chest_item,
+            "mymod:anim_probe",
+            "mymod:anim_probe",
+        )
+        .with_controllers("mymod:anim_probe_anims", make_factory())
+        .with_animatable(Arc::new(TestAnim { tag: "armor" }));
+        armor_layer
+            .submit(&make_entity(0.0), None, &mut NoopDraw, &mut NoopStock)
+            .unwrap();
+        armor_layer
+            .submit(&make_entity(10.0), None, &mut NoopDraw, &mut NoopStock)
+            .unwrap();
+
+        let state_tags = seen_state.lock().unwrap().clone();
+        let kf_tags = seen_kf.lock().unwrap().clone();
+        for expected in ["entity", "block", "item", "armor"] {
+            assert!(
+                state_tags.contains(&expected),
+                "controller state handler must see animatable for {expected}, saw {state_tags:?}"
+            );
+            assert!(
+                kf_tags.contains(&(expected, "ding".to_owned())),
+                "keyframe handler must see animatable for {expected}, saw {kf_tags:?}"
+            );
+        }
     }
 }

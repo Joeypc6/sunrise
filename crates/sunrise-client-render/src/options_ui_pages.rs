@@ -584,7 +584,7 @@ mod tests {
             "test.binds"
         }
         fn title(&self) -> &'static str {
-            "sunrise.extras.header.inventory"
+            "sunrise.extras.header.chat"
         }
         fn place(&self) -> added::Place {
             added::Place::Extras
@@ -630,7 +630,7 @@ mod tests {
             "test.shifting"
         }
         fn title(&self) -> &'static str {
-            "sunrise.extras.header.inventory"
+            "sunrise.extras.header.chat"
         }
         fn place(&self) -> added::Place {
             added::Place::Extras

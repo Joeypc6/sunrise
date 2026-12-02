@@ -75,7 +75,7 @@ mod projection_tests {
             90.0,
         );
         mob.head_pitch = -12.0;
-        assert_eq!(mob.projected_position(), mob.position);
+        assert_eq!(mob.projected_position(), mob.core.position);
         assert_eq!(mob.projected_rotation(), Some([mob.yaw, mob.head_pitch]));
         assert_eq!(mob.projected_bounds(), Some(mob.bounds()));
 
@@ -92,7 +92,6 @@ mod projection_tests {
         let resources = sunrise_sim::motion::MotionResources::load(&root, &assets).unwrap();
         let mut player =
             sunrise_sim::motion::PlayerMotion::new(&resources, Vec3::new(1.0, 64.0, 2.0));
-        player.entity_id = 302;
         player.yaw = 75.0;
         player.pitch = -10.0;
         assert_eq!(player.projected_position(), player.position);

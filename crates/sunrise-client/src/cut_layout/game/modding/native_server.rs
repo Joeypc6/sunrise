@@ -44,11 +44,12 @@ pub(crate) mod tests {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id,
-            position: at,
+            core: sunrise_sim::entity_core::EntityCore::new(
+                id,
+                at,
+                sunrise_core::geometry::Vec3::ZERO,
+            ),
             previous: at,
-            velocity: sunrise_core::geometry::Vec3::ZERO,
             value: 3,
             age: 0,
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -642,7 +643,7 @@ pub(crate) mod fake_action_tests {
                 game.player_perform_action(player, interact),
                 Ok(ActionOutcome::Consumed)
             );
-            let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+            let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             // With no offers the menu never opens, and this test would say nothing.
             let offers = mob.extra.trade.as_ref().map_or(0, |t| t.offers.len());
             assert!(offers > 0, "a wandering trader has offers");
@@ -708,13 +709,13 @@ pub(crate) mod fake_action_tests {
                         .entities
                         .carts
                         .iter()
-                        .find(|c| c.id == id)
+                        .find(|c| c.core.id == id)
                         .map(|c| &c.items)
                         .or_else(|| {
                             game.entities
                                 .boats
                                 .iter()
-                                .find(|b| b.id == id)
+                                .find(|b| b.core.id == id)
                                 .map(|b| &b.items)
                         })
                         .unwrap();
@@ -815,7 +816,7 @@ pub(crate) mod fake_action_tests {
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == 6110)
+                .find(|c| c.core.id == 6110)
                 .unwrap()
                 .items;
             assert_eq!(
@@ -970,7 +971,7 @@ pub(crate) mod fake_action_tests {
             let item = game.entities.dropped.last().unwrap();
             assert_eq!(item.stack, ItemStack::new("test:missing", 1));
             assert_eq!(item.pickup_delay, 10);
-            assert_eq!((item.position.x, item.position.z), (0.5, 0.5));
+            assert_eq!((item.core.position.x, item.core.position.z), (0.5, 0.5));
         });
     }
     /// A join listener that keeps item entities out discards the returned stack as it would any
@@ -1432,6 +1433,57 @@ pub(crate) mod player_rule_tests {
                 g.info.text_filtering = false;
             });
             assert_eq!(a.text_filtering(&*game), Some(false));
+        });
+    }
+
+    /// The client's language, as its `ClientInformation` said, with `en_us` for a connectionless
+    /// acting player and `None` for a stale or unavailable player.
+    #[test]
+    #[ignore = "daily"]
+    fn language_is_what_the_clients_information_said() {
+        with_guests(|game| {
+            let (a, b) = (game.player(12).unwrap(), game.player(13).unwrap());
+            // Default `ClientInformation` language before any custom update.
+            assert_eq!(a.language(&*game), Some("en_us"));
+            assert_eq!(b.language(&*game), Some("en_us"));
+
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.info.language = "ja_jp".into();
+            });
+            assert_eq!(a.language(&*game), Some("ja_jp"));
+            assert_eq!(b.language(&*game), Some("en_us"));
+
+            // A later `ClientInformation` replaces it.
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.info.language = "de_de".into();
+            });
+            assert_eq!(a.language(&*game), Some("de_de"));
+
+            // A stale handle (wrong epoch or unknown identity) returns `None`.
+            let stale_epoch = mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(
+                    mod_api::WorldEpoch::new(a.entity().epoch().get().wrapping_add(1)),
+                    a.entity().id(),
+                ),
+                a.uuid(),
+            );
+            let unknown_id = mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(a.entity().epoch(), u32::MAX),
+                999,
+            );
+            assert_eq!(stale_epoch.language(&*game), None);
+            assert_eq!(unknown_id.language(&*game), None);
+
+            // An acting player with no connection falls back to `ClientInformation`'s default `en_us`,
+            // while a disconnected guest returns `None`.
+            game.server.lan = None;
+            assert_eq!(a.language(&*game), None);
+            game.server.lan_acting_uuid = Some(99);
+            game.server.lan_acting_entity = Some(20);
+            game.server.lan_acting_name = Some("Acting".into());
+            game.server.lan_acting_permission = Some(0);
+            let acting = game.native_acting_player().unwrap();
+            assert_eq!(acting.language(&*game), Some("en_us"));
         });
     }
 

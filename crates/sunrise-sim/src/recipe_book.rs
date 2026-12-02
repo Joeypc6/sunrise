@@ -362,6 +362,7 @@ impl Book {
                     height,
                     cells,
                     result,
+                    mirrored: _,
                 } => (
                     Display::Shaped {
                         width: *width,
@@ -863,7 +864,7 @@ fn ghost_of_entry(
 /// together, in the order of the first item for each value.
 fn fuel_ghost_stacks(items: &Items) -> Vec<ItemStack> {
     let mut groups: Vec<(String, Vec<ItemStack>)> = Vec::new();
-    for item in &items.registry_order {
+    for item in items.registry_order.iter() {
         let Some(fuel) = items.get(item).and_then(|i| i.fuel.as_ref()) else {
             continue;
         };

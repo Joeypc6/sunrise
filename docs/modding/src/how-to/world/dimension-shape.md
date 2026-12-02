@@ -10,6 +10,11 @@ without a backend or for an unissued slot. Copy the name only if you need to ret
 beyond the host borrow. On a client, `host.level(name)` gives the level it shows under
 the name the server calls it, whether or not that is a vanilla dimension.
 
+A hook that gives you a level host but no `LevelRef` (for example `pre_remove_side_effects`,
+whose event carries no dimension) answers the same key through `level.dimension()` for the
+level the view belongs to. It is `None` for a view with no dimension, such as the friction
+and hit hooks.
+
 ## Dimension shape
 
 `LevelRef::dimension_shape` reads the loaded server level's build range, logical height,

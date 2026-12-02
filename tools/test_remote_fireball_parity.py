@@ -95,7 +95,7 @@ def check_thrown(host, guest, out):
 
 def main():
     subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib', '-p', 'sunrise-ctl', '-p', 'sunrise-official',
-                    '--bin', 'sunrise-client', '--bin', 'sunrise-ctl', '--bin', 'sunrise-official'], cwd=lab.ROOT, check=True)
+                    '--bin', 'sunrise-client', '--bin', 'sunrise-ctl', '--bin', 'sunrise-official', *lab.VANILLA_GAME], cwd=lab.ROOT, check=True)
     lab.stage_builtins()
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--format-version', '1', '--no-deps'], cwd=lab.ROOT, text=True))

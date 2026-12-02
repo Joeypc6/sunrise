@@ -1947,7 +1947,7 @@ pub mod tests {
     /// the working directory, so children sharing one (the temp dir) race on that cache.
     pub fn run_in_child(test: &str, mode: &str) {
         use sunrise_gameplay_common::game::test_fixtures::{
-            child_test_name, output_within, ran_one_test,
+            child_test_name, output_within, print_child_output, ran_one_test,
         };
 
         let test = child_test_name(test);
@@ -1965,8 +1965,7 @@ pub mod tests {
         let output = output_within(&mut command, &test, mode);
         std::fs::remove_dir_all(&cwd).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
-        print!("{stdout}");
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        print_child_output(&test, mode, &output);
         assert!(output.status.success() && ran_one_test(&stdout));
     }
 
