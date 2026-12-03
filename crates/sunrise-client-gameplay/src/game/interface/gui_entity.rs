@@ -22,7 +22,7 @@
 //! (`BlockEntityDraw::begin_additive_pass`).
 use super::mob_blocks::MobView;
 use super::native_block_entity_draw::{
-    ADDITIVE_PASS, BlockEntityDraw, KEPT_FOR, additive_pass_routed, additive_quads_during,
+    ADDITIVE_PASS, BlockEntityDraw, additive_pass_routed, additive_quads_during,
     count_tagged_quads, nested_draws_mark, record_nested_draw, release_additive, under_rules,
 };
 use super::stock_layer_mask::StockLayerMask;
@@ -77,37 +77,45 @@ struct Scratch {
 struct WorldMade {
     ty: Arc<MobType>,
     data: Compound,
-    /// Game time it was last drawn.
-    used: i64,
+    used: std::time::Instant,
     mob: Rc<RefCell<Mob>>,
 }
 
-/// The entities world draws made for `GuiEntity::Kind`, by kind and a hash of their data, each
-/// kept while it is drawn: as `KeptGeometry` keeps a block entity's geometry, one not drawn for
-/// `KEPT_FOR` ticks is dropped, so every entity drawn each frame is made once, however many
-/// there are. A lookup hashes the data once and compares it only with the entities of the same
-/// kind and hash.
+/// The world draw's cache, keyed by type and NBT. The clock keeps advancing while
+/// gameplay is frozen, and the count bound also covers rapid misses between sweeps.
 #[derive(Default)]
 struct WorldMadeEntities {
     by_kind: FxHashMap<String, FxHashMap<u64, Vec<WorldMade>>>,
-    /// Game time of the last sweep of what is no longer drawn.
-    swept: i64,
+    swept: Option<std::time::Instant>,
+    count: usize,
 }
 
 impl WorldMadeEntities {
-    /// Drops what was not drawn for `KEPT_FOR` ticks, once every `KEPT_FOR`.
-    fn sweep(&mut self, now: i64) {
-        if (now - self.swept).abs() >= KEPT_FOR {
-            self.swept = now;
-            self.by_kind.retain(|_, by_data| {
-                by_data.retain(|_, kept| {
-                    kept.retain(|m| (now - KEPT_FOR..=now).contains(&m.used));
-                    !kept.is_empty()
-                });
-                !by_data.is_empty()
-            });
+    const MAX_ENTRIES: usize = 256;
+    const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    fn sweep(&mut self, now: std::time::Instant) {
+        if self
+            .swept
+            .is_some_and(|last| now.duration_since(last) < Self::MAX_AGE)
+        {
+            return;
         }
+        self.swept = Some(now);
+        self.count = 0;
+        self.by_kind.retain(|_, by_data| {
+            by_data.retain(|_, kept| {
+                kept.retain(|m| now.duration_since(m.used) < Self::MAX_AGE);
+                self.count += kept.len();
+                !kept.is_empty()
+            });
+            !by_data.is_empty()
+        });
     }
+}
+
+pub(in crate::game) fn clear_world_entity_previews() {
+    WORLD.with_borrow_mut(|world| *world = WorldMadeEntities::default());
 }
 
 thread_local! {
@@ -473,7 +481,7 @@ impl ClientGame<'_> {
                 let Some(_drawing) = Drawing::enter(ty) else {
                     return Err(GuiEntityError::Nested);
                 };
-                let made = self.world_made_entity(kind, ty, data, view.game_time)?;
+                let made = self.world_made_entity(kind, ty, data)?;
                 let mut mob = made.borrow_mut();
                 stand_still(&mut mob);
                 self.world_mob_geometry(&mob, view, light, out);
@@ -561,8 +569,8 @@ impl ClientGame<'_> {
         kind: &str,
         ty: &Arc<MobType>,
         data: &Compound,
-        now: i64,
     ) -> Result<Rc<RefCell<Mob>>, GuiEntityError> {
+        let now = std::time::Instant::now();
         let hash = FxBuild::default().hash_one(data);
         let kept = WORLD.with_borrow_mut(|world| {
             world.sweep(now);
@@ -580,6 +588,10 @@ impl ClientGame<'_> {
         }
         let mob = Rc::new(RefCell::new(self.new_gui_entity(kind, data)?));
         WORLD.with_borrow_mut(|world| {
+            if world.count == WorldMadeEntities::MAX_ENTRIES {
+                world.by_kind.clear();
+                world.count = 0;
+            }
             let kept = world
                 .by_kind
                 .entry(kind.to_owned())
@@ -587,13 +599,16 @@ impl ClientGame<'_> {
                 .entry(hash)
                 .or_default();
             // A type a resource reload replaced leaves its entities behind.
+            let old_len = kept.len();
             kept.retain(|m| Arc::ptr_eq(&m.ty, ty));
+            world.count -= old_len - kept.len();
             kept.push(WorldMade {
                 ty: ty.clone(),
                 data: data.clone(),
                 used: now,
                 mob: mob.clone(),
             });
+            world.count += 1;
         });
         Ok(mob)
     }
