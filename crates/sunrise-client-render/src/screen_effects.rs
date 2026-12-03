@@ -123,29 +123,30 @@ fn rgba(argb: u32) -> [f32; 4] {
     [r, g, b, a].map(|v| f32::from(v) / 255.0)
 }
 
-/// `PlayerRenderState.WaterOverlay`: the submerged overlay's packed colour and texture offset,
+/// `PlayerRenderState.WaterOverlay`: the submerged overlay's brightness and texture offset,
 /// which vanilla's `ScreenEffectRenderer.submitWater` and NeoForge's `submitFluid` both draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 // exhaustive: vanilla's three-field record; production builds it with `new`
 pub struct WaterOverlay {
-    /// `0xAARRGGBB`.
-    pub color: u32,
+    pub brightness: f32,
     pub u: f32,
     pub v: f32,
 }
 impl WaterOverlay {
-    /// `LevelExtractor.extractPlayerState` (and NeoForge's default
-    /// `IClientFluidTypeExtensions.extractOverlay`): `ARGB.colorFromFloat(0.1F, b, b, b)` for the
-    /// eye's lightmap brightness `b`, each channel `Mth.floor(c * 255.0F)`, and the offset
-    /// `-yRot / 64`, `xRot / 64`.
     pub fn new(brightness: f32, yaw: f32, pitch: f32) -> Self {
-        let channel = |c: f32| ((c * 255.0).floor() as i32 & 0xFF) as u32;
-        let b = channel(brightness);
         Self {
-            color: (channel(0.1) << 24) | (b << 16) | (b << 8) | b,
+            brightness,
             u: -yaw / 64.0,
             v: pitch / 64.0,
         }
+    }
+
+    /// NeoForge's default `IClientFluidTypeExtensions.extractOverlay` packs this colour
+    /// with `ARGB.colorFromFloat` before submitting the mod fluid overlay.
+    fn mod_fluid_color(self) -> [f32; 4] {
+        let channel = |c: f32| ((c * 255.0).floor() as i32 & 0xFF) as u32;
+        let b = channel(self.brightness);
+        rgba((channel(0.1) << 24) | (b << 16) | (b << 8) | b)
     }
 }
 
@@ -297,13 +298,18 @@ impl ScreenEffects {
         // ScreenEffectRenderer.submitWater, or NeoForge's submitFluid with the mod fluid's
         // texture: the same quad.
         let overlay = input.overlay_texture.unwrap_or("misc/underwater");
-        if let Some(WaterOverlay { color, u, v }) = input.water
+        if let Some(water @ WaterOverlay { brightness, u, v }) = input.water
             && let Some(rect) = sprite(overlay)
         {
             let uv = [[u + 4.0, v + 4.0], [u, v + 4.0], [u, v], [u + 4.0, v]];
+            let color = if input.overlay_texture.is_some() {
+                water.mod_fluid_color()
+            } else {
+                [brightness, brightness, brightness, 0.1]
+            };
             out.push(ScreenQuad {
                 world_tint: true,
-                ..hand_quad(full, uv, rect, rgba(color), texture_sampling(overlay))
+                ..hand_quad(full, uv, rect, color, texture_sampling(overlay))
             });
         }
         out.extend_from_slice(input.custom[2]);
@@ -533,7 +539,7 @@ mod tests {
         assert_eq!(
             WaterOverlay::new(0.5, 90.0, 10.0),
             WaterOverlay {
-                color: 0x197F_7F7F,
+                brightness: 0.5,
                 u: -1.40625,
                 v: 0.15625,
             }
@@ -593,11 +599,8 @@ mod tests {
         }
         assert!(build(Some("a:missing")).is_empty());
     }
-    /// Vanilla water's overlay quad has `LevelExtractor.extractPlayerState`'s packed colour,
-    /// `ARGB.colorFromFloat(0.1F, b, b, b)` (`Mth.floor(c * 255.0F)` per channel): brightness
-    /// 0.5 draws [127, 127, 127, 25] / 255 at every corner, not [0.5, 0.5, 0.5, 0.1].
     #[test]
-    fn water_overlay_draws_vanillas_packed_colour() {
+    fn stock_water_overlay_uses_unquantized_colour() {
         let rect = Rect {
             u0: 0.0,
             v0: 0.0,
@@ -621,9 +624,8 @@ mod tests {
             custom: [&[]; 3],
         });
         assert_eq!(quads.len(), 1);
-        let grey = 127.0 / 255.0;
         for corner in &quads[0].vertices {
-            assert_eq!(corner.color, [grey, grey, grey, 25.0 / 255.0]);
+            assert_eq!(corner.color, [0.5, 0.5, 0.5, 0.1]);
         }
     }
     /// A camera-space corner under a 90 degree square projection is at `(x, y)` with `w` its

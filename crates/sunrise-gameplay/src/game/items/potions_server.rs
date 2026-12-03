@@ -50,9 +50,14 @@ impl crate::game::ServerGame<'_> {
                 at,
                 false,
                 sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
-            ) && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+            ) && let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
             {
-                m.velocity = velocity;
+                m.core.velocity = velocity;
             }
             self.server_play_sound("minecraft:entity.silverfish.hurt", at, 1.0, 1.0);
         }
@@ -323,7 +328,7 @@ impl crate::game::ServerGame<'_> {
             return false;
         };
         let Some(kind) = self.common.entities.mobs.iter().find_map(|m| {
-            (m.id == id && !m.removed && m.species() != sunrise_sim::mobs::Species::Wither)
+            (m.core.id == id && !m.removed && m.species() != sunrise_sim::mobs::Species::Wither)
                 .then(|| m.kind.id.clone())
         }) else {
             return false;
@@ -347,7 +352,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)
+                .find(|m| m.core.id == id && !m.removed)
                 .and_then(|m| {
                     m.extra
                         .effects
@@ -379,9 +384,9 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
             {
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 self.server_play_sound(sound, at, 1.0, 1.0);
             }
             if mod_api::__private::has_scoped_hook(mod_api::HookId::OnEffectAdded)
@@ -556,199 +561,219 @@ impl crate::game::ServerGame<'_> {
         if self.common.potions.thrown.is_empty() {
             return;
         }
-        let thrown = std::mem::take(&mut self.common.potions.thrown);
-        let mut kept = Vec::with_capacity(thrown.len());
-        // ServerLevel.tick: only entities in entity-ticking chunks tick.
-        let ticking = self.entity_ticking_area();
-        let below_world = self.common.world.below_world_y();
-        for mut t in thrown {
-            if !ticking(t.position.x.floor() as i32, t.position.z.floor() as i32) {
+        let _ticking = self.with_lifted_thrown_potions(|game, thrown| {
+            let mut kept = Vec::with_capacity(thrown.len());
+            // ServerLevel.tick: only entities in entity-ticking chunks tick.
+            let ticking = game.entity_ticking_area();
+            let below_world = game.common.world.below_world_y();
+            for mut t in thrown {
+                if !ticking(t.position.x.floor() as i32, t.position.z.floor() as i32) {
+                    t.previous = t.position;
+                    kept.push(t);
+                    continue;
+                }
+                crate::game::record_turn!(
+                    game.common.dim,
+                    t.id,
+                    crate::game::state_transcript::thrown_potion_type(&t.stack.item),
+                    None
+                );
+                t.age += 1;
+                let owner = game.shooter_who(t.thrower, t.guest);
                 t.previous = t.position;
-                kept.push(t);
-                continue;
-            }
-            crate::game::record_turn!(
-                self.common.dim,
-                t.id,
-                crate::game::state_transcript::thrown_potion_type(&t.stack.item),
-                None
-            );
-            t.age += 1;
-            let owner = self.shooter_who(t.thrower, t.guest);
-            t.previous = t.position;
-            self.common.thrown_potion_motion(&mut t);
-            let from = t.position;
-            let to = from.add_vector(t.velocity);
-            let bounds_at = |p: Vec3| {
-                Aabb::new(
-                    p.add_vector(Vec3::new(-0.125, 0.0, -0.125)),
-                    p.add_vector(Vec3::new(0.125, 0.25, 0.125)),
-                )
-            };
-            let query = sunrise_gameplay_common::game::creatures::TargetQuery {
-                include_guests: true,
-                ..Default::default()
-            };
-            let (block_clip, entity_hit) = {
-                use sunrise_sim::projectiles::{NearestHit, ProjectileWorld, compute_margin};
-                let live = self.live_proj_world(query, &[]);
-                let block_clip = live.clip(from, to);
-                let entity_end = block_clip.map_or(to, |(at, ..)| at);
-                let search_area = bounds_at(from)
-                    .expand_towards(t.velocity)
-                    .inflate(Vec3::new(1.0, 1.0, 1.0));
-                let margin = compute_margin(t.age as i32);
-                let mut best = NearestHit::new();
-                self.visit_projectile_targets(query, &[], |c| {
-                    if !t.left_owner
-                        && let Some(o) = owner
-                        && self.in_same_vehicle_tree(o, c.who)
+                game.common.thrown_potion_motion(&mut t);
+                let from = t.position;
+                let to = from.add_vector(t.velocity);
+                let bounds_at = |p: Vec3| {
+                    Aabb::new(
+                        p.add_vector(Vec3::new(-0.125, 0.0, -0.125)),
+                        p.add_vector(Vec3::new(0.125, 0.25, 0.125)),
+                    )
+                };
+                let query = sunrise_gameplay_common::game::creatures::TargetQuery {
+                    include_guests: true,
+                    ..Default::default()
+                };
+                let (block_clip, entity_hit) = {
+                    use sunrise_sim::projectiles::{NearestHit, ProjectileWorld, compute_margin};
+                    let live = game.live_proj_world(query, &[]);
+                    let block_clip = live.clip(from, to);
+                    let entity_end = block_clip.map_or(to, |(at, ..)| at);
+                    let search_area = bounds_at(from)
+                        .expand_towards(t.velocity)
+                        .inflate(Vec3::new(1.0, 1.0, 1.0));
+                    let margin = compute_margin(t.age as i32);
+                    let mut best = NearestHit::new();
+                    game.visit_projectile_targets(query, &[], |c| {
+                        if !t.left_owner
+                            && let Some(o) = owner
+                            && game.in_same_vehicle_tree(o, c.who)
+                        {
+                            return;
+                        }
+                        best.consider(c, search_area, from, entity_end, margin);
+                    });
+                    (block_clip, best.finish())
+                };
+                let new_pos = entity_hit
+                    .map(|(_, at)| at)
+                    .or_else(|| block_clip.map(|(at, ..)| at))
+                    .unwrap_or(to);
+                t.position = new_pos;
+                game.entity_powder_snow_particles(
+                    t.previous,
+                    t.position,
+                    bounds_at(t.position),
+                    t.velocity,
+                    false,
+                );
+                // ThrowableProjectile.tick calls super.tick() (`checkLeftOwner`) after `setPos`.
+                if !t.left_owner {
+                    let swept = bounds_at(t.position)
+                        .expand_towards(t.velocity)
+                        .inflate(Vec3::new(1.0, 1.0, 1.0));
+                    t.left_owner =
+                        owner.is_none_or(|o| game.outside_owner_collision_range(o, swept));
+                }
+                if let Some((who, hit_at)) = entity_hit {
+                    // Projectile.hitTargetOrDeflectSelf: Breeze deflects without splashing.
+                    if let Who::Mob(id) = who
+                        && let Some(index) = game.common.entities.mobs.iter().position(|m| {
+                            m.core.id == id
+                                && m.alive()
+                                && m.species() == sunrise_sim::mobs::Species::Breeze
+                        })
                     {
-                        return;
+                        if t.last_deflected_by != Some(id) {
+                            let _ = t.random.next_float();
+                            t.velocity = t.velocity.scale(-0.5);
+                            t.last_deflected_by = Some(id);
+                            game.play_mob_bound_sound(
+                                index,
+                                "minecraft:entity.breeze.deflect",
+                                5,
+                                1.0,
+                                1.0,
+                                false,
+                            );
+                        }
+                        if t.age < 1200 && t.position.y >= below_world {
+                            kept.push(t);
+                        }
+                        continue;
                     }
-                    best.consider(c, search_area, from, entity_end, margin);
-                });
-                (block_clip, best.finish())
-            };
-            let new_pos = entity_hit
-                .map(|(_, at)| at)
-                .or_else(|| block_clip.map(|(at, ..)| at))
-                .unwrap_or(to);
-            t.position = new_pos;
-            self.entity_powder_snow_particles(
-                t.previous,
-                t.position,
-                bounds_at(t.position),
-                t.velocity,
-                false,
-            );
-            // ThrowableProjectile.tick calls super.tick() (`checkLeftOwner`) after `setPos`.
-            if !t.left_owner {
-                let swept = bounds_at(t.position)
-                    .expand_towards(t.velocity)
-                    .inflate(Vec3::new(1.0, 1.0, 1.0));
-                t.left_owner = owner.is_none_or(|o| self.outside_owner_collision_range(o, swept));
-            }
-            if let Some((who, hit_at)) = entity_hit {
-                // Projectile.hitTargetOrDeflectSelf: Breeze deflects without splashing.
-                if let Who::Mob(id) = who
-                    && let Some(index) = self.common.entities.mobs.iter().position(|m| {
-                        m.id == id && m.alive() && m.species() == sunrise_sim::mobs::Species::Breeze
-                    })
-                {
-                    if t.last_deflected_by != Some(id) {
-                        let _ = t.random.next_float();
-                        t.velocity = t.velocity.scale(-0.5);
-                        t.last_deflected_by = Some(id);
-                        self.play_mob_bound_sound(
-                            index,
-                            "minecraft:entity.breeze.deflect",
-                            5,
-                            1.0,
-                            1.0,
-                            false,
-                        );
+                    if let Who::Mob(id) = who {
+                        game.redirect_projectile(id, owner, None, t.guest, None);
                     }
-                    if t.age < 1200 && t.position.y >= below_world {
-                        kept.push(t);
+                    let target_pos = match who {
+                        Who::Player => game.common.player.as_ref().map(|p| p.position),
+                        Who::Mob(id) => game
+                            .common
+                            .entities
+                            .mobs
+                            .iter()
+                            .find(|m| m.core.id == id)
+                            .map(|m| m.core.position)
+                            .or_else(|| {
+                                game.live_target_bounds(who).map(|b| {
+                                    let c = b.center();
+                                    Vec3::new(c.x, b.min_position().y, c.z)
+                                })
+                            }),
+                    };
+                    let thrower = t.owner.is_some().then_some(Who::Player);
+                    let silent = game.entity_silent(t.id);
+                    let item = t.stack.item.to_string();
+                    let potion_owner = PotionOwner {
+                        player: t.owner.is_some(),
+                        name: t.owner,
+                        attacker: None,
+                        guest: t.guest,
+                    };
+                    game.splash(
+                        &t.stack,
+                        hit_at,
+                        target_pos,
+                        None,
+                        t.age,
+                        t.id,
+                        &potion_owner,
+                        silent,
+                        t.velocity,
+                    );
+                    game.projectile_landed_event(t.id, thrower, [hit_at.x, hit_at.y, hit_at.z]);
+                    if item != "minecraft:experience_bottle" {
+                        game.native_potion_splash(&item, [hit_at.x, hit_at.y, hit_at.z]);
                     }
                     continue;
                 }
-                if let Who::Mob(id) = who {
-                    self.redirect_projectile(id, owner, None, t.guest, None);
+                if let Some((hit_at, pos, face)) = block_clip {
+                    let dir = Direction::approximate_nearest(Vec3::new(
+                        f64::from(face[0]),
+                        f64::from(face[1]),
+                        f64::from(face[2]),
+                    ));
+                    let thrower = t.owner.is_some().then_some(Who::Player);
+                    let silent = game.entity_silent(t.id);
+                    let item = t.stack.item.to_string();
+                    let potion_owner = PotionOwner {
+                        player: t.owner.is_some(),
+                        name: t.owner,
+                        attacker: None,
+                        guest: t.guest,
+                    };
+                    game.splash(
+                        &t.stack,
+                        hit_at,
+                        None,
+                        Some((pos, dir)),
+                        t.age,
+                        t.id,
+                        &potion_owner,
+                        silent,
+                        t.velocity,
+                    );
+                    game.projectile_block_landed_event(t.id, thrower, pos);
+                    if item != "minecraft:experience_bottle" {
+                        game.native_potion_splash(&item, [hit_at.x, hit_at.y, hit_at.z]);
+                    }
+                    crate::game::record_departure!(
+                        game.common.dim,
+                        t.id,
+                        crate::game::state_transcript::thrown_potion_type(&item),
+                        Some("discarded")
+                    );
+                    continue;
                 }
-                let target_pos = match who {
-                    Who::Player => self.common.player.as_ref().map(|p| p.position),
-                    Who::Mob(id) => self
-                        .common
-                        .entities
-                        .mobs
-                        .iter()
-                        .find(|m| m.id == id)
-                        .map(|m| m.position)
-                        .or_else(|| {
-                            self.live_target_bounds(who).map(|b| {
-                                let c = b.center();
-                                Vec3::new(c.x, b.min_position().y, c.z)
-                            })
-                        }),
-                };
-                let thrower = t.owner.is_some().then_some(Who::Player);
-                let silent = self.entity_silent(t.id);
-                let item = t.stack.item.to_string();
-                let potion_owner = PotionOwner {
-                    player: t.owner.is_some(),
-                    name: t.owner,
-                    attacker: None,
-                    guest: t.guest,
-                };
-                self.splash(
-                    &t.stack,
-                    hit_at,
-                    target_pos,
-                    None,
-                    t.age,
-                    t.id,
-                    &potion_owner,
-                    silent,
-                    t.velocity,
-                );
-                self.projectile_landed_event(t.id, thrower, [hit_at.x, hit_at.y, hit_at.z]);
-                if item != "minecraft:experience_bottle" {
-                    self.native_potion_splash(&item, [hit_at.x, hit_at.y, hit_at.z]);
+                if t.age < 1200 && t.position.y >= below_world {
+                    kept.push(t);
+                } else {
+                    crate::game::record_departure!(
+                        game.common.dim,
+                        t.id,
+                        crate::game::state_transcript::thrown_potion_type(&t.stack.item),
+                        Some("discarded")
+                    );
                 }
-                continue;
             }
-            if let Some((hit_at, pos, face)) = block_clip {
-                let dir = Direction::approximate_nearest(Vec3::new(
-                    f64::from(face[0]),
-                    f64::from(face[1]),
-                    f64::from(face[2]),
-                ));
-                let thrower = t.owner.is_some().then_some(Who::Player);
-                let silent = self.entity_silent(t.id);
-                let item = t.stack.item.to_string();
-                let potion_owner = PotionOwner {
-                    player: t.owner.is_some(),
-                    name: t.owner,
-                    attacker: None,
-                    guest: t.guest,
-                };
-                self.splash(
-                    &t.stack,
-                    hit_at,
-                    None,
-                    Some((pos, dir)),
-                    t.age,
-                    t.id,
-                    &potion_owner,
-                    silent,
-                    t.velocity,
-                );
-                self.projectile_block_landed_event(t.id, thrower, pos);
-                if item != "minecraft:experience_bottle" {
-                    self.native_potion_splash(&item, [hit_at.x, hit_at.y, hit_at.z]);
-                }
-                crate::game::record_departure!(
-                    self.common.dim,
-                    t.id,
-                    crate::game::state_transcript::thrown_potion_type(&item),
-                    Some("discarded")
-                );
-                continue;
-            }
-            if t.age < 1200 && t.position.y >= below_world {
-                kept.push(t);
-            } else {
-                crate::game::record_departure!(
-                    self.common.dim,
-                    t.id,
-                    crate::game::state_transcript::thrown_potion_type(&t.stack.item),
-                    Some("discarded")
-                );
-            }
-        }
+            (kept, ticking)
+        });
+    }
+    #[inline(always)]
+    fn with_lifted_thrown_potions<R>(
+        &mut self,
+        work: impl FnOnce(
+            &mut Self,
+            Vec<sunrise_gameplay_common::game::potions_common::ThrownPotion>,
+        ) -> (
+            Vec<sunrise_gameplay_common::game::potions_common::ThrownPotion>,
+            R,
+        ),
+    ) -> R {
+        let thrown = std::mem::take(&mut self.common.potions.thrown);
+        let (kept, result) = work(self, thrown);
         self.common.potions.thrown.splice(0..0, kept);
+        result
     }
     /// `AreaEffectCloud.readAdditionalSaveData`: loaded clouds join the same
     /// simulation as lingering potions, with their own timing and potion data.
@@ -947,7 +972,7 @@ impl crate::game::ServerGame<'_> {
         // `Projectile.getEffectSource`: owner when present, otherwise the projectile itself.
         let effect_source = self
             .potion_owner_entity(p.owner, None)
-            .or_else(|| self.entity(p.id));
+            .or_else(|| self.entity(p.core.id));
         match who {
             Who::Player => {
                 for (id, duration, amp) in effects {
@@ -969,7 +994,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == id && m.alive())
+                    .position(|m| m.core.id == id && m.alive())
                 else {
                     return;
                 };
@@ -1130,7 +1155,13 @@ impl crate::game::ServerGame<'_> {
                 }
             }),
             Victim::Mob(mob) => {
-                let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == mob) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == mob)
+                else {
                     return;
                 };
                 // Undead invert healing and harming.
@@ -1140,7 +1171,13 @@ impl crate::game::ServerGame<'_> {
                 );
                 for effect in effects {
                     // A mod's effect hooks may have changed the mobs.
-                    let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == mob) else {
+                    let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == mob)
+                    else {
                         return;
                     };
                     let short = effect.id.strip_prefix("minecraft:").unwrap_or(effect.id);
@@ -1269,7 +1306,7 @@ impl crate::game::ServerGame<'_> {
                     .iter()
                     .filter(|m| {
                         m.species() == sunrise_sim::mobs::Species::Slime
-                            && Some(m.id) != bearer
+                            && Some(m.core.id) != bearer
                             && m.bounds().intersects(near)
                     })
                     .count()
@@ -1283,7 +1320,12 @@ impl crate::game::ServerGame<'_> {
                     [feet.x, feet.y + 0.5, feet.z],
                     false,
                     sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
-                ) && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+                ) && let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
                 {
                     sunrise_sim::mobs::cube::set_size(m, 2);
                 }
@@ -1664,7 +1706,7 @@ impl crate::game::ServerGame<'_> {
                     m.kind.flags.entity_tag_slot,
                     sunrise_items::items::EntityTypeTags::INVERTED_HEALING_AND_HARM,
                 );
-                hits.push((m.id, 1.0 - d2.sqrt() / 4.0, inverted));
+                hits.push((m.core.id, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
         for (mob_id, intensity, inverted) in hits {
@@ -1691,7 +1733,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == mob_id && !m.removed)
+                    .position(|m| m.core.id == mob_id && !m.removed)
                 else {
                     break;
                 };
@@ -1711,7 +1753,7 @@ impl crate::game::ServerGame<'_> {
                         owner.who(),
                         [at.x, at.y, at.z],
                     );
-                    let mob = m.id;
+                    let mob = m.core.id;
                     let mut attack = self.potion_attack(
                         owner.who(),
                         owner.guest,
@@ -1891,7 +1933,14 @@ impl crate::game::ServerGame<'_> {
             .mobs
             .iter()
             .filter(|m| m.alive() && m.bounds().intersects(area))
-            .map(|m| (m.id, m.kind.id.clone(), m.position.x, m.position.z))
+            .map(|m| {
+                (
+                    m.core.id,
+                    m.kind.id.clone(),
+                    m.core.position.x,
+                    m.core.position.z,
+                )
+            })
             .collect();
         for (mob_id, kind, x, z) in candidates {
             let affected = effects.iter().any(|effect| {
@@ -1966,37 +2015,44 @@ impl crate::game::ServerGame<'_> {
             .into_iter()
             .filter(|p| p.alive)
             .collect();
-        let mut clouds = self.common.entities.breath_clouds.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let ticking = self.entity_ticking_area();
-        let mut expired: Vec<u32> = Vec::new();
-        #[cfg(feature = "state-digest")]
-        let dim = self.common.dim;
-        clouds.retain_mut(|c| {
-            let keep =
-                c.potion.is_none() || !ticking(c.at[0].floor() as i32, c.at[2].floor() as i32) || {
-                    crate::game::record_turn!(dim, c.id, "minecraft:area_effect_cloud", None);
-                    self.cloud_fluid_step(c);
-                    // Entity.baseTick: `fireImmune()` clears the fire.
-                    c.fire_ticks = c.fire_ticks.min(0);
-                    self.tick_potion_cloud(c, &players)
-                };
-            if !keep {
-                crate::game::record_departure!(
-                    dim,
-                    c.id,
-                    "minecraft:area_effect_cloud",
-                    Some("discarded")
-                );
-                expired.push(c.id);
-            }
-            keep
-        });
-        self.common
-            .entities
-            .breath_clouds
-            .restore(clouds, sunrise_sim::join_seq::RestoreOrder::SpawnsFirst);
+        let (expired, _ticking) = self.with_lifted_breath_clouds(
+            sunrise_sim::join_seq::RestoreOrder::SpawnsFirst,
+            |game, clouds| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                let ticking = game.entity_ticking_area();
+                let mut expired: Vec<u32> = Vec::new();
+                #[cfg(feature = "state-digest")]
+                let dim = game.common.dim;
+                clouds.retain_mut(|c| {
+                    let keep = c.potion.is_none()
+                        || !ticking(c.at[0].floor() as i32, c.at[2].floor() as i32)
+                        || {
+                            crate::game::record_turn!(
+                                dim,
+                                c.id,
+                                "minecraft:area_effect_cloud",
+                                None
+                            );
+                            game.cloud_fluid_step(c);
+                            // Entity.baseTick: `fireImmune()` clears the fire.
+                            c.fire_ticks = c.fire_ticks.min(0);
+                            game.tick_potion_cloud(c, &players)
+                        };
+                    if !keep {
+                        crate::game::record_departure!(
+                            dim,
+                            c.id,
+                            "minecraft:area_effect_cloud",
+                            Some("discarded")
+                        );
+                        expired.push(c.id);
+                    }
+                    keep
+                });
+                (expired, ticking)
+            },
+        );
         // A cloud that expired on its own takes its `noPhysics` write with it.
         for id in expired {
             self.forget_entity(id);
@@ -2361,10 +2417,10 @@ impl sunrise_sim::mobs::ModEffectTicks for ServerGame<'_> {
                 actions: Vec::new(),
             };
         };
-        let holder = LivingRef::new(EntityRef::new(epoch, mob.id));
+        let holder = LivingRef::new(EntityRef::new(epoch, mob.core.id));
         let (keep, changes) = self.mod_effect_tick(
             Some(effect),
-            Some(mob.id as i32),
+            Some(mob.core.id as i32),
             tick_count,
             amplifier,
             holder,

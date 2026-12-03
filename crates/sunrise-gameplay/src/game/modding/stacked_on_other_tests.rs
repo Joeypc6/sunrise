@@ -2201,7 +2201,7 @@ pub mod item_part_tests {
                     };
 
                     spawn(game, 61, "minecraft:villager");
-                    game.entities.mobs[0].position =
+                    game.entities.mobs[0].core.position =
                         sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5);
                     game.entities.mobs[0].extra.trade = Some(Box::new(Trader {
                         offers: vec![offer("minecraft:coal", "minecraft:diamond")],
@@ -3271,18 +3271,19 @@ pub mod item_part_tests {
                 // Simulate mod/custom non-BundleItem items whose default component prototype
                 // includes `minecraft:bundle_contents` (`info.bundle == true`) without a
                 // `BundleItem` class or template.
+                let item_map = std::sync::Arc::make_mut(&mut items.items);
                 for id in ["minecraft:stick", "minecraft:flint", "minecraft:paper"] {
-                    let info = items.items.get_mut(id).unwrap();
+                    let info = item_map.get_mut(id).unwrap();
                     info.bundle = true;
                     info.template = None;
                     assert!(!info.is_bundle_item());
                 }
-                let mut pouch = items.items["minecraft:stick"].clone();
+                let mut pouch = item_map["minecraft:stick"].clone();
                 pouch.id = "test:pouch".into();
                 pouch.bundle = true;
                 pouch.template = None;
                 assert!(!pouch.is_bundle_item());
-                items.items.insert("test:pouch".into(), pouch);
+                item_map.insert("test:pouch".into(), pouch);
                 game.server_items = Some(std::sync::Arc::new(items));
             };
         let stack_with_bundle_contents = |id: &str| {

@@ -221,7 +221,9 @@ holds a bucket of the fluid (`Fluid.getBucket`): the generated bucket's id, in t
 fluid or one with `"bucket": false`, an item the mod declares itself, which keeps the fluid through its own parts. An
 empty bucket fills to that item from any fluid handler, with the bucket's fill sound, and a generated bucket empties
 back into one. An item no item has, or the game's bucket of another fluid such as `minecraft:water_bucket`, is no
-bucket of it. A fluid file may also state NeoForge's
+bucket of it. A fluid tag under `tags/fluid/`, in any namespace, may name a `world` fluid and its flowing form;
+the tag then loads, but a mod fluid has no bit in vanilla's fluid masks, so even in `minecraft:water` it matches no
+world generation predicate and changes no entity movement. A fluid file may also state NeoForge's
 `FluidType` numbers, which other mods read through `FluidTypeProperties`: `temperature` and `density` (any signed
 32-bit integer, defaults 300 and 1000), `viscosity` (0 or more, default 1000) and `light_level` (0 to 15, default 0,
 whether or not the fluid has a block). Its `camera` object says what a camera inside a world fluid sees, as
@@ -535,6 +537,14 @@ survival such as wall signs and torches reads): it is calculated from `collision
 `shapes`, as vanilla does for any block (bounding-box average size at least 0.7291666666666666, or at least a block tall). A
 template that forces solidity on or off keeps its answer, and a block that declares no shape keeps the
 template's. This is not render solidity and not sturdy-face support.
+
+It likewise decides the redstone conductor bit (`BlockState.isRedstoneConductor`, which chests and
+hoppers read): the bit is set exactly when the shape (`collision_shapes`, else `shapes`) is the full
+cube, as vanilla's `isCollisionShapeFullBlock` tests, and cleared for any other shape. A template that
+forces solidity does not force this bit, and a block that declares no shape keeps the template's. The
+declared shape wins over the template's answer even when that answer came from an explicit override: a
+full-cube shape on a glass-like template conducts, and a shape that is not a full cube on a template that
+conducts does not.
 
 ```json
 {

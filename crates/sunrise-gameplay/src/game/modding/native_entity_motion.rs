@@ -88,7 +88,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && sunrise_sim::mobs::equine::controlled(m)),
+                .any(|m| m.core.id == id && sunrise_sim::mobs::equine::controlled(m)),
             _ => false,
         }
     }
@@ -327,45 +327,23 @@ impl crate::game::ServerGame<'_> {
             return Some(corners(with_entity!(self, h, e => e.bounds())));
         }
         let (lo, hi) = match t {
-            Target::Other(id) => {
-                return self
-                    .server
-                    .others
-                    .0
-                    .iter()
-                    .find(|e| e.id == id)?
-                    .display_marker_or_interaction_bounds()
-                    .map(corners);
+            Target::Other(_) | Target::DragonPart(_) | Target::Crystal(_) => {
+                return crate::game::server_side::commands_server::targets::with_server_entity_projection(
+                    self,
+                    t,
+                    |entity| entity.projected_bounds(),
+                )
+                .flatten()
+                .map(corners);
             }
-            Target::DragonPart(id) => {
-                let (dragon, part) = self.resident_dragon_part(id)?;
-                return Some(corners(dragon.part_geometry(part).1));
+            Target::Cushion(_) | Target::Frame(_) | Target::Painting(_) => {
+                crate::game::server_side::commands_server::targets::with_server_entity_projection(
+                    self,
+                    t,
+                    |entity| entity.projected_raw_bounds(),
+                )
+                .flatten()?
             }
-            Target::Crystal(id) => {
-                let c = self.common.entities.crystals.iter().find(|c| c.id == id)?;
-                return Some(corners(c.bounds()));
-            }
-            Target::Cushion(id) => self
-                .common
-                .entities
-                .cushions
-                .iter()
-                .find(|c| c.id == id)?
-                .bounds(),
-            Target::Frame(id) => self
-                .common
-                .entities
-                .item_frames
-                .iter()
-                .find(|f| f.id == id)?
-                .bounds(),
-            Target::Painting(id) => self
-                .common
-                .entities
-                .paintings
-                .iter()
-                .find(|p| p.id == id)?
-                .bounds(),
             _ => return None,
         };
         if lo.iter().chain(&hi).any(|v| !v.is_finite()) {
@@ -430,7 +408,12 @@ impl crate::game::ServerGame<'_> {
         // LivingEntity.getViewYRot(1.0F) is head yaw, not body yaw.
         match target {
             Target::Mob(id) => {
-                yaw = self.entities.mobs.iter().find(|m| m.id == id)?.head_yaw;
+                yaw = self
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id)?
+                    .head_yaw;
             }
             Target::Player | Target::Guest(_) => {
                 if let Some(guest) = self.native_target_guest(target) {
@@ -485,8 +468,6 @@ impl crate::game::ServerGame<'_> {
 }
 
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
-
-use sunrise_gameplay_common::game::dragon_common::DragonCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
@@ -621,7 +602,7 @@ pub(in crate::game) mod tests {
                 None,
             );
             assert_eq!(game.entity_on_block(entity), Some([0, 64, 0]));
-            game.entities.mobs[0].position = Vec3::new(1.1, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(1.1, 65.0, 0.5);
             let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
@@ -631,7 +612,7 @@ pub(in crate::game) mod tests {
             );
             assert_eq!(game.entity_on_block(entity), Some([1, 64, 0]));
             // Off the ground there is no support: the cell under the feet.
-            game.entities.mobs[0].position = Vec3::new(0.9, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(0.9, 65.0, 0.5);
             let _ = game.common.entities.mobs[0].update_retained_ground(
                 &game.common.world,
                 game.common.collision,
@@ -657,7 +638,7 @@ pub(in crate::game) mod tests {
             assert_eq!(game.entity_on_block(entity), Some([1, 64, 0]));
 
             // Facing south (yaw 0) level, the eyes see a block two cells ahead.
-            game.entities.mobs[0].position = Vec3::new(0.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(0.5, 65.0, 0.5);
             let eyes = game.entity_eye_position(entity).unwrap();
             let wall = [0, eyes[1].floor() as i32, 2];
             game.world.set(wall[0], wall[1], wall[2], stone).unwrap();
@@ -668,14 +649,14 @@ pub(in crate::game) mod tests {
             assert_near(hit.location, [0.5, eyes[1], 2.0]);
             // Too short a ray misses, as does one over an empty column.
             assert!(game.entity_pick(entity, 1.0, false).unwrap().miss);
-            game.entities.mobs[0].position = Vec3::new(5.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 0.5);
             assert!(game.entity_pick(entity, 3.0, false).unwrap().miss);
             // A ray into a column that is not loaded has no answer, neither a miss nor a hit.
-            game.entities.mobs[0].position = Vec3::new(5.5, 65.0, 14.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 14.5);
             assert!(game.entity_pick(entity, 3.0, false).is_none());
-            game.entities.mobs[0].position = Vec3::new(5.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(5.5, 65.0, 0.5);
             // Looking straight down from the stand hits the top of its support.
-            game.entities.mobs[0].position = Vec3::new(1.5, 65.0, 0.5);
+            game.entities.mobs[0].core.position = Vec3::new(1.5, 65.0, 0.5);
             game.entities.mobs[0].head_pitch = 90.0;
             let down = game.entity_pick(entity, 3.0, false).unwrap();
             assert_eq!((down.block, down.face), ([1, 64, 0], BlockFace::Up));
@@ -866,7 +847,7 @@ pub(in crate::game) mod tests {
             let position = Vec3::new(0.9, 65.0, 0.5);
             let velocity = Vec3::new(0.25, -0.125, 0.5);
             let mut stand = ArmorStand::new(40, position, 25.0);
-            stand.velocity = velocity;
+            stand.core.velocity = velocity;
             stand.enchantment_fall_distance = 1.5;
             stand.ground.horizontal_collision = true;
             game.entities.armor_stands.push(stand);
@@ -896,7 +877,7 @@ pub(in crate::game) mod tests {
             assert!(stand.ground.horizontal_collision);
             assert_eq!(stand.enchantment_fall_distance, 1.5);
             assert_eq!(
-                (stand.position, stand.velocity, stand.yaw),
+                (stand.core.position, stand.core.velocity, stand.yaw),
                 (position, velocity, 25.0)
             );
             let stale = EntityRef::new(mod_api::WorldEpoch::new(entity.epoch().get() + 1), 40);
@@ -907,7 +888,7 @@ pub(in crate::game) mod tests {
             assert_eq!(entity.on_ground(game), Some(false));
 
             // A scan with invalid bounds fails, but vanilla sets the flag before the query.
-            game.entities.armor_stands[0].position.y = f64::INFINITY;
+            game.entities.armor_stands[0].core.position.y = f64::INFINITY;
             assert_eq!(
                 entity.set_on_ground(game, true),
                 Err(mod_api::MoveWriteError::Unavailable)
@@ -926,7 +907,7 @@ pub(in crate::game) mod tests {
                 feet,
                 None,
             );
-            shot.id = 41;
+            shot.core.id = 41;
             shot.arrow.as_mut().unwrap().fall_distance = 3.0;
             game.entities.projectiles.push(shot);
             let projectile = game.entity(41).unwrap();

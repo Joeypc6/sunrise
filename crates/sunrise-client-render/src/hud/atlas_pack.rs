@@ -380,7 +380,14 @@ impl HudAtlas {
         // data never shrinks the game's own sprites, drops a pack's or fails the atlas.
         let mut overlay_names = HashSet::new();
         if full {
-            for (image, image_flags) in fluid_overlays(root, fluid_cameras, max_atlas_size) {
+            for (image, image_flags) in fluid_overlays(
+                root,
+                fluid_cameras
+                    .iter()
+                    .filter_map(|(_, camera)| camera.overlay.as_deref()),
+                max_atlas_size,
+                FLUID_OVERLAY_TEXELS,
+            ) {
                 overlay_names.insert(image.0.clone());
                 if let Some(f) = image_flags {
                     flags.insert(image.0.clone(), f);
@@ -609,23 +616,21 @@ impl HudAtlas {
     }
 }
 
+/// Limit the decoded RGBA buffers held during one atlas rebuild to 32 MiB.
+const FLUID_OVERLAY_TEXELS: u64 = 4096 * 2048;
+
 /// The overlay textures `cameras` name, each `assets/<namespace>/textures/<path>.png` of `root`
 /// decoded whole under [`crate::fluid_models::overlay_sprite`] with its `.mcmeta` sampling. One
 /// the root lacks, whose header is not a PNG's, that no atlas `max_atlas_size` texels a side
 /// holds (read from the header, before any pixel is decoded), or that can't be decoded is left
 /// out (and logged), so its look draws no overlay.
-fn fluid_overlays(
+fn fluid_overlays<'a>(
     root: &ResourceSource,
-    cameras: &[(
-        sunrise_world::fluid::ModFluid,
-        crate::fluid_models::FluidCamera,
-    )],
+    ids: impl Iterator<Item = &'a str>,
     max_atlas_size: u32,
+    mut texels_left: u64,
 ) -> Vec<(PackedImage, Option<TextureFlags>)> {
-    let mut ids: Vec<&str> = cameras
-        .iter()
-        .filter_map(|(_, camera)| camera.overlay.as_deref())
-        .collect();
+    let mut ids: Vec<_> = ids.collect();
     ids.sort_unstable();
     ids.dedup();
     ids.into_iter()
@@ -643,9 +648,15 @@ fn fluid_overlays(
                 );
                 return None;
             }
+            let texels = u64::from(w) * u64::from(h);
+            if texels > texels_left {
+                log::warn!("skipped fluid overlay {file}: decoded texture budget exhausted");
+                return None;
+            }
             let (w, h, pixels) = decode_resource(root, &file)
                 .map_err(|e| log::warn!("skipped fluid overlay {file}: {e}"))
                 .ok()?;
+            texels_left -= texels;
             let flags = root
                 .read_to_string(&format!("{file}.mcmeta"))
                 .ok()
@@ -1040,6 +1051,42 @@ mod tests {
             [
                 (0..6, Blend::AtlasPage(a, AtlasBlend::Alpha)),
                 (6..12, Blend::AtlasPage(b, AtlasBlend::Alpha))
+            ]
+        );
+    }
+
+    #[test]
+    fn fluid_overlays_respect_the_cumulative_decode_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let textures = dir.path().join("assets/demo/textures");
+        std::fs::create_dir_all(&textures).unwrap();
+        for name in ["first", "second", "third"] {
+            let file = std::fs::File::create(textures.join(format!("{name}.png"))).unwrap();
+            let mut encoder = png::Encoder::new(file, 2, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[255; 16])
+                .unwrap();
+        }
+        let source = ResourceSource::directory(dir.path().to_path_buf());
+        let overlays = fluid_overlays(
+            &source,
+            ["demo:third", "demo:second", "demo:first", "demo:first"].into_iter(),
+            16,
+            8,
+        );
+        let names: Vec<_> = overlays
+            .iter()
+            .map(|((name, ..), _)| name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "sunrise/fluid_overlay/demo:first",
+                "sunrise/fluid_overlay/demo:second"
             ]
         );
     }

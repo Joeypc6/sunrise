@@ -977,14 +977,11 @@ impl crate::game::ServerGame<'_> {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id,
+            core: sunrise_sim::entity_core::EntityCore::new(id, position, velocity),
             state,
             blocks_building: true,
             start_pos: BlockPos::containing(position),
-            position,
             previous: position,
-            velocity,
             age: 0,
             no_gravity: false,
             ground: Default::default(),
@@ -1567,13 +1564,10 @@ impl crate::game::ServerGame<'_> {
             self.common.mining = None;
             return Ok(());
         }
-        if self.common.creative {
-            if self.server.destroy_delay == 0 {
-                self.break_block(hit.pos)?;
-                self.server.destroy_delay = 5;
-            }
-            return Ok(());
-        }
+        // A guest's creative destruction is decided at START
+        // (`ServerPlayerGameMode.handleBlockBreakAction`): `ServerPlayerGameMode.tick` only
+        // advances an already-begun dig's feedback, whatever the mode, so a guest who turned
+        // creative mid-dig breaks nothing here (#7119).
         if self.server.destroy_delay > 0 {
             return Ok(());
         }
@@ -1607,20 +1601,12 @@ impl crate::game::ServerGame<'_> {
             let (pos, ticks) = (m.pos, m.ticks);
             self.destroy_progress_event(pos, hit.face, ticks);
         }
-        let m = self.common.mining.as_mut().ok_or("mining")?;
         // ServerPlayerGameMode breaks a player's block at once only when START saw it instant
         // (its insta-mine); otherwise it waits for the client's STOP_DESTROY_BLOCK
-        // (`guest_stop_digging`), never breaking it on its own count. A guest's tick only
-        // advances feedback: a tool or block that becomes instant after START must not break
-        // the block out of reach. Breaking it here would also take the block from under the
-        // player's crack before the player's client predicts the break, so it gets neither
-        // particles nor sound.
-        if m.progress >= 1.0 && self.server.lan_acting.is_none() {
-            let pos = m.pos;
-            self.common.mining = None;
-            self.break_block(pos)?;
-            self.server.destroy_delay = 5;
-        }
+        // (`guest_stop_digging`), never breaking it on its own count. The tick only advances
+        // feedback: a tool or block that becomes instant after START must not break the block
+        // out of reach, nor take it from under the player's crack before the player's client
+        // predicts the break.
         Ok(())
     }
     pub fn tick_sleep(&mut self) {
@@ -1807,9 +1793,9 @@ impl crate::game::ServerGame<'_> {
                     && (m.species() != sunrise_sim::mobs::Species::ZombifiedPiglin
                         || (m.extra.anger > 0 && m.ai.target.is_some()))
                     && m.alive()
-                    && (m.position.x - position.x).abs() < 8.0
-                    && (m.position.y - position.y).abs() < 5.0
-                    && (m.position.z - position.z).abs() < 8.0
+                    && (m.core.position.x - position.x).abs() < 8.0
+                    && (m.core.position.y - position.y).abs() < 5.0
+                    && (m.core.position.z - position.z).abs() < 8.0
             })
         {
             problem = Some("not_safe");
@@ -2399,7 +2385,7 @@ impl crate::game::ServerGame<'_> {
                 .carts
                 .iter()
                 .map(|c| {
-                    let p = c.position;
+                    let p = c.core.position;
                     (
                         [p.x - 0.49, p.y, p.z - 0.49],
                         [p.x + 0.49, p.y + 0.7, p.z + 0.49],
@@ -2412,8 +2398,14 @@ impl crate::game::ServerGame<'_> {
                 .projectiles
                 .iter()
                 .filter(|p| p.arrow.is_some())
-                .map(|p| p.position)
-                .chain(self.common.entities.tridents.iter().map(|t| t.position))
+                .map(|p| p.core.position)
+                .chain(
+                    self.common
+                        .entities
+                        .tridents
+                        .iter()
+                        .map(|t| t.core.position),
+                )
                 .map(|at| {
                     let b = sunrise_sim::entities::arrows::arrow_bounds(at);
                     (b.min_position().components(), b.max_position().components())

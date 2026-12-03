@@ -150,7 +150,7 @@ pub(in crate::game::client_side) fn names(quads: &[ScreenQuad]) -> Vec<&'static 
                 (_, 0.0, 0.0, 1.0) if r == 3.0 / 255.0 => "mod fire",
                 (_, _, _, 1.0) if r == 25.0 / 255.0 && r == g && g == b => "block",
                 // `ARGB.colorFromFloat(0.1F, ...)`'s alpha, 25.
-                (_, _, _, a) if a == 25.0 / 255.0 => "water",
+                (_, _, _, a) if a == 0.1 => "water",
                 (1.0, 1.0, 1.0, _) if a == 229.0 / 255.0 => "fire",
                 _ => return None,
             })
@@ -1259,7 +1259,8 @@ fn a_camera_in_a_mod_fluid_takes_its_fog_before_the_fog_hooks() {
     let mods: Mods = vec![ModEntry::new("fogmod", Box::new(FogMod(seen.clone())))].into();
     mod_platform::__private::install(mods.clone());
     sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
-    let base = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+    let base =
+        crate::prepared_test_root::prepared_root(&[&["facts.json", "block-behaviours.json"]]);
     let root = sunrise_gameplay_common::game::mods::content_root(&base, &Default::default())
         .unwrap()
         .prepared()

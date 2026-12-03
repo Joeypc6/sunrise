@@ -1949,6 +1949,20 @@ pub trait LevelHost {
     fn has_item_capability(&self, _pos: [i32; 3], _side: Option<Direction>) -> Option<bool> {
         None
     }
+    /// Whether the first provider for [`crate::ENERGY`] at `pos` and `side` answers, as in
+    /// NeoForge's `Level.getCapability(Capabilities.Energy.BLOCK, pos, side)`. `None` as the
+    /// side means unsided, not a search over faces. A provider with zero capacity still answers.
+    /// Returns `Some(false)` for a resident block with no answer, and `None` for an unavailable
+    /// view, unloaded chunk or invalid position. Clients use their resident world and installed
+    /// providers. The game's own answer is a buffer declared with `Registrar::block_energy`. The
+    /// declared-buffer table is built only by the server's block entity pass, so a client view
+    /// (a placement prediction included), or a server before its first block entity pass, cannot
+    /// resolve the game's buffer. Where it would reach it, at a resident mod block entity that no
+    /// provider registered `before_game` answers for, it returns `None`, and no provider after
+    /// the game's is asked. Does not allocate a handler, load chunks or query the server.
+    fn has_energy_capability(&self, _pos: [i32; 3], _side: Option<Direction>) -> Option<bool> {
+        None
+    }
     /// The number of slots on this side, using local resident storage on client views.
     /// Never generates loot or loads chunks. None for unloaded positions or
     /// unsupported storage. Owning game thread only, never in worker hook bodies.
@@ -2094,6 +2108,15 @@ pub trait LevelHost {
     /// (`>= 9`). Both sides answer for the level the view belongs to. None where
     /// [`Self::is_raining`] is None.
     fn sky_darken(&self) -> Option<i32> {
+        None
+    }
+    /// The dimension of the level this view belongs to, as `LevelRef::dimension` gives it
+    /// (`DimensionKey::OVERWORLD`), so a hook that carries no dimension can name the level it
+    /// fires in. Both sides answer for the level the view belongs to; the returned
+    /// `DimensionKey` compares directly or borrows its name via `dim.id(host)` where a `Host` is
+    /// available. `None` in a callback whose level view has no dimension: the friction and hit
+    /// hooks have none.
+    fn dimension(&self) -> Option<DimensionKey> {
         None
     }
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.
@@ -2640,5 +2663,34 @@ impl BossBarOverlay {
     /// The overlay with that name, or None for one vanilla doesn't have.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|overlay| overlay.name() == name)
+    }
+}
+
+#[cfg(test)]
+mod level_host_dimension_tests {
+    use crate::{BlockEntityRef, Compound, DimensionKey, LevelHost, LevelRandomHost};
+
+    struct BareLevel;
+
+    impl LevelHost for BareLevel {
+        fn block_entity_data(&self, _: BlockEntityRef) -> Option<Compound> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_level_view_that_does_not_know_its_level_answers_no_dimension() {
+        let level = BareLevel;
+        assert_eq!(level.dimension(), None);
+        assert_eq!(LevelHost::dimension(&level), None);
+    }
+
+    /// Compile-only: a level random host, such as the one `pre_remove_side_effects` lends,
+    /// reaches the dimension through its `LevelHost` supertrait.
+    #[allow(dead_code)]
+    fn a_dimension_is_reachable_through_a_random_host(
+        host: &mut dyn LevelRandomHost,
+    ) -> Option<DimensionKey> {
+        host.dimension()
     }
 }
