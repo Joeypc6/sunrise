@@ -298,7 +298,21 @@ impl ClientGame<'_> {
         let pos = match world {
             Some(d) if !GUI => {
                 let p = d.previous.lerp(d.position, alpha);
-                glam::DVec3::new(p.x, p.y, p.z)
+                let pos = glam::DVec3::new(p.x, p.y, p.z);
+                self.run_stock_render_state_modifiers("minecraft:ender_dragon", d.id, || {
+                    super::native_render_state_modifiers::basic_entity_render_state(
+                        d.id,
+                        a,
+                        d.ticks as f32 + a,
+                        d.yaw,
+                        0.0,
+                        pos.to_array(),
+                        [16.0, 8.0],
+                        8.0 * 0.85,
+                        camera,
+                    )
+                });
+                pos
             }
             _ => glam::DVec3::ZERO,
         };
@@ -521,7 +535,7 @@ impl ClientGame<'_> {
             let bob = f64::from(sunrise_client::end_crystal::y(c.time as f32 + a));
             let to = glam::DVec3::new(c.position.x, c.position.y + bob, c.position.z);
             // `submitCrystalBeams(..., state.ageInTicks, ...)`: the dragon's own age.
-            self.crystal_beam(pos, to - pos, d.ticks as f32 + a, camera, out);
+            self.crystal_beam(pos, to - pos, self.visual_ticks() as f32 + a, camera, out);
         }
     }
     /// `submitCrystalBeams`: an eight-sided scrolling beam tube from `from` (+2 up) along `delta`,
@@ -628,12 +642,12 @@ impl ClientGame<'_> {
         let [right, up] = super::billboard_axes(self.camera_orientation());
         for b in self.common.entities.projectiles.iter().filter(|p| {
             p.kind == sunrise_sim::projectiles::ProjectileKind::DragonFireball
-                && !self.hides_as_camera(p.id)
+                && !self.hides_as_camera(p.core.id)
         }) {
             let p = glam::DVec3::new(
-                b.previous.x + (b.position.x - b.previous.x) * alpha,
-                b.previous.y + (b.position.y - b.previous.y) * alpha,
-                b.previous.z + (b.position.z - b.previous.z) * alpha,
+                b.previous.x + (b.core.position.x - b.previous.x) * alpha,
+                b.previous.y + (b.core.position.y - b.previous.y) * alpha,
+                b.previous.z + (b.core.position.z - b.previous.z) * alpha,
             ) - camera;
             // DragonFireballRenderer: scale 2, full bright.
             let h = 1.0;
@@ -895,8 +909,16 @@ impl ClientGame<'_> {
                 let w = f64::from(m.width()) / 2.0;
                 let h = f64::from(m.height());
                 touches(
-                    Vec3::new(m.position.x - w, m.position.y, m.position.z - w),
-                    Vec3::new(m.position.x + w, m.position.y + h, m.position.z + w),
+                    Vec3::new(
+                        m.core.position.x - w,
+                        m.core.position.y,
+                        m.core.position.z - w,
+                    ),
+                    Vec3::new(
+                        m.core.position.x + w,
+                        m.core.position.y + h,
+                        m.core.position.z + w,
+                    ),
                 )
             })
     }

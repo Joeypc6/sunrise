@@ -734,7 +734,7 @@ pub trait BlockEntityDrawContext {
     /// Draws living entity `entity` through its type's renderer under `draw`'s current pose, as
     /// vanilla's `SpawnerRenderer.submitEntityInSpawner` submits the spawner's display entity
     /// through `EntityRenderDispatcher` after its own transforms: a mob shown inside a block, in
-    /// a jar or a cage, carried in a player's arms (Carry On's `CarriedObjectRender.drawEntity`).
+    /// a jar or a cage, carried in a player's arms.
     /// The entity's feet are at the pose's origin and it faces `+z`, a block to a block unless
     /// the pose scales it. It is lit by [`Self::light`], the fixed light setting
     /// ([`Self::set_light`]; [`Self::level_light`] and [`Self::unlit`] do not cover it), at
@@ -950,6 +950,20 @@ pub trait WorldDrawContext {
     fn text_width(&self, text: &Text) -> f32 {
         unimplemented!("WorldDrawContext::text_width")
     }
+    /// Draws a mesh laid out by
+    /// [`ClientTextClientHost::prepare_text`](crate::prelude::ClientTextClientHost::prepare_text)
+    /// under `pose` at `origin`, as [`Self::text`] draws its text with its options, each vertex's
+    /// colour multiplied by `0xAARRGGBB` `argb` (a fade): with `0xFFFFFFFF`, exactly the
+    /// vertices [`Self::text`] draws. Returns the width drawn, in font pixels. Refuses what
+    /// [`Self::text`] refuses ([`DrawError::NonFinite`]) and a stale mesh
+    /// ([`DrawError::StaleTextMesh`]); on `Err` nothing is drawn.
+    fn draw_text_mesh(
+        &mut self,
+        mesh: TextMeshRef,
+        origin: [f64; 3],
+        pose: [f32; 12],
+        argb: u32,
+    ) -> Result<f32, DrawError>;
     /// Draw every valid visible copy in `instances` of the resolved `model`.
     ///
     /// One batch per model. The engine uploads only the instance records on the opaque
@@ -1145,7 +1159,10 @@ pub trait RenderLevelStageContext {
 /// pass runs in the compiled frame graph. Self-sampling the pass's own target returns
 /// [`PipelineDrawError::TargetReadWriteHazard`].
 pub trait OffscreenDrawContext {
-    /// Record a retained GPU [`MeshRef`] draw into this offscreen pass.
+    /// Record a retained GPU [`MeshRef`] draw into this offscreen pass. Checked as
+    /// [`WorldDrawContext::draw_mesh`] checks it: [`PipelineDrawError::InvalidRange`] for a
+    /// range outside the mesh, and for a `Quads`, `Lines` or `TriangleFan` draw whose generated
+    /// indices would not fit the device's largest buffer. A refused draw records nothing.
     fn draw_mesh(
         &mut self,
         pipeline: RenderPipelineRef,
@@ -1157,7 +1174,11 @@ pub trait OffscreenDrawContext {
         Err(PipelineDrawError::Pipeline(RenderPipelineError::Invalid))
     }
 
-    /// Record a transient per-frame vertex/index draw into this offscreen pass.
+    /// Record a transient per-frame vertex/index draw into this offscreen pass. Checked as
+    /// [`WorldDrawContext::draw_vertices`] checks it: [`PipelineDrawError::InvalidRange`] for an
+    /// index that, after `base_vertex`, addresses a record below 0 or past the shortest
+    /// vertex-step slice, for an instance range past an instance-step slice, and for generated
+    /// indices too large for the device's largest buffer. A refused draw records nothing.
     fn draw_vertices(
         &mut self,
         pipeline: RenderPipelineRef,

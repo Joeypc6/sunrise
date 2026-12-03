@@ -487,7 +487,7 @@ pub mod tests {
                 ),
             )
             .unwrap();
-            Runtime::load(&compiled.join("sunrise-engine"), built).unwrap()
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), built, &[]).unwrap()
         };
         let make_content = |file_name: &str, manifest: &str, files: &[(&str, &[u8])]| {
             let path = f.0.join(file_name);
@@ -926,8 +926,9 @@ pub mod tests {
             ),
         )
         .unwrap();
-        let host_runtime =
-            Arc::new(Runtime::load(&compiled.join("sunrise-engine"), HOST_BUILT).unwrap());
+        let host_runtime = Arc::new(
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), HOST_BUILT, &[]).unwrap(),
+        );
         let make_content = |file_name: &str, id: &str, side: &str| {
             let path = f.0.join(file_name);
             let manifest = format!(
@@ -1113,8 +1114,9 @@ pub mod tests {
             ),
         )
         .unwrap();
-        let host_runtime =
-            Arc::new(Runtime::load(&compiled.join("sunrise-engine"), HOST_BUILT).unwrap());
+        let host_runtime = Arc::new(
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), HOST_BUILT, &[]).unwrap(),
+        );
         let make_content = |file_name: &str, id: &str, side: &str| {
             let path = f.0.join(file_name);
             let manifest = format!(
@@ -1325,9 +1327,9 @@ pub mod tests {
                 r.register_custom_stat("runes:casts").unwrap();
                 r.register_attachment_type(
                     mod_api::AttachmentDescriptor::new("runes:charge", || ()).sync(
-                        mod_api::AttachmentCodec {
-                            encode: |_| Ok(Default::default()),
-                            decode: |_| Ok(()),
+                        mod_api::AttachmentSyncCodec {
+                            encode: |_, _, _| Ok(Some(Default::default())),
+                            decode: |_, _| Ok(()),
                         },
                     ),
                 )
@@ -1395,7 +1397,7 @@ pub mod tests {
                 ),
             )
             .unwrap();
-            Runtime::load(&compiled.join("sunrise-engine"), built).unwrap()
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), built, &[]).unwrap()
         };
         let path = f.0.join("runes.smod");
         std::fs::write(
@@ -1542,8 +1544,10 @@ pub mod tests {
             )
             .unwrap();
         }
-        let native =
-            Arc::new(Runtime::load(&compiled.join("sunrise-engine"), BUILT_HOSTS).unwrap());
+        let native = Arc::new(
+            Runtime::load_with_builtins(&compiled.join("sunrise-engine"), BUILT_HOSTS, &[])
+                .unwrap(),
+        );
 
         let mods_dir = f.0.join(mod_list::DIR);
         std::fs::create_dir_all(&mods_dir).unwrap();
@@ -1929,7 +1933,7 @@ pub mod tests {
                 .unwrap()
                 .extract(&package)
                 .unwrap();
-            Runtime::load(&dir.join("sunrise-engine"), BUILT).unwrap()
+            Runtime::load_with_builtins(&dir.join("sunrise-engine"), BUILT, &[]).unwrap()
         }
     }
     impl Drop for Fixture {
@@ -1943,7 +1947,7 @@ pub mod tests {
     /// the working directory, so children sharing one (the temp dir) race on that cache.
     pub fn run_in_child(test: &str, mode: &str) {
         use sunrise_gameplay_common::game::test_fixtures::{
-            child_test_name, output_within, ran_one_test,
+            child_test_name, output_within, print_child_output, ran_one_test,
         };
 
         let test = child_test_name(test);
@@ -1961,8 +1965,7 @@ pub mod tests {
         let output = output_within(&mut command, &test, mode);
         std::fs::remove_dir_all(&cwd).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
-        print!("{stdout}");
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        print_child_output(&test, mode, &output);
         assert!(output.status.success() && ran_one_test(&stdout));
     }
 

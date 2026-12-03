@@ -525,6 +525,9 @@ impl crate::game::ClientGame<'_> {
                 }
                 Ok(Err(error)) => {
                     *out = surface.into_vertices();
+                    super::native_block_entity_draw::release_additive(
+                        super::native_block_entity_draw::count_tagged_quads(&out[start..]),
+                    );
                     out.truncate(start);
                     // What the renderer nested went with its geometry.
                     super::native_block_entity_draw::forget_nested_draws_from(start);
@@ -541,6 +544,9 @@ impl crate::game::ClientGame<'_> {
                 }
                 Err(error) => {
                     *out = surface.into_vertices();
+                    super::native_block_entity_draw::release_additive(
+                        super::native_block_entity_draw::count_tagged_quads(&out[start..]),
+                    );
                     out.truncate(start);
                     // What the renderer nested went with its geometry.
                     super::native_block_entity_draw::forget_nested_draws_from(start);
@@ -618,6 +624,7 @@ mod tests {
                 painting: None,
                 item_frame: None,
                 attachments: None,
+                equipment: None,
             }
             .into();
             for (world_origin, expected) in [(Some(at), 0x7030), (None, 0x50A0)] {
