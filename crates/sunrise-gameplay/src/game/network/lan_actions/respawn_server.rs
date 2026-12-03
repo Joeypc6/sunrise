@@ -106,9 +106,10 @@ impl crate::game::ServerGame<'_> {
                     })
                     .or_else(|| {
                         self.common
+                            .entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == id)
+                            .find(|m| m.core.id == id)
                             .map(|m| self.mob_entity(m))
                     })
             }
@@ -511,9 +512,10 @@ impl crate::game::ServerGame<'_> {
             }),
             None => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| self.mob_entity(m)),
         }
     }
@@ -529,7 +531,7 @@ impl crate::game::ServerGame<'_> {
         if self.combat_player(id).is_some() {
             return Some("minecraft:player".into());
         }
-        if let Some(m) = self.common.mobs.iter().find(|m| m.id == id) {
+        if let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
             return Some(m.kind.id.clone());
         }
         // A mob that blew up this tick has left the list, but vanilla's player
@@ -545,6 +547,7 @@ impl crate::game::ServerGame<'_> {
             return Some(kind.clone());
         }
         self.common
+            .entities
             .dragon
             .as_ref()
             .filter(|d| d.id == id)
@@ -718,6 +721,7 @@ impl crate::game::ServerGame<'_> {
             collision: Some(self.common.collision),
             border: &self.common.border,
             streaming: Some(&self.server.streaming),
+            ticking: Some(self.server.chunk_ticking.tickets.levels()),
         };
         if let Some(host) = self.server.lan.as_mut() {
             if missing {

@@ -551,9 +551,10 @@ fn on_off(on: bool) -> &'static str {
 }
 impl Renderer {
     /// The first-person hand's quads, which follow `first` quads of the entity buffer.
-    /// Unmarks the clouds just drawn (`fs_hdr_cloud_mark`).
-    fn mark_clouds(&self, pass: &mut wgpu::RenderPass<'_>, quads: u32) {
-        if !light_marks(self.output.frame.format, self.hdr.is_some())
+    /// Unmarks the clouds just drawn (`fs_hdr_cloud_mark_plain`).
+    fn mark_clouds(&self, pass: &mut wgpu::RenderPass<'_>, ranges: &[std::ops::Range<u32>]) {
+        if ranges.is_empty()
+            || !light_marks(self.output.frame.format, self.hdr.is_some())
             || self.hdr.as_ref().is_none_or(|h| !h.lighting)
         {
             return;
@@ -563,7 +564,9 @@ impl Renderer {
         pass.set_bind_group(1, &self.cloud_group, &[]);
         pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..quads * 6, 0, 0..1);
+        for range in ranges {
+            pass.draw_indexed(range.clone(), 0, 0..1);
+        }
         pass.set_bind_group(0, &self.group, &[]);
     }
     /// Unmarks translucent terrain, over the draws that just blended it (`fs_translucent_mark`).
@@ -935,12 +938,18 @@ impl Renderer {
     pub fn device_lost(&self) -> bool {
         self.device_lost.load(std::sync::atomic::Ordering::Relaxed)
     }
-
     /// The device this renderer draws on: equal for two renderers exactly when the later one was
     /// made on the earlier one's device (`RendererDevice::Reuse`). A recovery after a device loss
     /// or any other newly opened device gets a new one.
     pub fn device_id(&self) -> u64 {
         self.device_id
+    }
+    /// Marks the device lost, as its loss callback does, so a test drives the game's recovery.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn test_mark_device_lost(&self) {
+        self.device_lost
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 /// Encodes the copy of `texture`'s `size` pixels into a mappable buffer.

@@ -22,7 +22,7 @@ from tools import lab, oracle_harness, test_rust_parity as base, test_model_baki
 
 ORACLE = "VanillaWritableBookOracle"
 ITEMS_TEST = "item_data::ingredient_components::tests::writable_book_pages_keep_their_filtered_text"
-CLIENT_TEST = "game::client_side::native_client_screens::client_screen_tests::done_on_an_unedited_book_sends_it_and_drops_its_filtered_text"
+CLIENT_TEST = "cut_layout::game::client_side::native_client_screens::client_screen_tests::done_on_an_unedited_book_sends_it_and_drops_its_filtered_text"
 
 
 def java_version_string():
@@ -78,14 +78,14 @@ def main():
     if args.record:
         print(f"Recorded vanilla writable book witness: {witness}")
         return
-    oracle_harness.run_logged(
+    oracle_harness.run_tests(
         ["cargo", "test", "--locked", "-p", "sunrise-items", "--lib", "--", "--ignored", "--exact", ITEMS_TEST],
         build, "rust-items",
         env=lab.game_env(SUNRISE_WRITABLE_BOOK_WITNESS=witness.resolve()),
     )
     if f"test {ITEMS_TEST} ... ok" not in (build / "rust-items.log").read_text(encoding="utf-8"):
         raise AssertionError(f"Rust witness replay did not run: {ITEMS_TEST}")
-    oracle_harness.run_logged(
+    oracle_harness.run_tests(
         [lab.parity_fixtures(), CLIENT_TEST, "--ignored", "--exact"],
         build, "rust-client",
         env=lab.game_env(

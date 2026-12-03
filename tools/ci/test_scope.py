@@ -61,8 +61,8 @@ READERS = {
     ],
     # The pinned Rust, the mods library's template and the packager's game/SDK lock pair.
     "sunrise-native-build": [
-        "crates/sunrise-client/src/native_mod_entry.rs.template", "tools/ci/rust-version",
-        "tools/fixtures/sdk-git-patches",
+        "crates/sunrise-client/src/native_mod_entry.rs.template", "extras/libraries/geckolib",
+        "tools/ci/rust-version", "tools/fixtures/sdk-git-patches",
     ],
     # The pipeline bench example links the bench mod's source in.
     "sunrise-mod-host": ["tools/fixtures/mod-pipeline-bench"],
@@ -74,14 +74,15 @@ READERS = {
         "crates/sunrise-gameplay/src", "crates/sunrise-mod-vocab/src/hooks", "crates/sunrise-world/src",
         "docs/api/launch-reference.md", "docs/modding/examples/src/worldgen.rs",
     ],
+    # The parked-level import test reads the hub's JVM kit cases.
     "sunrise-gameplay": [
-        "crates/sunrise-core/src/prepared_test_root.rs", "crates/sunrise-mod-vocab/src/hooks", "tests/fixtures",
+        "crates/sunrise-core/src/prepared_test_root.rs", "crates/sunrise-mod-vocab/src/hooks",
+        "crates/sunrise-sim/src/lan/hub/chunk_send_cases.json", "tests/fixtures",
     ],
     # Its prepared-data dailies include the shared prepared-root boundary.
     "sunrise-client-gameplay": [
         "crates/sunrise-core/src/prepared_test_root.rs", "crates/sunrise-mod-vocab/src/hooks",
     ],
-    "sunrise-parity-fixtures": [*SUNRISE_CLIENT, "crates/sunrise-gameplay-common/src/game/parity_fixtures.rs"],
     "sunrise-sim": [
         "crates/sunrise-client/tests/fixtures/advancement-icons/data",
         "crates/sunrise-client/tests/fixtures/dialog_codec_cases.json",
@@ -105,6 +106,7 @@ READERS = {
         "crates/sunrise-client/src", "crates/sunrise-gameplay-common/src", "crates/sunrise-gameplay/src",
         "crates/sunrise-client-gameplay/src", "crates/sunrise-mod-vocab/src",
     ],
+    "sunrise-items": ["crates/sunrise-core/src/prepared_test_root.rs"],
     "sunrise-mod-api": MOD_API_GEN,
     "sunrise-mod-api-gen": [
         *MOD_API_GEN,
@@ -121,7 +123,7 @@ READERS = {
         "tools/mixins/narrow-reference-rule.patch",
     ],
     "sunrise-mod-render": MOD_API_GEN,
-    "sunrise-official": ["packaging/windows/exe.rs", "packaging/macos/exe.rs"],
+    "sunrise-official": ["extras", "extras/mods", "packaging/windows/exe.rs", "packaging/macos/exe.rs"],
     "sunrise-perf": ["crates/sunrise-perf-format/tests/fixtures", "tests/fixtures/pacing_slow_frames.hzperf"],
     "sunrise-port-pack": ["docs/modpacks/atm10-mods.csv"],
     "sunrise-prepare": [
@@ -146,7 +148,8 @@ READERS = {
     "sunrise-world": ["crates/sunrise-core/src/prepared_test_root.rs"],
     # Commands (tokens, icons, package), not tests: listed so the scan finds nothing unexplained.
     "xtask": [
-        "crates/sunrise-client/src", "crates/sunrise-mod-vocab/src/hooks", "crates/sunrise-perf/web",
+        "crates/sunrise-client/src", "crates/sunrise-mod-vocab/src/hooks",
+        "extras", "crates/sunrise-perf/web",
         "crates/sunrise-prepare", "crates/sunrise-theme", "docs/media/brand", "mods/sunrise/src/test/java", "packaging",
         "research-lock.json", "tools", "LICENSES/MIT-Horizon.txt",
     ],
@@ -157,7 +160,7 @@ SCANNED = {"sunrise-game-data": ["crates"]}
 # Literals the scan takes for a walk up to crates/ that are not one (a ".." among path-traversal checks).
 # "machines/.." in a test's sample paths, "mods/" in an instance's file names: no read either.
 NOT_READS = {
-    "sunrise-client": {"crates"}, "sunrise-client-lib": {"crates"}, "sunrise-parity-fixtures": {"crates"},
+    "sunrise-client": {"crates"}, "sunrise-client-lib": {"crates"},
     "sunrise-gameplay-common": {"crates"}, "sunrise-sim": {"crates"},
     "sunrise-level": {"crates/sunrise-client-render"},
     "sunrise-mod-package": {"crates"},

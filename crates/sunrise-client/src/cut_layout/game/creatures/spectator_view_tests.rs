@@ -8,6 +8,7 @@ use sunrise_core::geometry::Vec3;
 use sunrise_level::chunk::Chunk;
 use sunrise_protocol::{
     connection::Pipe,
+    entity_data::{Value, serializer},
     packets::play::{self, Clientbound as C},
 };
 use sunrise_sim::mobs::{Mob, MobTypes};
@@ -102,7 +103,7 @@ fn a_spectator_sees_the_invisible_body() {
     let kind = Arc::new(types.types["minecraft:pig"].clone());
     let mut pig = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
     pig.invisible = true;
-    game.mobs.push(pig);
+    game.entities.mobs.push(pig);
     let camera = glam::DVec3::new(6.5, 65.0, 6.5);
 
     // Anyone but a spectator sees no body at all.
@@ -201,13 +202,25 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
     };
     set_mode(&mut game, GameMode::Survival);
 
+    // Shared flag 6 (0x40) as the server syncs it: a remote client reads glowing from this
+    // `SetEntityData`, matching vanilla 26.3 `Entity.isCurrentlyGlowing`. Bit 0x20 keeps the
+    // body hidden; `apply_set_entity_data_entry` records the flag for any id and `apply` sets
+    // the mob's invisible state.
+    let set_shared_flags = |game: &mut sunrise_client_gameplay::game::ClientGame<'_>, flags: i8| {
+        game.handle_packet(C::SetEntityData(play::SetEntityData {
+            id: 1,
+            values: vec![(0, serializer::BYTE, Value::Byte(flags))],
+        }))
+        .unwrap();
+    };
+
     let draw_mobs_at =
         |game: &sunrise_client_gameplay::game::ClientGame<'_>, cam: glam::DVec3, skinning: bool| {
             game.client.skin_frame.borrow_mut().clear_draws();
             let mut frame = game.begin_mob_geometry(cam, alpha);
             frame.living.skinning = skinning;
             let mut out = Vec::new();
-            game.mob_run_geometry(&frame, 0..game.mobs.len(), &mut out);
+            game.mob_run_geometry(&frame, 0..game.entities.mobs.len(), &mut out);
             let skin = game.client.skin_frame.borrow();
             let matrices: Vec<[f32; 16]> = skin
                 .jobs
@@ -219,7 +232,7 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
 
     // Baseline: visible bare illusioner (both CPU and GPU-skinned positive control).
     let bare = mob.clone();
-    game.mobs.push(bare.clone());
+    game.entities.mobs.push(bare.clone());
     let (visible_body_only, bare_cpu_mats) = draw_mobs_at(&game, camera, false);
     assert!(bare_cpu_mats.is_empty());
     let body_verts = visible_body_only.len();
@@ -241,7 +254,7 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
         sunrise_items::equipment::HEAD,
         Some(ItemStack::new("minecraft:carved_pumpkin", 1)),
     );
-    game.mobs[0] = mob.clone();
+    game.entities.mobs[0] = mob.clone();
     let (visible_with_gear, _) = draw_mobs_at(&game, camera, false);
     let gear_verts = visible_with_gear.len() - body_verts;
     assert!(
@@ -324,18 +337,18 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
     let mut want_bow_skin_mats = Vec::with_capacity(illusioner::COPIES * bow_skin_job_count);
     for target in mirror_origins_f32 {
         let mut ref_mob = mob.clone();
-        ref_mob.position = Vec3::new(
+        ref_mob.core.position = Vec3::new(
             f64::from(target.x),
             f64::from(target.y),
             f64::from(target.z),
         );
-        ref_mob.previous = ref_mob.position;
+        ref_mob.previous = ref_mob.core.position;
         // Split bow-only vs bow+head vertices cleanly so we match exact layer submission order.
         let mut bow_only_mob = ref_mob.clone();
         bow_only_mob
             .extra
             .set_slot_stack(sunrise_items::equipment::HEAD, None);
-        game.mobs[0] = bow_only_mob;
+        game.entities.mobs[0] = bow_only_mob;
         let (ref_cpu_bow, _) = draw_mobs_at(&game, glam::DVec3::ZERO, false);
         let bow_v_count = ref_cpu_bow.len() - body_verts;
         assert!(bow_v_count > 0);
@@ -354,7 +367,7 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
         let (_, ref_skin_mats) = draw_mobs_at(&game, glam::DVec3::ZERO, true);
         want_bow_skin_mats.extend_from_slice(&ref_skin_mats[bare_skin_mats.len()..]);
 
-        game.mobs[0] = ref_mob;
+        game.entities.mobs[0] = ref_mob;
         let (ref_cpu_all, _) = draw_mobs_at(&game, glam::DVec3::ZERO, false);
         let head_v_count = ref_cpu_all.len() - body_verts - bow_v_count;
         assert!(head_v_count > 0, "worn carved pumpkin draws head vertices");
@@ -374,7 +387,7 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
         ticks: 0,
         offsets: [offsets, offsets],
     });
-    game.mobs[0] = mob.clone();
+    game.entities.mobs[0] = mob.clone();
 
     for skinning in [false, true] {
         let (out, skin_mats) = draw_mobs_at(&game, camera, skinning);
@@ -453,9 +466,9 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
 
     // Glowing + invisible: keeps all 4 mirrors AND records outlines for all 4.
     game.client.glowing_vertices.borrow_mut().clear();
-    game.mobs[0].glowing = true;
-    game.mobs[0].extra.set_main_hand_stack(None);
-    game.mobs[0]
+    set_shared_flags(&mut game, 0x20 | 0x40);
+    game.entities.mobs[0].extra.set_main_hand_stack(None);
+    game.entities.mobs[0]
         .extra
         .set_slot_stack(sunrise_items::equipment::HEAD, None);
     let (glow_out, _) = draw_mobs_at(&game, camera, false);
@@ -466,7 +479,7 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
     );
 
     // Spectator view: illusioner mirrors stay opaque (0xFF), not forced translucent (0x26).
-    game.mobs[0].glowing = false;
+    set_shared_flags(&mut game, 0x20);
     set_mode(&mut game, GameMode::Spectator);
     let (spec_out, _) = draw_mobs_at(&game, camera, false);
     assert_eq!(spec_out.len(), body_verts * illusioner::COPIES);

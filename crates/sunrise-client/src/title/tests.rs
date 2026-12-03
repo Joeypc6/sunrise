@@ -845,21 +845,20 @@ fn only_the_vertical_wheel_cycles_a_create_world_button() {
 }
 
 #[test]
-fn stick_scroll_moves_the_world_list_with_the_pointer_outside_it() {
+fn wheel_at_scroll_area_moves_the_world_list() {
     let mut f = Fixture::new();
     for i in 0..10 {
         f.world(&format!("World{i}"), &format!("World {i}"));
     }
     f.select();
     let (outside, size) = ((10.0, 2.0), (480.0, 262.0));
-    f.title.scroll_worlds(-1.0, outside, size);
+    assert!(!f.title.scroll_worlds(-1.0, outside, size));
     assert_eq!(f.title.scroll.get().amount, 0.0);
-    f.title.step_scroll(-1.0, outside, size);
-    assert_eq!(f.title.scroll.get().amount, 0.0);
-    // The stick goes by the list the last frame drew.
-    crate::widgets::scroll_area([0.0, 32.0, 400.0, 166.0], 0.0, 100.0);
-    crate::widgets::end_frame(u64::MAX);
-    f.title.stick_scroll(-1.0, outside, size);
+    // Aiming the wheel at a registered scroll area scrolls the world list via
+    // vanilla mouse-wheel dispatch.
+    let area = [0.0, 32.0, 400.0, 166.0];
+    let at = sunrise_client_input::focus_nav::scroll_point(area, &[]);
+    assert!(f.title.scroll_worlds(-1.0, at, size));
     assert_eq!(f.title.scroll.get().amount, 18.0);
 }
 
@@ -1049,6 +1048,29 @@ fn classic_world_selection_is_silent_until_the_entry_launches() {
     let mut f = Fixture::new();
     f.world("World", "World");
     f.title.enter_singleplayer();
+    assert_eq!(
+        f.title.click(240.0, 60.0, (480.0, 262.0)),
+        (Action::None, false)
+    );
+    assert_eq!(
+        f.title.click(240.0, 60.0, (480.0, 262.0)),
+        (
+            Action::Play {
+                folder: "World".into()
+            },
+            true
+        )
+    );
+}
+
+#[test]
+fn focusing_a_world_row_does_not_turn_a_single_click_into_a_join() {
+    let mut f = Fixture::new();
+    f.world("World", "World");
+    f.title.enter_singleplayer();
+    assert!(f.title.focus_world_row((240.0, 60.0), (480.0, 262.0)));
+    // First mouse click after keyboard/controller focus stays on the selector; a
+    // second quick mouse click joins, matching vanilla's 250 ms double-click.
     assert_eq!(
         f.title.click(240.0, 60.0, (480.0, 262.0)),
         (Action::None, false)
@@ -2351,13 +2373,6 @@ fn optimizing_without_a_backup_upgrades_chunks_and_returns_to_the_list() {
     ));
     f.click("I Know What I'm Doing!");
     assert!(matches!(f.title.mode, Mode::Optimize { .. }));
-    // Nothing but a press stops it: no pad button either.
-    assert!(
-        f.title
-            .buttons(427.0, 240.0)
-            .iter()
-            .all(|b| b.action.is_none())
-    );
     // OptimizeWorldScreen ignores Escape.
     f.title.escape();
     wait_while_optimizing(&mut f);
@@ -2465,7 +2480,6 @@ fn a_button_label_wider_than_its_button_stays_inside_it() {
         id: 40,
         icon: None,
         trailing: None,
-        action: None,
     };
     assert!(HudBatch::text_width(&atlas, &b.label) > b.w - 4.0);
     let mut batch = HudBatch::scratch([640, 480]);
@@ -2682,7 +2696,6 @@ mod text_and_icon {
             id: 0,
             icon: None,
             trailing: icon,
-            action: None,
         }
     }
     /// The x of every vertex of the label's text.
@@ -3193,4 +3206,12 @@ mod hidden_features {
         };
         assert_ne!(main_realms, realms.subscreen_key());
     }
+}
+
+#[test]
+fn parse_seed_matches_world_options_parse_seed() {
+    // U+00A0 is above 0x20: Java String.trim keeps it, so it is hashed ("\u{a0}".hashCode() == 160).
+    assert_eq!(parse_seed("\u{a0}"), Some(160));
+    // Long.parseLong accepts Arabic-Indic digits.
+    assert_eq!(parse_seed("\u{663}"), Some(3));
 }

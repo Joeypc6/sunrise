@@ -229,19 +229,6 @@ impl ClientGame<'_> {
         }
     }
 
-    /// The dialog itself shows, with a text input to start on.
-    pub(in crate::game::client_side) fn dialog_starts_typing(&self) -> bool {
-        !self.client.dialogs.0.warning
-            && self.client.dialogs.0.waiting.is_none()
-            && self.dialog_has_text_field()
-    }
-    /// The dialog's focus is a text input of many lines, where Enter is a new line.
-    pub(in crate::game::client_side) fn dialog_typing_lines(&self) -> bool {
-        self.client.dialogs.0.open.as_ref().is_some_and(|o| {
-            let field = o.focus.and_then(|f| o.fields.get(f));
-            matches!(field, Some(Some(Field::Multi(_))))
-        })
-    }
     /// Whether the dialog's focus is one of its text inputs, which takes the
     /// keys.
     pub fn dialog_typing(&self) -> bool {
@@ -630,8 +617,7 @@ impl ClientGame<'_> {
                     widgets::join_for_narration(&[&title.plain(), &message.plain()]),
                 )
             });
-            let mut confirm = Confirm::new(&atlas.font, (w, h), &title, &message);
-            confirm.declare_no();
+            let confirm = Confirm::new(&atlas.font, (w, h), &title, &message);
             confirm.draw(batch, atlas, cursor, [&disconnect, &back]);
             self.draw_overlay_mounted_widgets(batch, "dialog");
             return;
@@ -656,18 +642,7 @@ impl ClientGame<'_> {
                 let (bx, by) = (((w - 200.0) / 2.0).trunc(), top + 33.0);
                 let hover = ui::hovered(cursor, bx, by, 200.0, 20.0);
                 widgets::with_native_action(1 << 32, || {
-                    ui::action_button(
-                        batch,
-                        atlas,
-                        widgets::Action::Back,
-                        bx,
-                        by,
-                        200.0,
-                        20.0,
-                        &label,
-                        active,
-                        hover,
-                    );
+                    ui::button(batch, atlas, bx, by, 200.0, 20.0, &label, active, hover);
                 });
             }
             self.draw_overlay_mounted_widgets(batch, "dialog");
@@ -1053,14 +1028,7 @@ impl ClientGame<'_> {
                         (!clipped || in_area(cursor.1)) && ui::hovered(cursor, x, y, bw, bh);
                     let b = buttons[index];
                     widgets::with_native_action((7 << 32) | (index as u64), || {
-                        if open.dialog.escape_button() == Some(index) {
-                            let action = widgets::Action::Cancel;
-                            ui::action_button(
-                                batch, atlas, action, x, y, bw, bh, &b.label, true, hover,
-                            );
-                        } else {
-                            ui::button(batch, atlas, x, y, bw, bh, &b.label, true, hover);
-                        }
+                        ui::button(batch, atlas, x, y, bw, bh, &b.label, true, hover);
                     });
                     if let Some(t) = &b.tooltip {
                         widgets::last_narratable(|n| n.hint = Some(t.plain()));
@@ -1315,9 +1283,6 @@ impl ClientGame<'_> {
             return false;
         };
         let cursor = self.client.cursor;
-        let stick_scroll = self.pad_stick_scroll();
-        // A focus step past the body's edge scrolls the body, not a box it's leaving.
-        let step_scroll = self.pad_step_scroll();
         if let Some(open) = self.client.dialogs.0.open.as_mut() {
             let [_, ay, _, ah] = layout.area;
             if delta != 0.0 && cursor.1 >= ay && cursor.1 < ay + ah {
@@ -1331,7 +1296,7 @@ impl ClientGame<'_> {
                             } if ui::hovered(cursor, x, y, w, h) => Some(input),
                             _ => None,
                         });
-                if let Some(input) = hovered_cycle.filter(|_| !stick_scroll) {
+                if let Some(input) = hovered_cycle {
                     // CycleButton.mouseScrolled: up goes back.
                     cycle(open, input, if delta > 0.0 { -1 } else { 1 });
                     return true;
@@ -1356,16 +1321,13 @@ impl ClientGame<'_> {
                         },
                         _ => None,
                     });
-                if let Some(Some(Field::Multi(edit))) = text
-                    .filter(|_| !step_scroll)
-                    .and_then(|i| open.fields.get_mut(i))
-                {
+                if let Some(Some(Field::Multi(edit))) = text.and_then(|i| open.fields.get_mut(i)) {
                     edit.wheel(delta);
                     return true;
                 }
             }
             let [ax, _, aw, _] = layout.area;
-            if stick_scroll || step_scroll || ui::hovered(cursor, ax, ay, aw, ah) {
+            if ui::hovered(cursor, ax, ay, aw, ah) {
                 open.scroll.wheel(delta, 10.0, ay, ay + ah, layout.content);
                 return true;
             }
@@ -1411,11 +1373,14 @@ impl ClientGame<'_> {
 
     /// Directly activate the selected Dialog child by its bound native action tag without
     /// coordinate re-hit-testing (never falling through to `Part::Line` text clicks or siblings).
+    /// `capture_drag` is true only for a live primary-button pointer press, so a programmatic
+    /// `press(id)` never retargets an in-flight physical field selection or slider drag.
     pub(in crate::game) fn dialog_press_child(
         &mut self,
         tag: u64,
         mapped_cursor: (f32, f32),
         original_rect: [f32; 4],
+        capture_drag: bool,
     ) -> Result<bool> {
         let kind = tag >> 32;
         let payload = (tag & 0xFFFF_FFFF) as usize;
@@ -1462,7 +1427,9 @@ impl ClientGame<'_> {
                         open.focus = Some(input);
                         edit.focused = true;
                         edit.click(&self.client.gui.atlas, mapped_cursor.0, false, false);
-                        open.selecting = Some(input);
+                        if capture_drag {
+                            open.selecting = Some(input);
+                        }
                         Ok(true)
                     }
                     Some(Some(Field::Multi(edit))) => {
@@ -1470,7 +1437,9 @@ impl ClientGame<'_> {
                         [edit.x, edit.y, edit.width, edit.height] = [x, y, w, h];
                         edit.set_focused(true);
                         edit.click(&self.client.gui.atlas.font, mapped_cursor, shift, false);
-                        open.selecting = Some(input);
+                        if capture_drag {
+                            open.selecting = Some(input);
+                        }
                         Ok(true)
                     }
                     _ => Ok(false),
@@ -1503,7 +1472,9 @@ impl ClientGame<'_> {
                 let [x, _, w, _] = original_rect;
                 if let Some(v) = open.values.get_mut(input) {
                     open.focus = Some(input);
-                    open.dragging = Some(input);
+                    if capture_drag {
+                        open.dragging = Some(input);
+                    }
                     *v = InputValue::Slider(ui::slider_value(x, w, mapped_cursor.0) as f32);
                     Ok(true)
                 } else {
@@ -1529,6 +1500,72 @@ impl ClientGame<'_> {
                 Ok(true)
             }
             _ => Ok(false),
+        }
+    }
+
+    pub(in crate::game) fn dialog_drag_child(
+        &mut self,
+        tag: u64,
+        mapped_cursor: (f32, f32),
+        original_rect: [f32; 4],
+    ) -> bool {
+        if self.client.dialogs.0.warning || self.client.dialogs.0.waiting.is_some() {
+            return false;
+        }
+        let kind = tag >> 32;
+        let payload = (tag & 0xFFFF_FFFF) as usize;
+        let shift = self.client.modifiers.shift_key();
+        let Some(open) = self.client.dialogs.0.open.as_mut() else {
+            return false;
+        };
+        match kind {
+            3 if open.selecting == Some(payload) => {
+                if let Some(Some(field)) = open.fields.get_mut(payload) {
+                    match field {
+                        Field::Line(edit) => edit.drag_to(&self.client.gui.atlas, mapped_cursor.0),
+                        Field::Multi(edit) => {
+                            edit.drag(&self.client.gui.atlas.font, mapped_cursor, shift)
+                        }
+                    }
+                    return true;
+                }
+                false
+            }
+            6 if open.dragging == Some(payload) => {
+                let [sx, _, sw, _] = original_rect;
+                if let Some(value) = open.values.get_mut(payload) {
+                    *value = InputValue::Slider(ui::slider_value(sx, sw, mapped_cursor.0) as f32);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::game) fn dialog_release_child(&mut self, tag: u64) -> bool {
+        if self.client.dialogs.0.warning || self.client.dialogs.0.waiting.is_some() {
+            return false;
+        }
+        let kind = tag >> 32;
+        let payload = (tag & 0xFFFF_FFFF) as usize;
+        let Some(open) = self.client.dialogs.0.open.as_mut() else {
+            return false;
+        };
+        match kind {
+            3 if open.selecting == Some(payload) => {
+                open.selecting = None;
+                if let Some(Some(Field::Multi(edit))) = open.fields.get_mut(payload) {
+                    edit.release();
+                }
+                true
+            }
+            6 if open.dragging == Some(payload) => {
+                open.dragging = None;
+                self.play_audio_button_click();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1634,16 +1671,6 @@ impl ClientGame<'_> {
             return Ok(true);
         }
         Ok(edit.key(font, key, ctrl, shift))
-    }
-
-    /// Whether the open dialog has a text input.
-    pub(in crate::game::client_side) fn dialog_has_text_field(&self) -> bool {
-        self.client
-            .dialogs
-            .0
-            .open
-            .as_ref()
-            .is_some_and(|open| open.fields.iter().any(Option::is_some))
     }
 
     /// `type TEXT` with a dialog open: into the focused text input, or the

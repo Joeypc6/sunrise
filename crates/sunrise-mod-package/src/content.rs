@@ -1222,7 +1222,8 @@ pub struct BlockEntityType {
 /// `IMenuTypeExtension.create`): its container's slot count, the
 /// `ContainerData` count its menu syncs, and its take-only slots
 /// (`FurnaceResultSlot.mayPlace`). The container slots come first, then the
-/// player's 36 if included. A mod screen (`native_screen`) places them.
+/// player's 36 if included, then the player's armour and off hand if
+/// included. A mod screen (`native_screen`) places them.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MenuType {
@@ -1234,6 +1235,12 @@ pub struct MenuType {
     /// Append the 36 player inventory slots (default: true).
     #[serde(default = "yes")]
     pub player_inventory: bool,
+    /// Append the opening player's armour and off hand after the inventory slots
+    /// (default: false): four `ArmorSlot`s from head to feet over `Inventory` 39 to 36,
+    /// then the off hand (40), as `InventoryMenu` adds them. Needs `player_inventory`.
+    /// Only a block's menu shows them; a blockless open is refused.
+    #[serde(default)]
+    pub player_equipment: bool,
     /// Number of integer data slots synced by the menu (`ContainerData`), 0 by default.
     #[serde(default)]
     pub data_slots: usize,
@@ -1303,7 +1310,8 @@ impl MenuCrafting {
 }
 
 /// The most total item slots a mod menu type may carry (container backing slots plus
-/// the 36 appended player inventory slots when `player_inventory` is true): `32,768`,
+/// the 36 appended player inventory slots when `player_inventory` is true and the 5
+/// equipment slots when `player_equipment` is): `32,768`,
 /// matching vanilla's signed 16-bit slot index range `0..=32,767` (`i16::MAX`).
 pub const MAX_MENU_SLOTS: u16 = (i16::MAX as u16) + 1;
 
@@ -1823,20 +1831,42 @@ impl Content {
         if manifest.side != crate::manifest::Side::Server {
             return None;
         }
-        let name = self.files.iter().find(|name| {
-            let mut parts = name.splitn(3, '/');
-            let (top, namespace, rest) = (parts.next(), parts.next(), parts.next());
-            top == Some("data")
-                && rest.is_some_and(|rest| rest.starts_with("sunrise/"))
-                && manifest
-                    .owned_namespaces()
-                    .any(|owned| Some(owned) == namespace)
-        })?;
+        let name = self.registry_content_file(manifest)?;
         Some(format!(
             "{}: a side = \"server\" mod carries {name}, which every client must have; \
              declare side = \"both\"",
             manifest.id
         ))
+    }
+
+    /// The refusal of a `side = "client"` built-in mod whose files declare registry content
+    /// (`data/<owned namespace>/sunrise/`): client-only built-ins must not alter
+    /// `content_identity`.
+    pub fn client_builtin_registry_refusal(&self, manifest: &Manifest) -> Option<String> {
+        if !(manifest.builtin && manifest.side == crate::manifest::Side::Client) {
+            return None;
+        }
+        let name = self.registry_content_file(manifest)?;
+        Some(format!(
+            "{}: a side = \"client\" built-in mod carries {name}, which adds registry entries; \
+             declare side = \"both\" or remove registry content",
+            manifest.id
+        ))
+    }
+
+    fn registry_content_file(&self, manifest: &Manifest) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|name| {
+                let mut parts = name.splitn(3, '/');
+                let (top, namespace, rest) = (parts.next(), parts.next(), parts.next());
+                top == Some("data")
+                    && rest.is_some_and(|rest| rest.starts_with("sunrise/"))
+                    && manifest
+                        .owned_namespaces()
+                        .any(|owned| Some(owned) == namespace)
+            })
+            .map(String::as_str)
     }
 
     /// The fixed listing and reader captured at startup, if this content came from admission.
@@ -2156,6 +2186,7 @@ pub(crate) enum MenuTypeRefusal {
     TotalSlotsExceeded {
         total_slots: usize,
     },
+    EquipmentWithoutInventory,
     OwnedSlotsInvalidLimits,
     OwnedSlotsWithCrafting,
     ResultOutOfRange {
@@ -2194,6 +2225,9 @@ impl std::fmt::Display for MenuTypeRefusal {
                     f,
                     "total menu slots ({total_slots}) exceed {MAX_MENU_SLOTS}"
                 )
+            }
+            Self::EquipmentWithoutInventory => {
+                write!(f, "player_equipment needs player_inventory")
             }
             Self::OwnedSlotsInvalidLimits => {
                 write!(
@@ -2246,7 +2280,12 @@ impl std::fmt::Display for MenuTypeRefusal {
 }
 
 pub(crate) fn validate_menu_type(file: &MenuType) -> Result<(), MenuTypeRefusal> {
-    let total_slots = usize::from(file.slots) + if file.player_inventory { 36 } else { 0 };
+    if file.player_equipment && !file.player_inventory {
+        return Err(MenuTypeRefusal::EquipmentWithoutInventory);
+    }
+    let total_slots = usize::from(file.slots)
+        + if file.player_inventory { 36 } else { 0 }
+        + if file.player_equipment { 5 } else { 0 };
     if total_slots > usize::from(MAX_MENU_SLOTS) {
         return Err(MenuTypeRefusal::TotalSlotsExceeded { total_slots });
     }
@@ -3821,6 +3860,16 @@ capabilities = ["registries"]
                 &["rows"],
             ),
             ("menu-missing", r#"{"data_slots": 1}"#, &["slots"]),
+            (
+                "equipment-no-inv",
+                r#"{"slots": 1, "player_inventory": false, "player_equipment": true}"#,
+                &["player_equipment needs player_inventory"],
+            ),
+            (
+                "equipment-large",
+                r#"{"slots": 32728, "player_equipment": true}"#,
+                &["32769"],
+            ),
         ] {
             let files: &[(&str, &[u8])] = &[("data/ruby/sunrise/menu/a.json", file.as_bytes())];
             let error = smod(case, MANIFEST_TEXT, files).unwrap_err();
@@ -3829,6 +3878,28 @@ capabilities = ["registries"]
                 assert!(error.contains(detail), "{case}: {error}");
             }
         }
+    }
+
+    /// `player_equipment` is off unless declared, and its five slots count toward the total.
+    #[test]
+    fn a_menu_type_declares_the_players_equipment() {
+        let files: &[(&str, &[u8])] = &[
+            (
+                "data/ruby/sunrise/menu/charger.json",
+                br#"{"slots": 32727, "player_equipment": true}"#,
+            ),
+            ("data/ruby/sunrise/menu/bag.json", br#"{"slots": 4}"#),
+        ];
+        let content = smod("menu-equipment", MANIFEST_TEXT, files).unwrap();
+        let menus: Vec<_> = content
+            .menu_types
+            .iter()
+            .map(|m| (m.id.as_str(), m.player_inventory, m.player_equipment))
+            .collect();
+        assert_eq!(
+            menus,
+            [("ruby:bag", true, false), ("ruby:charger", true, true)]
+        );
     }
 
     #[test]

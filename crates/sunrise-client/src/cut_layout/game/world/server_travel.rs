@@ -239,7 +239,7 @@ pub(crate) mod tests {
                 fixture_resident_column(&mut game.world, (0, 0));
                 let base = game.server.next_entity;
                 game.server.next_entity += 2;
-                game.carts.push(minecarts::Minecart::new(
+                game.entities.carts.push(minecarts::Minecart::new(
                     base + 1,
                     minecarts::CartKind::Rideable,
                     Vec3::ZERO,
@@ -261,7 +261,7 @@ pub(crate) mod tests {
                 game.server.portals.carried_cooldown.insert(base + 1, 7);
                 let source = game.dim;
                 game.enter_level(Dim::Nether).unwrap();
-                game.carts.push(minecarts::Minecart::new(
+                game.entities.carts.push(minecarts::Minecart::new(
                     base + 2,
                     minecarts::CartKind::Rideable,
                     Vec3::ZERO,
@@ -392,17 +392,17 @@ pub(crate) mod tests {
                     assert_eq!(game.mob_object(held).unwrap().extra.mount, Some(root));
                     assert_eq!(game.mob_object(leaf).unwrap().extra.mount, Some(held));
                     assert_eq!(game.mob_object(sibling).unwrap().extra.mount, Some(root));
-                    assert_eq!(game.mob_object(root).unwrap().position, destination);
+                    assert_eq!(game.mob_object(root).unwrap().core.position, destination);
                     assert_eq!(
-                        game.mob_object(held).unwrap().position,
+                        game.mob_object(held).unwrap().core.position,
                         Vec3::new(32.0, 91.0, 48.0)
                     );
                     assert_eq!(
-                        game.mob_object(leaf).unwrap().position,
+                        game.mob_object(leaf).unwrap().core.position,
                         Vec3::new(32.0, 92.0, 48.0)
                     );
                     assert_eq!(
-                        game.mob_object(sibling).unwrap().position,
+                        game.mob_object(sibling).unwrap().core.position,
                         Vec3::new(32.0, 91.0, 48.0)
                     );
                     assert_eq!(game.persist.forced_meta.get(&leaf), Some(&[5, 6, 7, 8]));
@@ -421,7 +421,9 @@ pub(crate) mod tests {
                     // Another player from the same stack arrives without duplicating it.
                     game.arrive_vehicle(source, leaf, destination, 90.0);
                     assert_eq!(
-                        game.mob_objects().filter(|m| ids.contains(&m.id)).count(),
+                        game.mob_objects()
+                            .filter(|m| ids.contains(&m.core.id))
+                            .count(),
                         4
                     );
                     game.enter_level(source).unwrap();
@@ -471,8 +473,8 @@ pub(crate) mod tests {
                 assert!(game.entity(pig).is_some());
                 assert!(game.entity(chicken).is_some());
                 assert!(game.entity(root).is_none());
-                assert!(game.boats.iter().all(|b| b.id != root));
-                assert!(game.carts.iter().all(|c| c.id != root));
+                assert!(game.entities.boats.iter().all(|b| b.core.id != root));
+                assert!(game.entities.carts.iter().all(|c| c.core.id != root));
                 assert!(game.boat_object(root).is_some() || game.cart_object(root).is_some());
                 assert_eq!(game.mob_object(pig).unwrap().extra.mount, Some(root));
                 assert_eq!(game.mob_object(chicken).unwrap().extra.mount, Some(pig));
@@ -483,8 +485,8 @@ pub(crate) mod tests {
                     assert!(!game.persist.off_level.contains_key(&id));
                     assert!(game.mob_object(id).is_none());
                 }
-                assert!(game.boats.iter().all(|b| b.id != root));
-                assert!(game.carts.iter().all(|c| c.id != root));
+                assert!(game.entities.boats.iter().all(|b| b.core.id != root));
+                assert!(game.entities.carts.iter().all(|c| c.core.id != root));
             });
         }
     }
@@ -595,9 +597,9 @@ pub(crate) mod transfer_lifetime_tests {
                         _ => panic!("unexpected vehicle target"),
                     };
                     let old_join = match kind {
-                        "minecraft:minecart" => game.carts[0].join_seq(),
-                        "minecraft:oak_boat" => game.boats[0].join_seq(),
-                        _ => game.mobs[0].join_seq(),
+                        "minecraft:minecart" => game.entities.carts[0].join_seq(),
+                        "minecraft:oak_boat" => game.entities.boats[0].join_seq(),
+                        _ => game.entities.mobs[0].join_seq(),
                     };
                     assert!(old_join.is_joined());
                     let uuid = game.uuid_for(id);
@@ -616,7 +618,7 @@ pub(crate) mod transfer_lifetime_tests {
                     };
                     macro_rules! slot {
                         ($list:ident) => {
-                            game.$list.update(0, |entity| {
+                            game.entities.$list.update(0, |entity| {
                                 if let Some(old) = &old {
                                     *entity.attachment_lifetime() =
                                         AttachmentLifetime::new(old.clone());
@@ -647,14 +649,20 @@ pub(crate) mod transfer_lifetime_tests {
                             let parked = game.server.levels.0.parked_mut(source).unwrap();
                             assert!(
                                 !parked
+                                    .entities
                                     .$list
                                     .iter()
-                                    .any(|e| e.id == id || e.join_seq() == old_join)
+                                    .any(|e| e.core.id == id || e.join_seq() == old_join)
                             );
-                            let arrived = game.$list.iter().find(|e| e.id == id).unwrap();
+                            let arrived = game
+                                .entities
+                                .$list
+                                .iter()
+                                .find(|e| e.core.id == id)
+                                .unwrap();
                             assert!(arrived.join_seq().is_joined());
                             assert_ne!(arrived.join_seq(), old_join);
-                            assert!(!game.$list.iter().any(|e| e.join_seq() == old_join));
+                            assert!(!game.entities.$list.iter().any(|e| e.join_seq() == old_join));
                         }};
                     }
                     match kind {
@@ -670,12 +678,17 @@ pub(crate) mod transfer_lifetime_tests {
                     if let Some(old) = old {
                         let current = match kind {
                             "minecraft:minecart" => game
+                                .entities
                                 .carts
                                 .update(0, |e| e.attachment_lifetime().registration().unwrap()),
                             "minecraft:oak_boat" => game
+                                .entities
                                 .boats
                                 .update(0, |e| e.attachment_lifetime().registration().unwrap()),
-                            _ => game.mobs[0].attachment_lifetime.registration().unwrap(),
+                            _ => game.entities.mobs[0]
+                                .attachment_lifetime
+                                .registration()
+                                .unwrap(),
                         };
                         assert!(!old.same_registration(&current));
                         assert_eq!(
@@ -746,7 +759,8 @@ pub(crate) mod credits_respawn_tests {
     #[ignore = "daily"]
     fn the_credits_respawn_waits_for_the_client_to_load() {
         let mut resources = None;
-        let (_scratch, mut game, rx) = server_with_a_nether_anchor(&mut resources);
+        let (_scratch, mut fixture, rx) = server_with_a_nether_anchor(&mut resources);
+        let game = fixture.game_mut();
         let host = game.server.lan.as_mut().unwrap();
         host.hub.guests.update(0, |g| {
             g.spawn = Some([0.5, 100.0, 0.5]);
@@ -813,11 +827,12 @@ pub(crate) mod credits_respawn_tests {
         resources: &'a mut Option<Arc<sunrise_gameplay_common::game::Resources>>,
     ) -> (
         tempfile::TempDir,
-        sunrise_gameplay::game::ServerGame<'a>,
+        sunrise_gameplay::game::game_tests::tests::TestServerGame<'a>,
         mpsc::Receiver<Out>,
     ) {
         let scratch = tempfile::tempdir().unwrap();
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(resources);
+        let game = fixture.game_mut();
         game.server.world_root = scratch.path().to_owned();
         // The world spawn a player without a point of its own comes back to.
         game.level.world_spawn = Some([0, 100, 0]);
@@ -852,7 +867,7 @@ pub(crate) mod credits_respawn_tests {
         let (mut guest, rx) = placed_guest(2, Dim::Overworld, [0.5, 100.0, 0.5]);
         guest.respawn_elsewhere = Some((Dim::Nether.id().into(), ANCHOR, 0.0, 0.0, false));
         game.server.lan.as_mut().unwrap().hub.guests.push(guest);
-        (scratch, game, rx)
+        (scratch, fixture, rx)
     }
     /// A player whose own point is a charged Nether anchor and who has seen the
     /// credits comes back at that anchor, in the Nether, and the anchor keeps
@@ -863,7 +878,8 @@ pub(crate) mod credits_respawn_tests {
     #[ignore = "daily"]
     fn the_credits_respawn_returns_to_a_nether_anchor_and_keeps_its_charge() {
         let mut resources = None;
-        let (_scratch, mut game, _rx) = server_with_a_nether_anchor(&mut resources);
+        let (_scratch, mut fixture, _rx) = server_with_a_nether_anchor(&mut resources);
+        let game = fixture.game_mut();
         game.remove_old_player_for_clone(2, false);
         game.server
             .lan
@@ -880,8 +896,8 @@ pub(crate) mod credits_respawn_tests {
 
         // The Nether loads around the anchor, which holds one charge.
         game.enter_level(Dim::Nether).unwrap();
-        light_spawn_chunks(&mut game);
-        let charged = charge_anchor(&mut game);
+        light_spawn_chunks(game);
+        let charged = charge_anchor(game);
         game.tick_server_travel();
 
         // RespawnAnchorBlock.findStandUpPosition: the block's top is the only
@@ -914,7 +930,8 @@ pub(crate) mod credits_respawn_tests {
     #[ignore = "daily"]
     fn a_spectator_leaves_the_end_for_its_nether_point() {
         let mut resources = None;
-        let (_scratch, mut game, _rx) = server_with_a_nether_anchor(&mut resources);
+        let (_scratch, mut fixture, _rx) = server_with_a_nether_anchor(&mut resources);
+        let game = fixture.game_mut();
         game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
             g.game_mode = SPECTATOR;
             g.seen_credits = true;
@@ -940,8 +957,8 @@ pub(crate) mod credits_respawn_tests {
         );
         assert_eq!(game.command_guest(2).unwrap().dimension, Dim::End.id());
         game.enter_level(Dim::Nether).unwrap();
-        light_spawn_chunks(&mut game);
-        charge_anchor(&mut game);
+        light_spawn_chunks(game);
+        charge_anchor(game);
         game.tick_server_travel();
         assert_eq!(
             game.command_guest(2).unwrap().dimension,

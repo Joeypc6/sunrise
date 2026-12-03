@@ -21,7 +21,7 @@ from tools import lab, oracle_harness, test_rust_parity as base
 
 NAME = 'server-player-packets-parity'
 ORACLE = 'VanillaServerPlayerPacketsOracle'
-TEST = 'game::server_side::lan::player_packet_tests::server_player_packet_witness'
+TEST = 'cut_layout::game::server_side::lan::player_packet_tests::server_player_packet_witness'
 CASES = {
     '141': ['credits_pose', 'credits_move_count', 'credits_idle_credit', 'ordinary_idle_credit',
             'repeated_position', 'invalid_rotation'],
@@ -58,7 +58,7 @@ def main():
                             '-cp', str(classes) + os.pathsep + cp, 'dev.sunriselab.parity.' + ORACLE,
                             scratch, vanilla], cwd=scratch, env=env, stdout=log,
                            stderr=subprocess.STDOUT, timeout=180, check=True)
-        oracle_harness.run_logged([lab.parity_fixtures(),
+        oracle_harness.run_tests([lab.parity_fixtures(),
                                    TEST, '--exact', '--ignored', '--nocapture'],
                                   build, 'rust', env=env)
     expected, actual = (json.loads(path.read_text(encoding='utf-8')) for path in (vanilla, rust))

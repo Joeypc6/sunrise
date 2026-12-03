@@ -126,6 +126,9 @@ impl Renderer {
             let programs = p.programs().into_iter().map(str::to_owned).collect();
             (programs, p.notes.clone())
         });
+        if post.is_some() {
+            self.pack_builds += 1;
+        }
         self.pack_post = Some((dimension, post));
         Ok(report)
     }
@@ -195,6 +198,17 @@ impl Renderer {
     fn pack_changed(&mut self) {
         self.pack_generation = self.pack_generation.wrapping_add(1);
     }
+    /// The last `ShaderPackState::generation` this renderer counted, to hand to the renderer
+    /// that replaces it ([`Self::continue_pack_generation`]).
+    pub fn pack_generation(&self) -> u32 {
+        self.pack_generation
+    }
+    /// Before this renderer is published in place of one whose last generation was `previous`,
+    /// continue that count, keeping the pack changes this one already counted. The count wraps
+    /// around after `u32::MAX`, as every pack change counts it.
+    pub fn continue_pack_generation(&mut self, previous: u32) {
+        self.pack_generation = previous.wrapping_add(self.pack_generation);
+    }
     /// The running pack as a mod reads it this frame, or `None` while the panorama shows or no
     /// pack runs. `frame` gives the camera, so the shadow matrices are this frame's.
     pub fn shader_pack_state(&self, frame: &Frame<'_>) -> Option<mod_api::ShaderPackState> {
@@ -221,6 +235,15 @@ impl Renderer {
         match &self.pack_post {
             Some((_, Some(post))) => post.bound_mod_slots(),
             _ => &[],
+        }
+    }
+    /// The running shader pack's dimension (legacy id: 0, -1 the Nether, 1 the End) and build
+    /// number (the count of builds installed to run, this one included); `None` while none runs
+    /// (none picked, one still building, or one refused).
+    pub fn running_shader_pack(&self) -> Option<(i32, u64)> {
+        match &self.pack_post {
+            Some((dimension, Some(_))) => Some((*dimension, self.pack_builds)),
+            _ => None,
         }
     }
     /// The running shader pack's kind: `iris` (a `shaders/` pack).

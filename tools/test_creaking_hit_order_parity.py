@@ -13,9 +13,9 @@ sys.path.insert(0, str(ROOT))
 from tools import lab, oracle_harness, test_rust_parity as base
 from tools.integration_env import game_environment
 
-LIVE_TEST = ('game::server_side::commands::world_cmds::registered_damage_tests::'
+LIVE_TEST = ('cut_layout::game::server_side::commands::world_cmds::registered_damage_tests::'
              'live_damage_and_blast_creaking_reactions_and_timed_player_credit')
-BORROWED_TEST = ('game::server_side::commands::world_cmds::registered_damage_tests::creaking_borrowed::'
+BORROWED_TEST = ('cut_layout::game::server_side::commands::world_cmds::registered_damage_tests::creaking_borrowed::'
                  'borrowed_creaking_hurt_finishes_before_the_tick_continues')
 
 
@@ -31,9 +31,12 @@ def main():
     lock, jars, libraries = base.verify_artifacts()
     cp = os.pathsep.join(map(str, [jars['server'], *libraries]))
     src = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity'
-    oracle_harness.run_logged(['javac', '--release', lock['minecraft']['java_major'], '-proc:none', '-cp', cp,
-                               '-d', classes, src / 'VanillaCommandExecOracle.java',
-                               src / 'VanillaCreakingHitOrderOracle.java'], run, 'javac')
+    oracle_harness.run_logged(
+        oracle_harness.javac_test_command(lock['minecraft']['java_major'], cp, classes,
+                                         src / 'VanillaCommandExecOracle.java',
+                                         src / 'VanillaCreakingHitOrderOracle.java'),
+        run, 'javac',
+    )
     commands = [
         '/tick freeze', '/gamerule spawn_mobs false', '/forceload add 0 0',
         '/tp @s 14.5 64 14.5', '/time set night',
@@ -73,13 +76,13 @@ def main():
         return
     env = game_environment(os.environ, run)
     env.update(SUNRISE_TEST_RESOURCES=str(lab.RESOURCES.resolve()), SUNRISE_CREAKING_HIT_ORDER_OUTPUT=str(rust))
-    oracle_harness.run_logged([lab.parity_fixtures(), LIVE_TEST,
+    oracle_harness.run_tests([lab.parity_fixtures(), LIVE_TEST,
                                '--ignored', '--exact'], run, 'rust', env=env)
     if json.loads(rust.read_text()) != arrow_expected:
         raise AssertionError('Creaking arrow hit and next tick differ from vanilla')
     borrowed_result = run / 'rust-borrowed.json'
     env.update(SUNRISE_BORROWED_CREAKING_CASE='expiry', SUNRISE_CREAKING_BORROWED_OUTPUT=str(borrowed_result))
-    oracle_harness.run_logged([lab.parity_fixtures(), BORROWED_TEST,
+    oracle_harness.run_tests([lab.parity_fixtures(), BORROWED_TEST,
                                '--ignored', '--exact'], run, 'rust-borrowed', env=env)
     if json.loads(borrowed_result.read_text()) != borrowed_expected:
         raise AssertionError('Creaking remembered-player wall hurt and resumed tick differ from vanilla')

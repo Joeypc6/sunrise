@@ -567,6 +567,7 @@ impl crate::game::ServerGame<'_> {
         self.common.pitch = pitch;
         self.common.selected = level.selected_slot.clamp(0, 8) as usize;
         self.bind_chunk_disk_worker(&save, dim);
+        self.install_save_codec_context(&save);
         self.server.streaming = streaming;
         self.server.chunk_spawn_enemies = true;
         self.common.world = world;
@@ -971,19 +972,16 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let id = self.take_entity_id();
-        let slot = entity::EntityHandle::Falling(self.common.falling.len());
-        self.common.falling.push(FallingBlock {
+        let slot = entity::EntityHandle::Falling(self.common.entities.falling.len());
+        self.common.entities.falling.push(FallingBlock {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id,
+            core: sunrise_sim::entity_core::EntityCore::new(id, position, velocity),
             state,
             blocks_building: true,
             start_pos: BlockPos::containing(position),
-            position,
             previous: position,
-            velocity,
             age: 0,
             no_gravity: false,
             ground: Default::default(),
@@ -1566,13 +1564,10 @@ impl crate::game::ServerGame<'_> {
             self.common.mining = None;
             return Ok(());
         }
-        if self.common.creative {
-            if self.server.destroy_delay == 0 {
-                self.break_block(hit.pos)?;
-                self.server.destroy_delay = 5;
-            }
-            return Ok(());
-        }
+        // A guest's creative destruction is decided at START
+        // (`ServerPlayerGameMode.handleBlockBreakAction`): `ServerPlayerGameMode.tick` only
+        // advances an already-begun dig's feedback, whatever the mode, so a guest who turned
+        // creative mid-dig breaks nothing here (#7119).
         if self.server.destroy_delay > 0 {
             return Ok(());
         }
@@ -1606,20 +1601,12 @@ impl crate::game::ServerGame<'_> {
             let (pos, ticks) = (m.pos, m.ticks);
             self.destroy_progress_event(pos, hit.face, ticks);
         }
-        let m = self.common.mining.as_mut().ok_or("mining")?;
         // ServerPlayerGameMode breaks a player's block at once only when START saw it instant
         // (its insta-mine); otherwise it waits for the client's STOP_DESTROY_BLOCK
-        // (`guest_stop_digging`), never breaking it on its own count. A guest's tick only
-        // advances feedback: a tool or block that becomes instant after START must not break
-        // the block out of reach. Breaking it here would also take the block from under the
-        // player's crack before the player's client predicts the break, so it gets neither
-        // particles nor sound.
-        if m.progress >= 1.0 && self.server.lan_acting.is_none() {
-            let pos = m.pos;
-            self.common.mining = None;
-            self.break_block(pos)?;
-            self.server.destroy_delay = 5;
-        }
+        // (`guest_stop_digging`), never breaking it on its own count. The tick only advances
+        // feedback: a tool or block that becomes instant after START must not break the block
+        // out of reach, nor take it from under the player's crack before the player's client
+        // predicts the break.
         Ok(())
     }
     pub fn tick_sleep(&mut self) {
@@ -1799,16 +1786,16 @@ impl crate::game::ServerGame<'_> {
         // Creative players skip the monster check (`!this.isCreative()`).
         if problem.is_none()
             && !self.common.creative
-            && self.common.mobs.iter().any(|m| {
+            && self.common.entities.mobs.iter().any(|m| {
                 // `Monster.class` entities that `isPreventingPlayerRest`: a
                 // zombified piglin only while it is angry.
                 sunrise_sim::mobs::ai::is_monster(m.species())
                     && (m.species() != sunrise_sim::mobs::Species::ZombifiedPiglin
                         || (m.extra.anger > 0 && m.ai.target.is_some()))
                     && m.alive()
-                    && (m.position.x - position.x).abs() < 8.0
-                    && (m.position.y - position.y).abs() < 5.0
-                    && (m.position.z - position.z).abs() < 8.0
+                    && (m.core.position.x - position.x).abs() < 8.0
+                    && (m.core.position.y - position.y).abs() < 5.0
+                    && (m.core.position.z - position.z).abs() < 8.0
             })
         {
             problem = Some("not_safe");
@@ -1885,10 +1872,19 @@ impl crate::game::ServerGame<'_> {
     pub fn use_block_transformer(&mut self, stack: &ItemStack, hit: &Hit) -> Result<bool> {
         let pos = hit.pos;
         let face = hit.face;
-        let Some((new, sound, loot, damage, particle, kind)) =
-            self.block_transform(stack, hit, self.server_acting_sneak())
-        else {
+        let mut random = self.common.world.random.clone();
+        let candidate =
+            self.block_transform_with_random(stack, hit, self.server_acting_sneak(), &mut random);
+        self.common.world.random = random;
+        let Some((new, sound, loot, damage, particle, kind)) = candidate else {
             return Ok(false);
+        };
+        // BlockTransformer.transformBlock: neighbor-shaped result is computed before action effects.
+        let new = if kind.update_from_neighbors {
+            let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+            self.with_level(|b, level, ticks| b.update_from_neighbour_shapes(level, ticks, at, new))
+        } else {
+            new
         };
         // BlockTransformer.transformBlock: ITEM_USED_ON_BLOCK before the swap.
         self.trigger_block("minecraft:item_used_on_block", pos, stack);
@@ -1902,6 +1898,28 @@ impl crate::game::ServerGame<'_> {
                     self.pop_resource(pos, drop);
                 }
             }
+        }
+        // BlockTransformer.transformBlock: apply consumption or wear (with the acting hand's
+        // equipment slot) after loot and before `setBlock`, branching on effective `isStackable`.
+        let items = self
+            .common
+            .server_items
+            .as_deref()
+            .unwrap_or_else(|| self.common.res.items());
+        let info = items.get(&stack.item);
+        let is_damageable = items.stack_max_damage(stack) > 0;
+        let is_stackable = stack.effective_max_stack_size(info).unwrap_or(1) > 1
+            && (!is_damageable || stack.damage == 0);
+        if is_stackable {
+            if kind.consume_on_use {
+                self.consume_held();
+            }
+        } else if damage > 0 {
+            let break_slot = match self.common.hand {
+                mod_api::Hand::Main => sunrise_core::equipment_slot::EquipmentSlot::MainHand,
+                mod_api::Hand::Off => sunrise_core::equipment_slot::EquipmentSlot::OffHand,
+            };
+            self.damage_held_in_slot(damage, break_slot);
         }
         let old = self.common.world.block(pos[0], pos[1], pos[2]);
         self.level_set(pos, new)?;
@@ -1923,7 +1941,6 @@ impl crate::game::ServerGame<'_> {
         }
         // ItemStack.useOn: a use that acted counts as one of the item.
         self.award_stat("used", &stack.item, 1);
-        self.damage_held(damage);
         self.post_block_game_event("minecraft:block_change", pos, self.sculk_actor(), Some(new));
         if kind.transform_type == "copper_chest" {
             self.transform_copper_chest_neighbour(pos, old, &particle);
@@ -2364,10 +2381,11 @@ impl crate::game::ServerGame<'_> {
             });
             let cart_boxes = self
                 .common
+                .entities
                 .carts
                 .iter()
                 .map(|c| {
-                    let p = c.position;
+                    let p = c.core.position;
                     (
                         [p.x - 0.49, p.y, p.z - 0.49],
                         [p.x + 0.49, p.y + 0.7, p.z + 0.49],
@@ -2376,12 +2394,18 @@ impl crate::game::ServerGame<'_> {
                 .collect();
             let arrow_boxes = self
                 .common
-                .creatures
+                .entities
                 .projectiles
                 .iter()
                 .filter(|p| p.arrow.is_some())
-                .map(|p| p.position)
-                .chain(self.common.tridents.iter().map(|t| t.position))
+                .map(|p| p.core.position)
+                .chain(
+                    self.common
+                        .entities
+                        .tridents
+                        .iter()
+                        .map(|t| t.core.position),
+                )
                 .map(|at| {
                     let b = sunrise_sim::entities::arrows::arrow_bounds(at);
                     (b.min_position().components(), b.max_position().components())
@@ -2417,6 +2441,7 @@ impl crate::game::ServerGame<'_> {
             // EntityType.LIGHTNING_BOLT: 0 x 0.
             let trigger_extras: Vec<Aabb> = self
                 .common
+                .entities
                 .bolts
                 .iter()
                 .map(|b| {
@@ -2484,7 +2509,10 @@ impl crate::game::ServerGame<'_> {
         );
         let other_entities = entity::entity_lists_of!(self.common, without_carts);
         let loot_clocks = self.common.loot_clock_ticks();
+        let tags_ready =
+            sunrise_gameplay_common::game::tables::WorldTablesExt::native_tag_items(self).is_some();
         let items = server_world_items!(self);
+        let tag_items = tags_ready.then_some(items);
         let mut level = GameLevel {
             cake_probe: false,
             cake_requested: std::cell::Cell::new(false),
@@ -2496,6 +2524,7 @@ impl crate::game::ServerGame<'_> {
             },
             part_state_index: self.common.attachment_indexes.get(&self.common.dim),
             attachment_query_scopes: &self.common.transactions.attachment_query_scopes,
+            attachment_decode_context: self.attachment_codec_context(),
             command_block_transition: None,
             positions: piston_carry_common::PositionState {
                 gateways: &mut self.server.be_anims.level.gateway_servers,
@@ -2509,11 +2538,11 @@ impl crate::game::ServerGame<'_> {
                 .iter()
                 .any(|feature| feature == "minecraft:redstone_experiments"),
             cart_boxes,
-            item_frames: &self.common.item_frames,
-            carts: &mut self.common.carts,
+            item_frames: &self.common.entities.item_frames,
+            carts: &mut self.common.entities.carts,
             arrow_boxes,
             other_entities,
-            crystals: &self.common.crystals,
+            crystals: &self.common.entities.crystals,
             trigger_hooks,
             trigger_extras,
             world: &mut self.common.world,
@@ -2525,7 +2554,8 @@ impl crate::game::ServerGame<'_> {
                         &self.common.res,
                     ),
                     items,
-                ),
+                )
+                .with_tag_items(tag_items),
             collision: self.common.collision,
             events: &mut self.common.level_events,
             dimension,

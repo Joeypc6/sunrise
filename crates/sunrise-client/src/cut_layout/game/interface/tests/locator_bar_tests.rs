@@ -238,9 +238,10 @@ fn block_waypoints_use_live_non_player_eyes_within_manhattan_three() {
             with_client_game(|game| {
                 let _server = connect(game, Vec3::new(100.0, 64.0, 0.0));
                 add_armor_stand(game, 30, 3, [120.2, 64.0, 5.8]);
-                game.armor_stands
+                game.entities
+                    .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == 30)
+                    .find(|a| a.core.id == 30)
                     .unwrap()
                     .previous = Vec3::new(119.2, 64.0, 5.8);
                 // Offset the witness yaw slightly so the two relevant angles land in
@@ -325,9 +326,10 @@ fn block_waypoints_use_live_non_player_eyes_within_manhattan_three() {
                     "old level entity must not resolve after dimension change"
                 );
                 add_armor_stand(game, 45, 3, [120.2, 64.0, 5.8]);
-                game.armor_stands
+                game.entities
+                    .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == 45)
+                    .find(|a| a.core.id == 45)
                     .unwrap()
                     .previous = Vec3::new(119.2, 64.0, 5.8);
                 let (rebound_block, rebound_eyes) = game.waypoint_entity(3).unwrap();

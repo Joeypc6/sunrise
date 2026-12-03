@@ -14,12 +14,9 @@ fn orb(at: Vec3) -> ExperienceOrb {
         attachment_lifetime: Default::default(),
         fall_distance: 0.0,
         rotation: [0.0, 0.0],
-        join: Default::default(),
+        core: sunrise_sim::entity_core::EntityCore::new(1, at, Vec3::ZERO),
         no_gravity: false,
-        id: 1,
-        position: at,
         previous: at,
-        velocity: Vec3::ZERO,
         value: 1,
         age: 0,
         ground: Default::default(),
@@ -235,6 +232,7 @@ pub fn frame_scene(game: &mut crate::game::ClientGame<'_>) -> winit::event_loop:
     game.client.particles.0.camera = [0.5, 65.5, 1.5];
     // Ordinary (non-particle) entity geometry and an unrelated item light.
     game.common
+        .entities
         .dropped
         .push(sunrise_sim::entities::ItemEntity::new(
             2,

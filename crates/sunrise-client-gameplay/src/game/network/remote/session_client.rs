@@ -35,6 +35,8 @@ impl crate::game::ClientGame<'_> {
         before_pack_cleanup: impl FnOnce(&mut crate::game::server_packs::ServerPackState),
     ) -> Result<()> {
         self.finish_perf();
+        // The last world's camera goes with the session: frames without a level extract none.
+        self.client.native_camera_frame = None;
         // The one boundary every network session passes when it closes here: the player leaving,
         // or this client ending it with a reason (a raw disconnect closed it already, with the
         // connection's or the server's).
@@ -71,6 +73,7 @@ impl crate::game::ClientGame<'_> {
             .as_mut()
             .and_then(|r| r.heard_level.take())
         {
+            self.notify_all_remote_entities_leave(&old);
             self.native_client_level_unload(&old);
         }
         self.client.packet_holds.borrow_mut().clear();
@@ -368,14 +371,22 @@ impl crate::game::ClientGame<'_> {
             // old handles and adopts the epoch already given to Load listeners.
             self.native_lifecycle_open_at(level.handle.epoch());
             self.native_lifecycle_world_ready();
-            self.common.mobs.clear();
+            self.common.entities.mobs.clear();
             self.clear_remote_objects();
             self.clear_remote_projectiles();
-            self.common.dropped.clear();
+            self.common.entities.dropped.clear();
             self.clear_client_level_particles();
-            if let Some(r) = self.client.remote.as_mut() {
-                r.heard_level = Some(spawn.dimension.clone());
+            let old_dim = self
+                .client
+                .remote
+                .as_mut()
+                .and_then(|r| r.heard_level.replace(spawn.dimension.clone()));
+            if let Some(old_dim) = old_dim {
+                self.notify_all_remote_entities_leave(&old_dim);
+            } else if let Some(r) = self.client.remote.as_mut() {
                 r.entities.clear();
+            }
+            if let Some(r) = self.client.remote.as_mut() {
                 r.synced_attributes.clear();
                 r.passenger_vehicles.clear();
                 r.lerps.clear();
@@ -525,14 +536,14 @@ impl crate::game::ClientGame<'_> {
         self.remove_local_player_body();
         self.common.spawn = None;
         self.common.level.world_spawn_dimension = None;
-        self.common.mobs.clear();
+        self.common.entities.mobs.clear();
         self.clear_remote_objects();
         self.clear_remote_projectiles();
-        self.common.creatures.projectiles.clear();
-        self.common.dropped.clear();
+        self.common.entities.projectiles.clear();
+        self.common.entities.dropped.clear();
         self.clear_client_level_particles();
-        self.common.orbs.clear();
-        self.common.falling.clear();
+        self.common.entities.orbs.clear();
+        self.common.entities.falling.clear();
         self.set_client_mining(None);
         self.common.container = None;
         self.common.carried = None;
@@ -644,13 +655,13 @@ impl crate::game::ClientGame<'_> {
         self.remove_local_player_body();
         self.common.spawn = None;
         self.common.level.world_spawn_dimension = None;
-        self.common.mobs.clear();
+        self.common.entities.mobs.clear();
         self.clear_remote_objects();
         self.clear_remote_projectiles();
-        self.common.creatures.projectiles.clear();
-        self.common.dropped.clear();
+        self.common.entities.projectiles.clear();
+        self.common.entities.dropped.clear();
         self.clear_client_level_particles();
-        self.common.falling.clear();
+        self.common.entities.falling.clear();
         self.set_client_mining(None);
         self.common.container = None;
         self.common.carried = None;
@@ -766,6 +777,8 @@ impl crate::game::ClientGame<'_> {
         if announce && !is_local {
             self.connection_starts(address, name, lan);
         }
+        let inventory = sunrise_client_lib::net::LocalInventory::installed()
+            .with_block_state_count(self.common.pack.assets.registry.len());
         let session = match (local, cookies) {
             (Some(pipe), _) => Session::connect_local(
                 pipe,
@@ -775,7 +788,7 @@ impl crate::game::ClientGame<'_> {
                 lang.clone(),
                 item_data,
                 Arc::clone(&self.client.client_reports.0),
-                sunrise_client_lib::net::LocalInventory::installed(),
+                inventory,
             ),
             (None, Some(cookies)) => Session::connect_transferred(
                 address,
@@ -786,7 +799,7 @@ impl crate::game::ClientGame<'_> {
                 cookies,
                 item_data,
                 Arc::clone(&self.client.client_reports.0),
-                sunrise_client_lib::net::LocalInventory::installed(),
+                inventory,
             ),
             (None, None) => {
                 let connect = if lan {
@@ -802,7 +815,7 @@ impl crate::game::ClientGame<'_> {
                     lang.clone(),
                     item_data,
                     Arc::clone(&self.client.client_reports.0),
-                    sunrise_client_lib::net::LocalInventory::installed(),
+                    inventory,
                 )
             }
         };
@@ -855,7 +868,6 @@ impl crate::game::ClientGame<'_> {
                 r.health.0 = max;
             }
             self.client.chat_ui.death_time = 0;
-            self.input_player_replaced();
         }
         self.bind_local_player_residency();
     }
@@ -961,6 +973,7 @@ impl crate::game::ClientGame<'_> {
             status: init.status,
             lang: init.lang,
             registries: Arc::new(Dynamic::default()),
+            fire_damage: None,
             variants: Arc::new(sunrise_sim::mobs::variants::VariantTables::default()),
             tags: None,
             enchantments: None,
@@ -1010,6 +1023,8 @@ impl crate::game::ClientGame<'_> {
             client_data_maps: Default::default(),
             client_data_maps_received: false,
             biome_keys: None,
+            client_base_transformers: None,
+            client_effective_transformers: None,
             constructing_level: None,
             level_load: sunrise_client_render::level_loading::LevelLoadTracker::new(0),
             sent_info: init.sent_info,

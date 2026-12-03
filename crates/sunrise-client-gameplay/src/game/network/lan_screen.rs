@@ -153,6 +153,13 @@ impl WorldOptions {
     pub(in crate::game::client_side) fn clear_click_focus(&mut self) {
         self.focused_button = None;
     }
+    /// Focus moved off a text field onto another widget (`EditBox.setFocused(false)`).
+    pub(in crate::game::client_side) fn blur_field(&mut self) {
+        self.port.focused = false;
+        if let Some(rules) = self.rules.as_mut() {
+            rules.blur_fields();
+        }
+    }
     /// Vanilla 26.3 WorldOptionsScreen.generalOptions: guests see difficulty,
     /// game rules and restrictions; game modes, commands and LAN are host-only.
     fn visible_buttons(&self, w: f32) -> Vec<(Button, f32, f32, f32)> {
@@ -1014,18 +1021,7 @@ impl crate::game::ClientGame<'_> {
         let hover = ui::hovered(self.client.cursor, dx, dy, 200.0, 20.0) || is_focused;
         let label = Text::translate("gui.done", &[]);
         widgets::with_native_action((2u64 << 32) | 1, || {
-            ui::action_button(
-                batch,
-                atlas,
-                sunrise_client::widgets::Action::Done,
-                dx,
-                dy,
-                200.0,
-                20.0,
-                &label,
-                true,
-                hover,
-            );
+            ui::button(batch, atlas, dx, dy, 200.0, 20.0, &label, true, hover);
         });
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Foreground);
     }
@@ -1234,23 +1230,8 @@ impl crate::game::ClientGame<'_> {
             let active = o.active(b);
             let is_focused = o.focused_button == Some(b);
             let hover = active && (ui::hovered(cursor, bx, by, bw, 20.0) || is_focused);
-            let action = match b {
-                Button::Apply => sunrise_client::widgets::Action::Apply,
-                _ => sunrise_client::widgets::Action::Cancel,
-            };
             widgets::with_native_action(b.tag(), || {
-                ui::action_button(
-                    batch,
-                    atlas,
-                    action,
-                    bx,
-                    by,
-                    bw,
-                    20.0,
-                    &o.label(b),
-                    active,
-                    hover,
-                );
+                ui::button(batch, atlas, bx, by, bw, 20.0, &o.label(b), active, hover);
             });
         }
         let tooltip = WorldOptions::port_tooltip(&o.port, cursor, o.remote);
@@ -1267,11 +1248,9 @@ impl crate::game::ClientGame<'_> {
     /// The mouse wheel over the screen (ScrollableLayout, 10 pixels a step).
     pub(in crate::game::client_side) fn world_options_scroll(&mut self, delta: f32) -> bool {
         let (w, h) = self.gui_size();
-        let stick_scroll = self.pad_stick_scroll();
         match self.client.world_options.0.as_mut() {
             Some(o) if o.view == View::Options => {
-                let hit_btn = o.hit(self.client.cursor, (w, h));
-                if let Some(btn) = hit_btn.filter(|_| !stick_scroll) {
+                if let Some(btn) = o.hit(self.client.cursor, (w, h)) {
                     let step = if delta > 0.0 { -1 } else { 1 };
                     match btn {
                         Button::DefaultMode => {
@@ -1317,7 +1296,7 @@ impl crate::game::ClientGame<'_> {
                         _ => {}
                     }
                 }
-                if stick_scroll || (HEADER..h - FOOTER).contains(&self.client.cursor.1) {
+                if (HEADER..h - FOOTER).contains(&self.client.cursor.1) {
                     o.scroll = (o.scroll - delta * 10.0).clamp(0.0, o.scroll_limit(h));
                     return true;
                 }

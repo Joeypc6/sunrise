@@ -15,7 +15,7 @@ from tools import lab, oracle_harness, test_rust_parity as base
 
 NAME = 'steerable-boarding'
 ORACLE = 'VanillaSteerableBoardingOracle'
-TEST = 'game::server_side::mounts::steerable_boarding_tests::interact_with_a_pig_or_strider'
+TEST = 'cut_layout::game::server_side::mounts::steerable_boarding_tests::interact_with_a_pig_or_strider'
 CASES = {f'{kind}/{case}' for kind in ('pig', 'strider')
          for case in ('empty', 'occupied', 'secondary', 'occupied_feed', 'occupied_saddle',
                       'player_occupied', 'player_occupied_saddle')}
@@ -47,7 +47,7 @@ def main():
                            timeout=180, check=True)
     resources = Path(os.environ.get('SUNRISE_TEST_RESOURCES', lab.RESOURCES)).resolve(strict=True)
     env = lab.game_env(SUNRISE_TEST_RESOURCES=resources, SUNRISE_STEERABLE_BOARDING_REPORT=rust)
-    oracle_harness.run_logged([lab.parity_fixtures(),
+    oracle_harness.run_tests([lab.parity_fixtures(),
                                TEST, '--exact', '--ignored', '--nocapture'], build, 'rust', env=env)
     expected, actual = (json.loads(path.read_text(encoding='utf-8')) for path in (vanilla, rust))
     if expected.keys() != CASES or actual.keys() != CASES:

@@ -74,8 +74,8 @@ impl CartLerpClientExt for CartLerp {
         self.delay -= 1;
         if self.delay <= 0 {
             self.old = CartStep {
-                position: c.position,
-                movement: c.velocity,
+                position: c.core.position,
+                movement: c.core.velocity,
                 yaw: c.yaw,
                 pitch: c.pitch,
                 weight: 0.0,
@@ -91,8 +91,8 @@ impl CartLerpClientExt for CartLerp {
             return false;
         }
         let (position, movement, yaw, pitch) = self.at(1.0);
-        c.position = position;
-        c.velocity = movement;
+        c.core.position = position;
+        c.core.velocity = movement;
         c.yaw = yaw;
         c.pitch = pitch;
         true
@@ -104,7 +104,14 @@ impl crate::game::ClientGame<'_> {
     /// `ClientPacketListener.handleMinecartAlongTrack`: the steps join the ones
     /// the minecart has queued, if it runs `NewMinecartBehavior`.
     pub(in crate::game) fn remote_move_minecart(&mut self, p: play::MoveMinecartAlongTrack) {
-        if !self.minecart_improvements() || !self.common.carts.iter().any(|c| c.id == p.id as u32) {
+        if !self.minecart_improvements()
+            || !self
+                .common
+                .entities
+                .carts
+                .iter()
+                .any(|c| c.core.id == p.id as u32)
+        {
             return;
         }
         let Some(r) = self.client.remote.as_mut() else {
@@ -205,7 +212,7 @@ mod tests {
                     weight: 1.0,
                 });
                 assert!(lerp.tick(&mut cart));
-                game.common.carts.push(cart);
+                game.common.entities.carts.push(cart);
                 game.client
                     .remote
                     .as_mut()

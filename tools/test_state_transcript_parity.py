@@ -112,8 +112,7 @@ def vanilla_command(build, env):
     oracle = source / 'dev/sunriselab/parity' / f'{JAVA_CLASS}.java'
     dependencies = os.pathsep.join(map(str, [jars['server'], *libraries]))
     oracle_harness.run_logged(
-        ['javac', '--release', java_major, '-proc:none', '-sourcepath', source,
-         '-cp', dependencies, '-d', classes, oracle],
+        oracle_harness.javac_test_command(java_major, dependencies, classes, oracle),
         build, 'compile-java', env=env, timeout=TIMEOUT,
     )
     agent = seed_agent.java_option(build, java_major, env=env)
@@ -176,8 +175,8 @@ def check_transcript(path, engine, ops, script_hash, fixture_hash):
         if run.header.fields[name] != value:
             raise transcript.InvalidTranscript(f'{path}:1: expected {name}={value}, got {run.header.fields[name]}')
     for name in transcript.DISTANCES:
-        value = run.header.fields.get(name)
-        if value is not None and value != str(scenes.DISTANCE):
+        value = run.header.fields[name]
+        if value != str(scenes.DISTANCE):
             raise transcript.InvalidTranscript(f'{path}:1: expected {name}={scenes.DISTANCE}, got {value}')
     for point, expected in zip_longest(run.points, scenes.expected_points(ops)):
         actual = (*point.key, int(point.row.fields['op'])) if point else None

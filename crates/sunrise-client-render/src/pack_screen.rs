@@ -896,6 +896,11 @@ impl PackScreen {
     pub fn search_focused(&self) -> bool {
         self.confirm.is_none() && self.focus == Focus::Search
     }
+    pub fn blur_search(&mut self) {
+        if self.focus == Focus::Search {
+            self.focus = Focus::None;
+        }
+    }
     /// Resize (`Screen.init` on a new size: `repositionElements`).
     pub fn resize(&mut self, m: &Measure, width: i32, height: i32) {
         self.width = width;
@@ -1129,13 +1134,6 @@ impl PackScreen {
             let hover = d::inside(mouse, bx, by, 150, 20);
             // The cursor follows the mouse; the highlight also keyboard focus.
             crate::widgets::widget_cursor(hover, true);
-            if i == 1 {
-                crate::widgets::declare_action(
-                    crate::widgets::Action::Done,
-                    [bx as f32, by as f32, 150.0, 20.0],
-                    true,
-                );
-            }
             d::button(
                 out,
                 m,
@@ -1355,6 +1353,11 @@ impl PackScreen {
             [32, 2],
         );
         if l.scrollable() {
+            crate::widgets::scroll_area(
+                [l.x as f32, l.y as f32, l.width as f32, l.height as f32],
+                l.scroll as f32,
+                l.max_scroll() as f32,
+            );
             // AbstractScrollArea.extractScrollbar: over the bar, the pointer
             // points, or resizes while the bar is held.
             let over_bar = mouse.0 >= l.scroll_bar_x()

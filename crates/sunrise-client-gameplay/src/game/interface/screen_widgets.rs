@@ -13,7 +13,8 @@ use mod_api::{
     ScreenView, ScreenWidget, ScreenWidgetId, ScreenWidgets, Text as ApiText,
     client::widgets::{
         Button, ButtonPress, ButtonSprites, ButtonState, ScreenChild, TextEdit, TextField,
-        TextFieldCallback, WidgetTooltip, is_allowed_chat_character,
+        TextFieldCallback, TextFieldFormatter, WidgetNarration, WidgetTooltip,
+        is_allowed_chat_character,
     },
 };
 use std::cell::{Cell, RefCell};
@@ -34,6 +35,142 @@ use sunrise_gameplay_common::game::api_values::{TryIntoApi, TryIntoEngine};
 #[cfg(feature = "client")]
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
+
+/// Bound action on a beacon screen button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum BeaconAction {
+    Power { primary: bool, effect: u16 },
+    Upgrade,
+    Confirm,
+    Cancel,
+}
+
+/// Bound action on a recipe book (vanilla or mod-menu) widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum RecipeBookAction {
+    Toggle,
+    Search,
+    Filter,
+    PageForward,
+    PageBackward,
+    CategoryPageForward,
+    CategoryPageBackward,
+    Tab(usize),
+    Slot(usize),
+    OverlayRecipe(usize),
+}
+
+/// Typed encoding for `Screen::Inventory` `native_action` tags across all four subsystems.
+/// This is the sole owner of the bit layout stored in `EngineChildSlot::native_action`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum InventoryNativeAction {
+    MerchantTrade(u32),
+    Beacon(BeaconAction),
+    AnvilName,
+    RecipeBook(RecipeBookAction),
+}
+
+impl InventoryNativeAction {
+    const TAG_SHIFT: u32 = 60;
+    const PAYLOAD_MASK: u64 = (1u64 << Self::TAG_SHIFT) - 1;
+
+    fn encode_index(kind: u64, idx: usize) -> Option<u64> {
+        let payload = u64::try_from(idx)
+            .ok()
+            .filter(|&v| v <= Self::PAYLOAD_MASK)?;
+        Some((kind << Self::TAG_SHIFT) | payload)
+    }
+
+    pub(in crate::game) fn encode(self) -> Option<u64> {
+        match self {
+            Self::MerchantTrade(row) => Some((1 << Self::TAG_SHIFT) | u64::from(row)),
+            Self::Beacon(action) => {
+                let payload: u32 = match action {
+                    BeaconAction::Power { primary, effect } => {
+                        (u32::from(primary) << 16) | u32::from(effect)
+                    }
+                    BeaconAction::Upgrade => 2 << 16,
+                    BeaconAction::Confirm => 3 << 16,
+                    BeaconAction::Cancel => 4 << 16,
+                };
+                Some((2 << Self::TAG_SHIFT) | u64::from(payload))
+            }
+            Self::AnvilName => Some(3 << Self::TAG_SHIFT),
+            Self::RecipeBook(action) => match action {
+                RecipeBookAction::Toggle => Some(4 << Self::TAG_SHIFT),
+                RecipeBookAction::Search => Some((4 << Self::TAG_SHIFT) | 1),
+                RecipeBookAction::Filter => Some((4 << Self::TAG_SHIFT) | 2),
+                RecipeBookAction::PageForward => Some((4 << Self::TAG_SHIFT) | 3),
+                RecipeBookAction::PageBackward => Some((4 << Self::TAG_SHIFT) | 4),
+                RecipeBookAction::CategoryPageForward => Some((4 << Self::TAG_SHIFT) | 5),
+                RecipeBookAction::CategoryPageBackward => Some((4 << Self::TAG_SHIFT) | 6),
+                RecipeBookAction::Tab(idx) => Self::encode_index(5, idx),
+                RecipeBookAction::Slot(idx) => Self::encode_index(6, idx),
+                RecipeBookAction::OverlayRecipe(idx) => Self::encode_index(7, idx),
+            },
+        }
+    }
+
+    #[cfg(feature = "client")]
+    pub(in crate::game) fn with_tag<R>(self, f: impl FnOnce() -> R) -> R {
+        match self.encode() {
+            Some(tag) => widgets::with_native_action(tag, f),
+            None => f(),
+        }
+    }
+
+    pub(in crate::game) fn decode(tag: u64) -> Option<Self> {
+        let kind = tag >> Self::TAG_SHIFT;
+        let payload = tag & Self::PAYLOAD_MASK;
+        match kind {
+            1 => u32::try_from(payload).ok().map(Self::MerchantTrade),
+            2 => {
+                let payload = u32::try_from(payload).ok()?;
+                let subkind = payload >> 16;
+                let value = (payload & 0xFFFF) as u16;
+                let action = match subkind {
+                    0 => BeaconAction::Power {
+                        primary: false,
+                        effect: value,
+                    },
+                    1 => BeaconAction::Power {
+                        primary: true,
+                        effect: value,
+                    },
+                    2 => BeaconAction::Upgrade,
+                    3 => BeaconAction::Confirm,
+                    4 => BeaconAction::Cancel,
+                    _ => return None,
+                };
+                Some(Self::Beacon(action))
+            }
+            3 => (payload == 0).then_some(Self::AnvilName),
+            4 => {
+                let action = match payload {
+                    0 => RecipeBookAction::Toggle,
+                    1 => RecipeBookAction::Search,
+                    2 => RecipeBookAction::Filter,
+                    3 => RecipeBookAction::PageForward,
+                    4 => RecipeBookAction::PageBackward,
+                    5 => RecipeBookAction::CategoryPageForward,
+                    6 => RecipeBookAction::CategoryPageBackward,
+                    _ => return None,
+                };
+                Some(Self::RecipeBook(action))
+            }
+            5 => usize::try_from(payload)
+                .ok()
+                .map(|idx| Self::RecipeBook(RecipeBookAction::Tab(idx))),
+            6 => usize::try_from(payload)
+                .ok()
+                .map(|idx| Self::RecipeBook(RecipeBookAction::Slot(idx))),
+            7 => usize::try_from(payload)
+                .ok()
+                .map(|idx| Self::RecipeBook(RecipeBookAction::OverlayRecipe(idx))),
+            _ => None,
+        }
+    }
+}
 
 /// One engine-drawn widget listed on the active screen instance.
 #[derive(Clone, Debug)]
@@ -67,6 +204,7 @@ pub(in crate::game) struct ActiveEngineTarget {
     pub(in crate::game) key: widgets::EngineWidgetKey,
     pub(in crate::game) button: i32,
     pub(in crate::game) native_action: Option<u64>,
+    pub(in crate::game) original_rect: [f32; 4],
     pub(in crate::game) redirect: Option<([f32; 4], [f32; 4])>,
 }
 
@@ -201,6 +339,30 @@ impl MountedScreenWidgets {
         inner.entries.get(idx)?.as_ref().map(|entry| entry.id)
     }
 
+    /// Bounding rectangle `[x, y, width, height]` of the currently focused mounted widget, if any.
+    pub fn focused_rect(&self) -> Option<[f32; 4]> {
+        let inner = self.inner.borrow();
+        let idx = inner.focused?;
+        let entry = inner.entries.get(idx)?.as_ref()?;
+        if entry.disabled || !entry.owner.is_enabled() {
+            return None;
+        }
+        match &entry.kind {
+            MountedWidgetKind::Button { state, .. } => state.visible.then_some(state.rect),
+            MountedWidgetKind::TextField {
+                edit_box, visible, ..
+            } => visible.then_some([edit_box.x, edit_box.y, edit_box.width, edit_box.height]),
+            MountedWidgetKind::Custom(widget) => entry
+                .owner
+                .call("screen widget", "screen_widget_focused_rect", || {
+                    let rect = widget.bounds();
+                    (widget.visible() && valid_widget_rect(rect)).then_some(rect)
+                })
+                .ok()
+                .flatten(),
+        }
+    }
+
     /// Bump the screen-widget generation, clear focus/drag/override state, and dispose all entries.
     pub fn clear(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
@@ -290,6 +452,7 @@ pub enum MountedWidgetKind {
         tab_order_group: i32,
         on_change: Option<Box<TextFieldCallback>>,
         on_submit: Option<Box<TextFieldCallback>>,
+        formatter: Option<Box<TextFieldFormatter>>,
     },
     Custom(Box<dyn ScreenWidget>),
 }
@@ -405,6 +568,54 @@ fn button_to_kind(button: Button) -> MountedWidgetKind {
     }
 }
 
+/// A mounted custom widget's narration entry, mapped from the widget's own description
+/// (`AbstractWidget.defaultButtonNarrationText` and friends).
+fn custom_narratable(
+    narration: WidgetNarration,
+    rect: [f32; 4],
+    hovered: bool,
+    focused: bool,
+) -> Narratable {
+    let plain = |text: &ApiText| -> String {
+        text.try_into_engine(&())
+            .map(|text: Text| text.plain())
+            .unwrap_or_default()
+    };
+    let entry = match narration {
+        WidgetNarration::Button { message, active } => {
+            Narratable::button(plain(&message), rect, active)
+        }
+        WidgetNarration::Cycle {
+            message,
+            next,
+            active,
+        } => Narratable::cycle(plain(&message), plain(&next), rect, active),
+        WidgetNarration::Checkbox {
+            message,
+            selected,
+            active,
+        } => Narratable::checkbox(plain(&message), selected, rect, active),
+        WidgetNarration::List {
+            total,
+            hovered,
+            selected,
+        } => {
+            let row = |(index, text): (usize, ApiText)| widgets::Row::new(index, plain(&text));
+            Narratable::list(
+                widgets::ListKind::Object,
+                total,
+                hovered.map(row),
+                selected.map(row),
+                rect,
+            )
+        }
+        WidgetNarration::Text { message } => Narratable::text(plain(&message), rect),
+        // A narration kind this client does not know yet.
+        _ => Narratable::text(String::new(), rect),
+    };
+    entry.hovered(hovered || focused)
+}
+
 fn text_field_to_kind(field: TextField) -> MountedWidgetKind {
     let parts = field.into_parts();
     let [x, y, w, h] = parts.rect;
@@ -435,6 +646,7 @@ fn text_field_to_kind(field: TextField) -> MountedWidgetKind {
         tab_order_group: parts.tab_order_group,
         on_change: parts.on_change,
         on_submit: parts.on_submit,
+        formatter: parts.formatter,
     }
 }
 
@@ -1326,17 +1538,23 @@ impl crate::game::ClientGame<'_> {
                 self.draw_debug_options(&mut batch);
             } else if self.client.screen == super::Screen::Mod && self.client.title.0.is_some() {
                 // Mod-owned screens have no built-in engine widgets.
-            } else if let Some(title) = &self.client.title.0 {
-                title.draw_with_items(
-                    &self.client.gui.atlas,
-                    Some(&self.client.client_pack.item_renderer),
-                    &mut batch,
-                    self.client.cursor,
-                    self.client.settings.file.bool("hideSplashTexts"),
-                    self.client.settings.file.bool("hideServerAddress"),
-                    sunrise_client::title::TooltipFocus::default(),
-                    &mut |_, _| {},
-                );
+            } else if self.client.title.0.is_some() {
+                let mods = self.client.settings.mods.title_count();
+                if let Some(title) = &mut self.client.title.0 {
+                    title.mods = mods;
+                }
+                if let Some(title) = &self.client.title.0 {
+                    title.draw_with_items(
+                        &self.client.gui.atlas,
+                        Some(&self.client.client_pack.item_renderer),
+                        &mut batch,
+                        self.client.cursor,
+                        self.client.settings.file.bool("hideSplashTexts"),
+                        self.client.settings.file.bool("hideServerAddress"),
+                        sunrise_client::title::TooltipFocus::default(),
+                        &mut |_, _| {},
+                    );
+                }
             } else if self.remote_loading() {
                 let _ = self.remote_overlay(&mut batch);
             } else {
@@ -1568,8 +1786,76 @@ impl crate::game::ClientGame<'_> {
         }
     }
 
+    fn finish_container_child_press(&mut self, physical: bool, handled: bool) -> bool {
+        if handled && physical {
+            self.client.inv_clicks.skip_release();
+        }
+        handled
+    }
+
+    fn consume_container_child_release(&mut self, button: MouseButton) -> bool {
+        matches!(button, MouseButton::Left | MouseButton::Right)
+            && self.inventory_mouse_release(button == MouseButton::Right)
+    }
+
+    fn inventory_press_child(
+        &mut self,
+        tag: u64,
+        button: MouseButton,
+        mapped_cursor: (f32, f32),
+        original_rect: [f32; 4],
+        physical: bool,
+    ) -> bool {
+        let Some(action) = InventoryNativeAction::decode(tag) else {
+            return false;
+        };
+        let left = button == MouseButton::Left;
+        let right = button == MouseButton::Right;
+        let handled = match action {
+            InventoryNativeAction::MerchantTrade(row) => {
+                left && self.merchant_press_child(row as usize)
+            }
+            InventoryNativeAction::Beacon(beacon) => left && self.beacon_press_child(beacon),
+            InventoryNativeAction::AnvilName => {
+                left && self.anvil_name_press_child(mapped_cursor, original_rect)
+            }
+            InventoryNativeAction::RecipeBook(book) => {
+                (left || right)
+                    && self.recipe_book_press_child(
+                        book,
+                        right,
+                        mapped_cursor,
+                        original_rect,
+                        physical,
+                    )
+            }
+        };
+        self.finish_container_child_press(physical, handled)
+    }
+
+    fn inventory_drag_child(&mut self, tag: u64, mapped_cursor: (f32, f32)) -> bool {
+        matches!(
+            InventoryNativeAction::decode(tag),
+            Some(InventoryNativeAction::RecipeBook(book))
+                if self.recipe_book_drag_child(book, mapped_cursor)
+        )
+    }
+
+    fn inventory_release_child(&mut self, tag: u64, button: MouseButton) -> bool {
+        let consumed = self.consume_container_child_release(button);
+        let released = button == MouseButton::Left
+            && matches!(
+                InventoryNativeAction::decode(tag),
+                Some(InventoryNativeAction::RecipeBook(book))
+                    if self.recipe_book_release_child(book)
+            );
+        consumed || released
+    }
+
     /// Dispatch a press directly to the selected engine child's native action bound on its
     /// reconciled widget record, without re-entering whole-screen coordinate hit-testing.
+    /// Reads [`widgets::is_programmatic_widget_press`] so programmatic `press(id)` never retargets
+    /// an in-flight physical drag or arms `inv_clicks.skip_release()`.
     fn dispatch_selected_child_press(
         &mut self,
         tag: u64,
@@ -1577,7 +1863,9 @@ impl crate::game::ClientGame<'_> {
         mapped_cursor: (f32, f32),
         original_rect: [f32; 4],
     ) -> Result<bool> {
+        let physical = !widgets::is_programmatic_widget_press();
         let left = button == MouseButton::Left;
+        let capture_drag = physical && left;
         if self.client.command_prompt.0.is_some() {
             return Ok(left && self.command_prompt_press_child(tag));
         }
@@ -1600,7 +1888,7 @@ impl crate::game::ClientGame<'_> {
         }
         if self.dialog_open() {
             return Ok(if left {
-                self.dialog_press_child(tag, mapped_cursor, original_rect)?
+                self.dialog_press_child(tag, mapped_cursor, original_rect, capture_drag)?
             } else {
                 false
             });
@@ -1619,8 +1907,23 @@ impl crate::game::ClientGame<'_> {
             return Ok(left && self.sign_edit_press_child(tag));
         }
         match self.client.screen {
-            super::Screen::BlockEditor => {
-                Ok(left && self.block_editor_press_child(tag, mapped_cursor, original_rect))
+            super::Screen::BlockEditor => Ok(left
+                && self.block_editor_press_child(tag, mapped_cursor, original_rect, capture_drag)),
+            super::Screen::Inventory => {
+                Ok(self.inventory_press_child(tag, button, mapped_cursor, original_rect, physical))
+            }
+            super::Screen::Creative => {
+                let right = button == MouseButton::Right;
+                let handled = (left || right)
+                    && self.creative_press_child(tag, right, mapped_cursor, original_rect);
+                // Creative page buttons (`tag` 1 | 2) sit outside the container panel: even when
+                // a physical right-click or boundary press declines activation, arm `skip_release`
+                // so the matching release over the button never throws a carried stack.
+                let arm_skip = handled || (matches!(tag, 1 | 2) && (left || right));
+                if arm_skip && physical {
+                    self.client.inv_clicks.skip_release();
+                }
+                Ok(handled)
             }
             super::Screen::Stats => Ok(left && self.stats_press_child(tag)),
             super::Screen::DebugOptions => {
@@ -1657,6 +1960,43 @@ impl crate::game::ClientGame<'_> {
         }
     }
 
+    /// Dispatch a drag directly to the captured engine child's bound native action tag so page
+    /// state cannot retarget an in-flight physical gesture to another child.
+    fn dispatch_selected_child_drag(
+        &mut self,
+        tag: u64,
+        button: MouseButton,
+        mapped_cursor: (f32, f32),
+        original_rect: [f32; 4],
+    ) -> Result<bool> {
+        let left = button == MouseButton::Left;
+        if !left {
+            return Ok(false);
+        }
+        if self.dialog_open() {
+            return Ok(self.dialog_drag_child(tag, mapped_cursor, original_rect));
+        }
+        match self.client.screen {
+            super::Screen::BlockEditor => Ok(self.block_editor_drag_child(tag, mapped_cursor)),
+            super::Screen::Inventory => Ok(self.inventory_drag_child(tag, mapped_cursor)),
+            _ => Ok(false),
+        }
+    }
+
+    /// Dispatch a release directly to the captured engine child's bound native action tag.
+    fn dispatch_selected_child_release(&mut self, tag: u64, button: MouseButton) -> Result<bool> {
+        let left = button == MouseButton::Left;
+        if self.dialog_open() {
+            return Ok(left && self.dialog_release_child(tag));
+        }
+        match self.client.screen {
+            super::Screen::BlockEditor => Ok(left && self.block_editor_release_child(tag)),
+            super::Screen::Inventory => Ok(self.inventory_release_child(tag, button)),
+            super::Screen::Creative => Ok(self.consume_container_child_release(button)),
+            _ => Ok(false),
+        }
+    }
+
     /// Cancel any in-flight native drag on the active screen when the captured widget becomes
     /// ineligible (hidden, disabled, removed, or replaced) mid-drag.
     fn cancel_active_engine_drag(&mut self) {
@@ -1666,6 +2006,9 @@ impl crate::game::ClientGame<'_> {
         }
         match self.client.screen {
             super::Screen::BlockEditor => self.block_editor_cancel_drag(),
+            super::Screen::Inventory => {
+                let _ = self.recipe_book_release();
+            }
             super::Screen::WorldOptions => {
                 let _ = self.world_options_release();
             }
@@ -1733,6 +2076,7 @@ impl crate::game::ClientGame<'_> {
                                 key: t.key.clone(),
                                 button: t.button,
                                 native_action: t.native_action,
+                                original_rect: hit.original_rect,
                                 redirect,
                             })
                         }
@@ -1749,9 +2093,25 @@ impl crate::game::ClientGame<'_> {
                 self.cancel_active_engine_drag();
                 Ok(false)
             }
-            DragTarget::Ready(target) => self.dispatch_selected_engine_target(&target, |game| {
-                game.screen_drag_response(overlay, button, framebuffer, gui)
-            }),
+            DragTarget::Ready(target) => {
+                if let Some(tag) = target.native_action {
+                    let mapped_cursor = if let Some((resolved, original)) = target.redirect {
+                        Self::map_redirect_cursor(self.client.cursor, resolved, original)
+                    } else {
+                        self.client.cursor
+                    };
+                    self.dispatch_selected_child_drag(
+                        tag,
+                        button,
+                        mapped_cursor,
+                        target.original_rect,
+                    )
+                } else {
+                    self.dispatch_selected_engine_target(&target, |game| {
+                        game.screen_drag_response(overlay, button, framebuffer, gui)
+                    })
+                }
+            }
             DragTarget::None => self.with_screen_input_overrides(|game| {
                 game.screen_drag_response(overlay, button, framebuffer, gui)
             }),
@@ -1824,6 +2184,7 @@ impl crate::game::ClientGame<'_> {
                                     key: t.key,
                                     button: t.button,
                                     native_action: t.native_action,
+                                    original_rect: hit.original_rect,
                                     redirect,
                                 })
                             }
@@ -1837,12 +2198,25 @@ impl crate::game::ClientGame<'_> {
                 ReleaseTarget::WrongButton => Ok(false),
                 ReleaseTarget::Ineligible => {
                     self.cancel_active_engine_drag();
+                    if self.observed_overlay_now().is_none()
+                        && matches!(
+                            self.client.screen,
+                            super::Screen::Inventory | super::Screen::Creative
+                        )
+                    {
+                        let _ = self.consume_container_child_release(button);
+                    }
                     Ok(false)
                 }
-                ReleaseTarget::Matched(target) => self
-                    .dispatch_selected_engine_target(&target, |game| {
-                        game.route_screen_button(button, code, false, double_click)
-                    }),
+                ReleaseTarget::Matched(target) => {
+                    if let Some(tag) = target.native_action {
+                        self.dispatch_selected_child_release(tag, button)
+                    } else {
+                        self.dispatch_selected_engine_target(&target, |game| {
+                            game.route_screen_button(button, code, false, double_click)
+                        })
+                    }
+                }
                 ReleaseTarget::None => self.with_screen_input_overrides(|game| {
                     game.route_screen_button(button, code, false, double_click)
                 }),
@@ -1930,6 +2304,7 @@ impl crate::game::ClientGame<'_> {
                     key,
                     button: code,
                     native_action,
+                    original_rect: original,
                     redirect,
                 };
                 if is_primary {
@@ -2291,9 +2666,9 @@ impl crate::game::ClientGame<'_> {
                 self.client.screen_state.0.widgets.clear_links_for(new_idx);
             } else if let Some(t) = widget_target {
                 self.clear_screen_click_focus();
-                self.client.pad.0.menu.origin = Some(t.rect);
-                if self.client.pad.0.menu.keyboard {
-                    self.client.pad.0.menu.focus = Some(t);
+                self.client.menu_focus.origin = Some(t.rect);
+                if self.client.menu_focus.active {
+                    self.client.menu_focus.focus = Some(t);
                 }
             }
         }
@@ -2519,6 +2894,7 @@ impl crate::game::ClientGame<'_> {
                                         .override_render_highlighted_sprite,
                                     tab_order_group: state.tab_order_group,
                                     tooltip_narration: tooltip_hint,
+                                    glyph_scale: state.glyph_scale,
                                     ..ui::ButtonStyle::default()
                                 },
                                 |rect| match custom_narration {
@@ -2538,6 +2914,7 @@ impl crate::game::ClientGame<'_> {
                         tooltip,
                         tooltip_delay,
                         tab_order_group,
+                        formatter,
                         ..
                     } => {
                         if *visible {
@@ -2567,6 +2944,26 @@ impl crate::game::ClientGame<'_> {
                             }
                             edit_box.focused = focused && *active;
                             let mark = widgets::frame_mark();
+                            // The mod's formatter runs as its owner, isolated like its other
+                            // callbacks; a run it refuses or fails to give draws as nothing,
+                            // so a failing mask never shows the value.
+                            let format_disabled = std::cell::Cell::new(entry.disabled);
+                            let engine_format = formatter.as_ref().map(|format| {
+                                let owner = &entry.owner;
+                                let format_disabled = &format_disabled;
+                                move |run: &str, at: usize| -> Text {
+                                    let mut disabled = format_disabled.get();
+                                    let text = call_owner(
+                                        owner,
+                                        &mut disabled,
+                                        "text_field_format",
+                                        || format(run, at),
+                                    );
+                                    format_disabled.set(disabled);
+                                    text.and_then(|text| text.try_into_engine(&()).ok())
+                                        .unwrap_or_else(|| Text::literal(""))
+                                }
+                            });
                             edit_box.draw_mounted_at(
                                 batch,
                                 &self.client.gui.atlas,
@@ -2576,8 +2973,12 @@ impl crate::game::ClientGame<'_> {
                                     alpha: *alpha,
                                     tab_order_group: *tab_order_group,
                                     tooltip_hint,
+                                    formatter: engine_format
+                                        .as_ref()
+                                        .map(|f| f as &dyn Fn(&str, usize) -> Text),
                                 },
                             );
+                            entry.disabled = format_disabled.get();
                             widgets::mark_mounted(mark, entry.id.raw(), true);
                             if let Some(hint) = hint
                                 && edit_box.value.is_empty()
@@ -2607,6 +3008,8 @@ impl crate::game::ClientGame<'_> {
                     MountedWidgetKind::Custom(widget) => {
                         let paint = batch.paint_checkpoint();
                         let mut custom_tip = None;
+                        let mut custom_narration = None;
+                        let bounds = widget.bounds();
                         let outcome = call_owner(
                             &entry.owner,
                             &mut entry.disabled,
@@ -2645,22 +3048,31 @@ impl crate::game::ClientGame<'_> {
                                     focused,
                                     partial_tick,
                                 );
+                                custom_narration = widget.narration(mouse);
                             },
                         );
                         if outcome.is_none() {
                             paint.discard(batch);
-                        } else if let Some((tip, rect, positioner)) = custom_tip
-                            && (focused || scheduled_tooltip.as_ref().is_none_or(|t| !t.1))
-                            && let Some(Some(converted)) = convert_widget_tooltip(Some(tip))
-                        {
-                            scheduled_tooltip = Some((
-                                widgets::PendingWidgetTooltip {
-                                    tooltip: converted,
-                                    rect,
-                                    positioner,
-                                },
-                                focused,
-                            ));
+                        } else {
+                            if let Some(narration) = custom_narration {
+                                let hovered = point_in_rect(mouse, bounds);
+                                widgets::narratable(|| {
+                                    custom_narratable(narration, bounds, hovered, focused)
+                                });
+                            }
+                            if let Some((tip, rect, positioner)) = custom_tip
+                                && (focused || scheduled_tooltip.as_ref().is_none_or(|t| !t.1))
+                                && let Some(Some(converted)) = convert_widget_tooltip(Some(tip))
+                            {
+                                scheduled_tooltip = Some((
+                                    widgets::PendingWidgetTooltip {
+                                        tooltip: converted,
+                                        rect,
+                                        positioner,
+                                    },
+                                    focused,
+                                ));
+                            }
                         }
                     }
                 }
@@ -2761,22 +3173,6 @@ impl crate::game::ClientGame<'_> {
         double_click: bool,
     ) -> bool {
         self.mounted_widget_click(None, mouse, button, modifiers, double_click)
-    }
-
-    /// Controller focus names the child; coincident bounds are only a pointer concern.
-    pub(in crate::game::client_side) fn activate_mounted_widget(
-        &mut self,
-        id: ScreenWidgetId,
-        (x, y): (f32, f32),
-    ) -> bool {
-        let generation = self.client.screen_state.0.widgets.generation();
-        let mouse = [x, y];
-        let modifiers = crate::game::client_side::key_codes::glfw_modifiers(self.client.modifiers);
-        let handled = self.mounted_widget_click(Some(id), mouse, 0, modifiers, false);
-        if handled && self.client.screen_state.0.widgets.generation() == generation {
-            self.mounted_widget_mouse_released(mouse, 0, modifiers);
-        }
-        handled
     }
 
     pub(in crate::game) fn mounted_widget_click(
@@ -2962,6 +3358,9 @@ impl crate::game::ClientGame<'_> {
                             self.client.screen_state.0.widgets.index_of(eid) == Some(idx)
                         })
                     {
+                        if button == 0 {
+                            self.play_audio_button_click();
+                        }
                         if take_focus {
                             self.set_mounted_widget_focus(Some(idx));
                         }
@@ -3784,23 +4183,25 @@ impl ScreenWidgets for crate::game::ClientGame<'_> {
                     return false;
                 }
                 let center = (ox + ow * 0.5, oy + oh * 0.5);
-                let handled = if let Some(tag) = native_action {
-                    self.dispatch_selected_child_press(tag, MouseButton::Left, center, rect)
-                        .unwrap_or(false)
-                } else {
-                    let prev_cursor = self.client.cursor;
-                    self.client.cursor = center;
-                    let handled = widgets::with_selected_engine_widget(&key, || {
-                        self.with_redirecting_engine_click(|game| {
-                            game.with_screen_input_overrides(|game| {
-                                game.route_screen_button(MouseButton::Left, 0, true, false)
+                let handled = widgets::with_programmatic_widget_press(|| {
+                    if let Some(tag) = native_action {
+                        self.dispatch_selected_child_press(tag, MouseButton::Left, center, rect)
+                            .unwrap_or(false)
+                    } else {
+                        let prev_cursor = self.client.cursor;
+                        self.client.cursor = center;
+                        let handled = widgets::with_selected_engine_widget(&key, || {
+                            self.with_redirecting_engine_click(|game| {
+                                game.with_screen_input_overrides(|game| {
+                                    game.route_screen_button(MouseButton::Left, 0, true, false)
+                                })
                             })
                         })
-                    })
-                    .unwrap_or(false);
-                    self.client.cursor = prev_cursor;
-                    handled
-                };
+                        .unwrap_or(false);
+                        self.client.cursor = prev_cursor;
+                        handled
+                    }
+                });
                 self.settle_title_mode();
                 if self.client.screen_state.0.widgets.generation() == generation {
                     if handled {
@@ -3827,5 +4228,153 @@ impl ScreenWidgets for crate::game::ClientGame<'_> {
                 handled
             }
         }
+    }
+}
+
+impl crate::game::ClientGame<'_> {
+    /// Activate a focused menu target by widget identity (`ScreenWidgets::press`), covering
+    /// both mounted mod widgets and discovered engine widgets without synthesizing a cursor click.
+    pub(in crate::game) fn press_focused_target(&mut self, target: widgets::Target) -> bool {
+        if let widgets::Kind::Mounted { id, .. } = target.kind {
+            return mod_api::ScreenWidgets::press(self, mod_api::ScreenWidgetId::from_raw(id));
+        }
+        let discovered = self.client.screen_state.0.widgets.inner.borrow().discovered;
+        if !discovered && !widgets::in_override_pass() {
+            let collected = self.discover_screen_widgets();
+            self.reconcile_engine_children(collected);
+            let mut inner = self.client.screen_state.0.widgets.inner.borrow_mut();
+            inner.engine_hits = build_engine_hits(&inner.engine_children, &inner.engine_overrides);
+            inner.discovered = true;
+        }
+        let widget_id = {
+            let inner = self.client.screen_state.0.widgets.inner.borrow();
+            let same = |a: [f32; 4], b: [f32; 4]| {
+                (a[0] - b[0]).abs() < 0.5
+                    && (a[1] - b[1]).abs() < 0.5
+                    && (a[2] - b[2]).abs() < 0.5
+                    && (a[3] - b[3]).abs() < 0.5
+            };
+            inner
+                .engine_children
+                .iter()
+                .find(|slot| {
+                    let ov_rect = inner
+                        .engine_overrides
+                        .overrides
+                        .get(&slot.key)
+                        .and_then(|o| o.rect);
+                    let hit_rect = inner
+                        .engine_hits
+                        .iter()
+                        .find(|h| h.key == slot.key)
+                        .map(|h| h.original_rect);
+                    same(ov_rect.unwrap_or(slot.default_rect), target.rect)
+                        || hit_rect.is_some_and(|r| same(r, target.rect))
+                })
+                .map(|slot| slot.id)
+        };
+        widget_id.is_some_and(|id| mod_api::ScreenWidgets::press(self, id))
+    }
+}
+
+#[cfg(test)]
+mod inventory_native_action_tests {
+    use super::{InventoryNativeAction, RecipeBookAction};
+
+    #[test]
+    fn recipe_book_overlay_index_encodes_above_u16_without_overflow() {
+        for idx in [0usize, 65_535, 65_536, 70_000, 1_000_000] {
+            for action in [
+                RecipeBookAction::Tab(idx),
+                RecipeBookAction::Slot(idx),
+                RecipeBookAction::OverlayRecipe(idx),
+            ] {
+                let encoded = InventoryNativeAction::RecipeBook(action)
+                    .encode()
+                    .expect("valid index must encode");
+                assert_eq!(
+                    InventoryNativeAction::decode(encoded),
+                    Some(InventoryNativeAction::RecipeBook(action))
+                );
+            }
+        }
+        assert_eq!(
+            InventoryNativeAction::RecipeBook(RecipeBookAction::OverlayRecipe(usize::MAX)).encode(),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod focused_rect_tests {
+    use super::{MountedScreenWidgets, MountedWidgetEntry, MountedWidgetKind, ScreenWidget};
+    use mod_api::__private::game::CallbackOwner;
+    use mod_api::{Hooks, ModEntry, ScreenWidgetId, testing::with_dispatch};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct QuietMod;
+    #[mod_api::__subscriptions]
+    impl Hooks for QuietMod {}
+
+    struct PanickingBounds {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ScreenWidget for PanickingBounds {
+        fn bounds(&self) -> [f32; 4] {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            panic!("bounds boom");
+        }
+    }
+
+    #[test]
+    fn a_panicking_custom_bounds_is_contained_and_poisons_its_owner() {
+        mod_platform::__private::test_platform::install();
+        mod_platform::__private::initialize()
+            .expect("engine test runtime initializes before mod dispatch");
+        with_dispatch(
+            vec![ModEntry::new("faulty_widget", Box::new(QuietMod))].into(),
+            || {
+                let _ = mod_api::__private::take_hook_panics();
+                let calls = Arc::new(AtomicUsize::new(0));
+                let widgets = MountedScreenWidgets::default();
+                let owner = CallbackOwner::for_mod("faulty_widget");
+                let id = ScreenWidgetId::from_raw(1);
+                {
+                    let mut inner = widgets.inner.borrow_mut();
+                    inner.entries.push(Some(MountedWidgetEntry {
+                        id,
+                        owner: owner.clone(),
+                        disabled: false,
+                        kind: MountedWidgetKind::Custom(Box::new(PanickingBounds {
+                            calls: Arc::clone(&calls),
+                        })),
+                    }));
+                    inner.order.push(id);
+                    inner.focused = Some(0);
+                }
+
+                assert_eq!(widgets.focused_rect(), None);
+                assert_eq!(calls.load(Ordering::Relaxed), 1);
+                assert!(!owner.is_enabled());
+                assert!(
+                    mod_api::__private::take_hook_panics()
+                        .iter()
+                        .any(|notice| notice.mod_id == "faulty_widget"
+                            && notice.hook == "screen_widget_focused_rect"),
+                    "expected a screen_widget_focused_rect panic notice"
+                );
+
+                assert_eq!(widgets.focused_rect(), None);
+                assert_eq!(
+                    calls.load(Ordering::Relaxed),
+                    1,
+                    "a poisoned widget must not be invoked again"
+                );
+            },
+        );
     }
 }

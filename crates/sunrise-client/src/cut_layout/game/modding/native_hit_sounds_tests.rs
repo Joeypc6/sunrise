@@ -145,11 +145,14 @@ fn check(
             game.set_game_mode(GameMode::Survival);
             let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             for id in [300, 301, 302] {
-                game.mobs.push(Mob::new(id, kind.clone(), Vec3::ZERO, 0.0));
+                game.entities
+                    .mobs
+                    .push(Mob::new(id, kind.clone(), Vec3::ZERO, 0.0));
             }
             if attacker != 7 && !(300..=302).contains(&(attacker as u32)) {
                 // The level allocates unsigned ids; one above `i32::MAX` still names this body.
-                game.mobs
+                game.entities
+                    .mobs
                     .push(Mob::new(attacker as u32, kind.clone(), Vec3::ZERO, 0.0));
             }
             let epoch = game.entity(7).unwrap().epoch();
@@ -168,9 +171,10 @@ fn check(
             let mut attacker_random = if attacker == 7 {
                 (*game.player.as_ref().unwrap().random).clone()
             } else {
-                game.mobs
+                game.entities
+                    .mobs
                     .iter()
-                    .find(|m| m.id as i32 == attacker)
+                    .find(|m| m.core.id as i32 == attacker)
                     .unwrap()
                     .random
                     .clone()
@@ -206,9 +210,10 @@ fn check(
             let after = if attacker == 7 {
                 game.player.as_mut().unwrap().random.next_int()
             } else {
-                game.mobs
+                game.entities
+                    .mobs
                     .iter_mut()
-                    .find(|m| m.id as i32 == attacker)
+                    .find(|m| m.core.id as i32 == attacker)
                     .unwrap()
                     .random
                     .next_int()
@@ -249,6 +254,7 @@ fn a_cancelled_mob_hit_on_a_mob_plays_sounds_and_draws_the_attacking_mobs_random
             attacker: Some(Who::Mob(302)),
             from: Some([0.0, 0.0, 0.0]),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         assert!(!game.mob_hits_mob(300, 4.0, source));
@@ -275,6 +281,7 @@ fn a_high_bit_mob_id_still_reaches_the_hook_view() {
             attacker: Some(Who::Mob(attacker as u32)),
             from: Some([0.0, 0.0, 0.0]),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         assert!(!game.mob_hits_mob(300, 4.0, source));

@@ -75,3 +75,4 @@ pub use translate::{
     translate_composite, translate_compute, translate_gbuffers, translate_geometry,
     translate_shadow,
 };
+pub use translate::{COMPOSITE_QUAD, PACK_MAIN, VERTEX_RUN, composite_input};

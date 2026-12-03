@@ -157,6 +157,8 @@ const LAYERS: &[&dyn hud::Layer] = &[
 /// Sunrise's official text (its rows and the launcher page), loaded with the game's.
 static LANG: &lang::Files = &[("en_us", include_str!("../assets/lang/en_us.json"))];
 
+include!(concat!(env!("OUT_DIR"), "/builtins.rs"));
+
 /// Registers Sunrise's in-game parts with the game. The executable calls it before it runs the
 /// game, and so does the launcher's generated executable for native mods.
 pub fn register() {
@@ -175,6 +177,12 @@ pub fn register() {
         }
     }
 }
+
+#[cfg(test)]
+mod_api::__install_engine_test_platform!();
+
+#[cfg(test)]
+mod inventory_tweaks_tests;
 
 #[cfg(test)]
 mod tests {

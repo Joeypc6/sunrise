@@ -192,8 +192,7 @@ pub fn button(
 ) {
     button_with_room(batch, atlas, rect, label, flags, 0.0);
 }
-/// A button whose label leaves `room` at its left, for a controller's glyph drawn there
-/// (`widgets::action_glyph_room`).
+/// A button whose label leaves `room` at its left, for an overlay glyph drawn there.
 pub fn button_with_room(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -603,13 +602,7 @@ mod tests {
                 in_world,
             );
             frame(
-                &mut Shell::<crate::graphics_ui::GraphicsScreen>::default(),
-                &s,
-                &atlas,
-                in_world,
-            );
-            frame(
-                &mut Shell::<crate::controller_ui::ControllerScreen>::default(),
+                &mut Shell::<crate::sunrise_ui::SunriseScreen>::default(),
                 &s,
                 &atlas,
                 in_world,

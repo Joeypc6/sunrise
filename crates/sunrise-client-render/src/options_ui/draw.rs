@@ -6,7 +6,6 @@ pub(super) enum FrameDraw {
     Error,
     Calibration(crate::hdr_calibration::Layout),
     Shell(Page),
-    RadialName,
     Mods,
     Packs,
     Standard(std::sync::Arc<OptionsLayout>),
@@ -20,9 +19,6 @@ impl OptionsUi {
         if let Some(FrameDraw::Shell(page)) = self.frame_draw.take() {
             let hosted: &mut dyn shell::Hosted = match page {
                 page if Self::sunrise_tab(page).is_some() => &mut self.sunrise,
-                Page::ControllerRadial => &mut self.radial,
-                Page::ControllerRadialPick => &mut self.radial_pick,
-                page if Self::controller_page(page).is_some() => &mut self.controller,
                 page if Self::shader_page(page).is_some() => &mut self.shader,
                 Page::PackOptions => &mut self.pack_options,
                 _ => unreachable!("prepared shell page"),
@@ -58,14 +54,10 @@ impl OptionsUi {
         });
         let waiting = self.waiting();
         let in_world = self.in_world;
-        self.radial.screen.glyphs = self.pad_glyphs;
         let frame = if page == Page::HdrCalibration
             && let Some(calibration) = self.calibration.as_ref()
         {
             FrameDraw::Calibration(calibration.draw_background(batch, atlas))
-        } else if page == Page::ControllerRadialName && self.radial.screen.naming.is_some() {
-            ui::menu_background(batch, atlas, 0.0, 0.0, w.ceil(), h.ceil(), in_world);
-            FrameDraw::RadialName
         } else if let Some(shell) = self.shell_mut() {
             shell.draw_background(s, batch, atlas, in_world, waiting);
             self.size = (w, h);
@@ -108,10 +100,6 @@ impl OptionsUi {
             {
                 let layout = calibration.draw_background(batch, atlas);
                 calibration.draw_contents(batch, atlas, cursor, layout);
-            } else if page == Page::ControllerRadialName
-                && let Some(naming) = self.radial.screen.naming.as_ref()
-            {
-                naming.collect_widgets(batch, atlas, cursor);
             } else if let Some(shell) = self.shell() {
                 shell.collect_widgets(s, batch, atlas, cursor);
             } else if matches!(page, Page::Mods | Page::Packs) {
@@ -187,15 +175,6 @@ impl OptionsUi {
             FrameDraw::Shell(_) => {
                 self.shell_mut()
                     .expect("shell remains open")
-                    .draw_contents(batch, atlas, cursor);
-                FrameDraw::Complete
-            }
-            FrameDraw::RadialName => {
-                self.radial
-                    .screen
-                    .naming
-                    .as_mut()
-                    .expect("name entry remains open")
                     .draw_contents(batch, atlas, cursor);
                 FrameDraw::Complete
             }
@@ -296,10 +275,9 @@ impl OptionsUi {
                 true,
             );
         }
-        ui::action_button(
+        ui::button(
             batch,
             atlas,
-            crate::widgets::Action::Done,
             w / 2.0 - 100.0,
             h - 28.0,
             200.0,
@@ -381,7 +359,7 @@ impl OptionsUi {
                 tooltip = Some((lines, [wd.x, wd.y, wd.w, wd.h], positioner, is_focused));
             }
             match &wd.kind {
-                WKind::Button { label, active, act } => {
+                WKind::Button { label, active, .. } => {
                     ui::focused_button(
                         batch,
                         atlas,
@@ -390,7 +368,6 @@ impl OptionsUi {
                         *active,
                         pointer_over,
                         is_focused,
-                        matches!(act, Act::Done).then_some(crate::widgets::Action::Done),
                     );
                     crate::widgets::last_narratable(|n| {
                         narrate_widget(n, s, wd, hover, list_key, framebuffer);

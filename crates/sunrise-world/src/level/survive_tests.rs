@@ -1,9 +1,10 @@
 //! Soil and plant support rules over an in-memory level.
-use super::tests::{TestLevel, fixture, prepared_fixture};
+use super::tests::{TestLevel, fixture};
 use super::*;
 
 /// Uses prepared client resources, as `tests` does.
 #[test]
+#[ignore = "daily"]
 fn a_soils_answer_comes_before_the_plants_may_place_on() {
     use std::cell::RefCell;
 
@@ -75,7 +76,7 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
             false
         }
     }
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (dandelion, stone, grass, cobblestone) = (
@@ -346,7 +347,7 @@ fn soils(f: &'static super::tests::Fixture) -> (Soils, Ticks) {
 #[test]
 #[ignore = "daily"]
 fn a_soils_answer_decides_sugar_cane_cactus_bamboo_and_chorus_before_their_own_rules() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, sand, grass, end_stone, water) = (
@@ -426,7 +427,7 @@ fn a_soils_answer_decides_sugar_cane_cactus_bamboo_and_chorus_before_their_own_r
 #[test]
 #[ignore = "daily"]
 fn a_cocoa_pod_asks_the_log_it_hangs_on_for_its_face() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, log) = (state("minecraft:stone"), state("minecraft:jungle_log"));
@@ -455,7 +456,7 @@ fn a_cocoa_pod_asks_the_log_it_hangs_on_for_its_face() {
 #[test]
 #[ignore = "daily"]
 fn a_soil_that_says_yes_keeps_wheat_and_a_pitcher_crop_in_the_dark() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let farmland = state("minecraft:farmland");
@@ -484,7 +485,7 @@ fn a_soil_that_says_yes_keeps_wheat_and_a_pitcher_crop_in_the_dark() {
 #[test]
 #[ignore = "daily"]
 fn bamboo_placed_on_a_soil_that_says_yes_starts_as_a_sapling() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, grass) = (state("minecraft:stone"), state("minecraft:grass_block"));
@@ -525,7 +526,7 @@ fn bamboo_placed_on_a_soil_that_says_yes_starts_as_a_sapling() {
 #[test]
 #[ignore = "daily"]
 fn a_chorus_plant_joins_down_to_a_soil_that_says_yes() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, end_stone, plant) = (
@@ -589,7 +590,7 @@ fn a_chorus_plant_joins_down_to_a_soil_that_says_yes() {
 #[test]
 #[ignore = "daily"]
 fn a_soils_answer_decides_whether_it_counts_toward_a_crops_growth_speed() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (wheat, stone, farmland) = (
@@ -649,7 +650,7 @@ fn chorus_flower_grows_up(
 #[test]
 #[ignore = "daily"]
 fn a_soils_answer_decides_whether_a_chorus_flower_on_it_grows_up() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, end_stone) = (state("minecraft:stone"), state("minecraft:end_stone"));
@@ -673,7 +674,7 @@ fn a_soils_answer_decides_whether_a_chorus_flower_on_it_grows_up() {
 #[test]
 #[ignore = "daily"]
 fn a_soils_answer_under_a_chorus_stalk_is_its_support_block() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, end_stone, plant) = (
@@ -711,7 +712,7 @@ fn a_soils_answer_under_a_chorus_stalk_is_its_support_block() {
 #[test]
 #[ignore = "daily"]
 fn an_inert_soil_leaves_a_crops_growth_speed_to_the_tag() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (wheat, farmland) = (state("minecraft:wheat"), state("minecraft:farmland"));
@@ -735,7 +736,7 @@ fn an_inert_soil_leaves_a_crops_growth_speed_to_the_tag() {
 #[test]
 #[ignore = "daily"]
 fn a_soils_answer_decides_a_mushroom_before_its_light_and_after_its_override_tag() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, mycelium, mushroom) = (
@@ -769,7 +770,7 @@ fn a_soils_answer_decides_a_mushroom_before_its_light_and_after_its_override_tag
 #[test]
 #[ignore = "daily"]
 fn a_soils_answer_decides_a_big_dripleaf_and_a_hanging_mangrove_propagule() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, stem, leaf, leaves) = (
@@ -814,7 +815,7 @@ fn a_soils_answer_decides_a_big_dripleaf_and_a_hanging_mangrove_propagule() {
 #[test]
 #[ignore = "daily"]
 fn a_sea_pickle_asks_only_its_own_may_place_on() {
-    let f = prepared_fixture();
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (stone, pickle) = (state("minecraft:stone"), state("minecraft:sea_pickle"));

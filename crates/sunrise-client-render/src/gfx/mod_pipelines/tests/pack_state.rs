@@ -586,11 +586,18 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
 
     // The pack's load builds the state and its installation publishes it, before any frame:
     // on the pack's thread.
+    assert_eq!(renderer.running_shader_pack(), None, "no pack runs yet");
     load_pack(&mut renderer, &|_| {});
     assert_eq!(
         objects(&renderer),
         [1, 1, gamma],
         "loaded, before its first frame (linear light {linear})"
+    );
+    // The first build installed to run, for the dimension it was loaded for.
+    assert_eq!(
+        renderer.running_shader_pack(),
+        Some((0, 1)),
+        "the first build"
     );
     assert_ne!(built_on(&renderer), here, "built on the pack's thread");
     let shown = render(&mut renderer, &one);
@@ -608,6 +615,11 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
     // Turned off: gone at once, and a reload then builds none.
     renderer.set_shader_pack(0, None, &[]).unwrap();
     assert_eq!(objects(&renderer), [0, 0, 0], "turned off");
+    assert_eq!(
+        renderer.running_shader_pack(),
+        None,
+        "turned off: none runs"
+    );
     let off = pipelines(73, 1);
     renderer.build_mod_pipelines(&off, &|_| None).unwrap();
     assert_eq!(
@@ -624,6 +636,11 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
     // Set at once (`set_shader_pack`): built by the installation itself, before any frame.
     set_pack(&mut renderer);
     assert_eq!(objects(&renderer), [1, 1, gamma], "set");
+    assert_eq!(
+        renderer.running_shader_pack(),
+        Some((0, 2)),
+        "a new build, numbered after"
+    );
     assert_eq!(built_on(&renderer), here, "built by the installation");
     assert_eq!(
         render(&mut renderer, &off),
@@ -634,6 +651,7 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
     // Refused (a pack whose thread could not start): gone at once.
     renderer.pack_thread_failed(0, "refused", &std::io::Error::other("test"));
     assert_eq!(objects(&renderer), [0, 0, 0], "refused");
+    assert_eq!(renderer.running_shader_pack(), None, "refused: none runs");
     assert_eq!(
         render(&mut renderer, &off),
         COLOR,
@@ -652,6 +670,12 @@ fn renderer_fixture(window: std::sync::Arc<winit::window::Window>) {
         "a reload while the pack loaded"
     );
     assert_eq!(built_on(&renderer), here, "built again by the installation");
+    // A refused build is not numbered: the next one to run is the third.
+    assert_eq!(
+        renderer.running_shader_pack(),
+        Some((0, 3)),
+        "the third build that runs"
+    );
     assert_eq!(
         render(&mut renderer, &two),
         COLOR,

@@ -57,14 +57,14 @@ SIGN = (2, -40, 2)
 LINES = [
     {'translate': 'key.sneak'},
     {'translate': 'sunrise.mods.screen.sunrise.authors'},
-    {'translate': 'sunrise.extras.zoom'},
+    {'translate': 'sunrise.pages.mods'},
     {'keybind': 'key.jump'},
     # Four lines is the sign's limit: the next probe is a second sign.
 ]
 LINES_2 = [
     {'keybind': 'key.sunrise.zoom'},
     {'translate': 'no.such.key', 'fallback': 'fallback text'},
-    {'translate': 'chat.type.text', 'with': [{'keybind': 'key.attack'}, {'translate': 'sunrise.extras.sort'}]},
+    {'translate': 'chat.type.text', 'with': [{'keybind': 'key.attack'}, {'translate': 'sunrise.extras.own_name_tag'}]},
     {'text': 'plain'},
 ]
 

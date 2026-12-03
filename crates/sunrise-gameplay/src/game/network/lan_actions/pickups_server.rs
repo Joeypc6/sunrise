@@ -24,7 +24,7 @@ impl crate::game::ServerGame<'_> {
                 g.name.clone(),
             )
         };
-        if unable || self.common.creatures.projectiles.is_empty() {
+        if unable || self.common.entities.projectiles.is_empty() {
             return;
         }
         let w = f64::from(dims.width) / 2.0;
@@ -33,54 +33,60 @@ impl crate::game::ServerGame<'_> {
             Vec3::new(at[0] + w, at[1] + f64::from(dims.height), at[2] + w),
         )
         .inflate(Vec3::new(1.0, 0.5, 1.0));
-        let mut projectiles = self.common.creatures.projectiles.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let mut picked = Vec::new();
-        projectiles.retain(|shot| {
-            let Some(a) = shot.arrow.as_ref().filter(|a| !a.removed) else {
-                return true;
-            };
-            let p = shot.position;
-            let bounds = Aabb::new(
-                Vec3::new(p.x - 0.25, p.y, p.z - 0.25),
-                Vec3::new(p.x + 0.25, p.y + 0.5, p.z + 0.25),
-            );
-            if !bounds.intersects(reach) {
-                return true;
-            }
-            let taken = match a.player_touch(creative) {
-                Touch::Ignore => false,
-                Touch::Take => true,
-                // Inventory.add: a creative player takes what does not fit.
-                Touch::Give(stack) => {
-                    self.as_guest(conn, |g| g.add_stack_to_inventory(stack))
-                        .flatten()
-                        .is_none()
-                        || creative
-                }
-            };
-            if taken {
-                crate::game::record_departure!(
-                    self.common.dim,
-                    shot.id,
-                    shot.entity_type(),
-                    Some("discarded")
-                );
-                picked.push(shot.clone());
-            }
-            !taken
-        });
-        self.common.creatures.projectiles.restore(
-            projectiles,
+        let picked = self.with_lifted_projectiles(
             sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, projectiles| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                let mut picked = Vec::new();
+                projectiles.retain(|shot| {
+                    let Some(a) = shot.arrow.as_ref().filter(|a| !a.removed) else {
+                        return true;
+                    };
+                    let p = shot.core.position;
+                    let bounds = Aabb::new(
+                        Vec3::new(p.x - 0.25, p.y, p.z - 0.25),
+                        Vec3::new(p.x + 0.25, p.y + 0.5, p.z + 0.25),
+                    );
+                    if !bounds.intersects(reach) {
+                        return true;
+                    }
+                    let taken = match a.player_touch(creative) {
+                        Touch::Ignore => false,
+                        Touch::Take => true,
+                        // Inventory.add: a creative player takes what does not fit.
+                        Touch::Give(stack) => {
+                            game.as_guest(conn, |g| g.add_stack_to_inventory(stack))
+                                .flatten()
+                                .is_none()
+                                || creative
+                        }
+                    };
+                    if taken {
+                        crate::game::record_departure!(
+                            game.common.dim,
+                            shot.core.id,
+                            shot.entity_type(),
+                            Some("discarded")
+                        );
+                        picked.push(shot.clone());
+                    }
+                    !taken
+                });
+                picked
+            },
         );
         for shot in picked {
             if let Some(arrow) = shot.arrow.as_ref() {
-                self.native_player_pickup_arrow(player, &name, shot.id, &arrow.pickup_item.item);
+                self.native_player_pickup_arrow(
+                    player,
+                    &name,
+                    shot.core.id,
+                    &arrow.pickup_item.item,
+                );
             }
             if let Some(host) = self.server.lan.as_ref() {
-                host.hub.take_item(shot.id as i32, id, 1, at);
+                host.hub.take_item(shot.core.id as i32, id, 1, at);
             }
         }
     }
@@ -131,16 +137,17 @@ impl crate::game::ServerGame<'_> {
         );
         let touching: Vec<usize> = self
             .common
+            .entities
             .orbs
             .iter()
             .enumerate()
             .filter(|(_, o)| {
-                o.position.x + 0.25 > min[0]
-                    && o.position.x - 0.25 < max[0]
-                    && o.position.y + 0.5 > min[1]
-                    && o.position.y < max[1]
-                    && o.position.z + 0.25 > min[2]
-                    && o.position.z - 0.25 < max[2]
+                o.core.position.x + 0.25 > min[0]
+                    && o.core.position.x - 0.25 < max[0]
+                    && o.core.position.y + 0.5 > min[1]
+                    && o.core.position.y < max[1]
+                    && o.core.position.z + 0.25 > min[2]
+                    && o.core.position.z - 0.25 < max[2]
             })
             .map(|(i, _)| i)
             .collect();
@@ -169,8 +176,8 @@ impl crate::game::ServerGame<'_> {
         index: usize,
     ) -> bool {
         // A merged orb gives its value once per count and goes at zero.
-        let join = self.common.orbs[index].join;
-        let orb_id = self.common.orbs[index].id;
+        let join = self.common.entities.orbs[index].core.join;
+        let orb_id = self.common.entities.orbs[index].core.id;
         // Swapping the guest in costs: only when a mod hears the pickup.
         let listened = (self.server.serving.is_some() || self.common.options.dedicated.is_some())
             && mod_api::__private::listened(mod_api::HookId::PickupXp);
@@ -197,12 +204,12 @@ impl crate::game::ServerGame<'_> {
         if !live(self) {
             return false;
         }
-        let Some(index) = self.common.orbs.locate(join) else {
+        let Some(index) = self.common.entities.orbs.locate(join) else {
             return false;
         };
         let (orb_value, orb_pos) = {
-            let orb = &self.common.orbs[index];
-            (orb.value, orb.position)
+            let orb = &self.common.entities.orbs[index];
+            (orb.value, orb.core.position)
         };
         // ExperienceOrb.playerTouch: delay, take, repair/award positive value,
         // then decrement count and discard at zero.
@@ -233,11 +240,11 @@ impl crate::game::ServerGame<'_> {
         if !live(self) {
             return false;
         }
-        if let Some(index) = self.common.orbs.locate(join) {
-            if self.common.orbs[index].count <= 1 {
+        if let Some(index) = self.common.entities.orbs.locate(join) {
+            if self.common.entities.orbs[index].count <= 1 {
                 self.remove_orb(index);
             } else {
-                self.common.orbs[index].count -= 1;
+                self.common.entities.orbs[index].count -= 1;
             }
         }
         true
@@ -258,14 +265,14 @@ impl crate::game::ServerGame<'_> {
                 sunrise_sim::lan::playerdata::uuid_ints(g.uuid),
             )
         };
-        if mode == SPECTATOR || self.common.dropped.is_empty() {
+        if mode == SPECTATOR || self.common.entities.dropped.is_empty() {
             return;
         }
         // The test below takes items whose position is less than 1.5 from
         // the player's on x and z: their boxes reach these columns.
         if let Some(columns) = self.server.pickup_columns.as_mut()
             && !columns.may_reach_area(
-                &self.common.dropped,
+                &self.common.entities.dropped,
                 (
                     (position[0] - 1.5).floor() as i32,
                     (position[0] + 1.5).floor() as i32,
@@ -281,6 +288,7 @@ impl crate::game::ServerGame<'_> {
         let listens = mod_api::__private::listened(mod_api::HookId::ItemPickedUp);
         let near: Vec<_> = self
             .common
+            .entities
             .dropped
             .iter()
             .filter(|d| {
@@ -291,12 +299,12 @@ impl crate::game::ServerGame<'_> {
                         uuid,
                         mod_api::TriState::Default,
                     ))
-                    && (d.position.x - position[0]).abs() < 1.5
-                    && (d.position.z - position[2]).abs() < 1.5
-                    && d.position.y > position[1] - 0.6
-                    && d.position.y < position[1] + 2.4
+                    && (d.core.position.x - position[0]).abs() < 1.5
+                    && (d.core.position.z - position[2]).abs() < 1.5
+                    && d.core.position.y > position[1] - 0.6
+                    && d.core.position.y < position[1] + 2.4
             })
-            .map(|d| d.id)
+            .map(|d| d.core.id)
             .collect();
         let mut taken = Vec::new();
         for item_id in near.into_iter().rev() {

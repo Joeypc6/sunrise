@@ -8,6 +8,8 @@ members = [
     "crates/sunrise-mod-host",
     "crates/sunrise-game",
     "crates/sunrise-official",
+    "extras/mods/*",
+    "extras/libraries/*",
     "crates/sunrise-heartbeat",
 
     "crates/sunrise-core",

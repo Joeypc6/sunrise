@@ -56,6 +56,7 @@ fn section(at: [i32; 3], group: Option<u64>) -> Section {
         entries: vec![Entry {
             cell: Cell::of(at),
             group,
+            appearance: None,
         }],
     }
 }
@@ -147,6 +148,7 @@ fn in_tick(world: &mut World, f: impl FnOnce(&mut TickCtx<'_>)) {
         collision: None,
         border: &crate::worldborder::WorldBorder::default(),
         streaming: None,
+        ticking: None,
     });
 }
 

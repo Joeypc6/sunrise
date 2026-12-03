@@ -312,6 +312,7 @@ pub(crate) struct Built {
     binary: PathBuf,
     crate_name: String,
     libraries: Vec<PathBuf>,
+    packages: Vec<contract::PackageFile>,
     records: Vec<Library>,
     /// Revision for the package manifest: checked for mixins, inherited when they are unused.
     pub(crate) mixins: String,
@@ -452,7 +453,9 @@ fn prepare(
     let registry = matches!(Route::of(std::slice::from_ref(cargo)), Route::Registry);
     let side = sunrise_native_build::prebuilt::side(target.into());
     let cache = cache_dir()?;
-    let dependencies = libraries::Libraries::read(
+    let sdk_builtin_root = project.join(".sunrise/sdk/api/builtin");
+    let sdk_builtins = libraries::discover_sdk_builtins(&[sdk_builtin_root.as_path()]);
+    let dependencies = libraries::Libraries::read_with_sdk_builtins(
         &bundle.manifest,
         with,
         match target {
@@ -460,6 +463,7 @@ fn prepare(
             contract::TargetName::Server => sunrise_mod_package::manifest::Side::Server,
         },
         &cache,
+        sdk_builtins,
     )?;
     let work = work_dir(&cache, &id, project);
     fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -609,6 +613,7 @@ pub(crate) fn build(
     let Some(contract::Event::Built {
         binary,
         libraries,
+        packages,
         records,
         ..
     }) = events.built
@@ -657,6 +662,7 @@ pub(crate) fn build(
         binary,
         crate_name: prepared.crate_name.clone(),
         libraries,
+        packages,
         records,
         mixins: prepared.mixins.clone(),
         prepared,
@@ -761,6 +767,13 @@ pub(crate) fn run(
             .ok_or("the build named no game program")?,
     );
     copy(&built.binary, &executable)?;
+    for pkg in &built.packages {
+        let dest = app.join(&pkg.relative);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        copy(&pkg.source, &dest)?;
+    }
     for library in &built.libraries {
         copy(
             library,

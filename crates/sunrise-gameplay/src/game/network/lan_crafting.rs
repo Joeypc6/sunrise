@@ -1166,8 +1166,10 @@ impl crate::game::ServerGame<'_> {
             if let Some(host) = self.server.lan.as_mut()
                 && let Some(guest) = host.hub.guest(conn)
             {
+                // A menu showing the off hand (`player_equipment`) answers for it itself.
                 let offhand = guest.offhand != offhand_before
-                    && !(p.input == sunrise_sim::lan::menu::input::SWAP && p.button == 40);
+                    && !(p.input == sunrise_sim::lan::menu::input::SWAP && p.button == 40)
+                    && !mod_type.is_some_and(|t| t.player_equipment);
                 if live(guest) {
                     let reply = if !applied {
                         ClickReply::Resend(p.container)
@@ -1965,7 +1967,9 @@ impl crate::game::ServerGame<'_> {
             .get(self.common.world.block(pos[0], pos[1], pos[2]))
             .name;
         &**name == "minecraft:crafting_table"
-            && g.within_interaction_range(&self.common.loop_context, pos, 4.0)
+            && self
+                .live_guest_view(g)
+                .within_interaction_range(&self.common.loop_context, pos, 4.0)
     }
 
     /// Guest `gi`'s open window `container` when it is a mod menu type with a

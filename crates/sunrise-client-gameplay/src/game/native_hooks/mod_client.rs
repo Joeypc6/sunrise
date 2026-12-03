@@ -78,25 +78,25 @@ pub use sunrise_gameplay_common::game::native_hooks::{
     effect_particle_modification, empty_contents, enchant_power_bonus, enchanted_block_loot,
     enchanted_entity_loot, enchantment_level_set, enchantments, enderman_anger, engine_reduction,
     entity_change_block_pre, entity_constructing, entity_entering_section, entity_inside,
-    entity_interact_specific, entity_invulnerability_check, entity_mob_griefing, entity_place,
-    entity_size, entity_struck_by_lightning, entity_travel_to_dimension, execution_role, exp_drop,
-    explosion_detonate, explosion_knockback, explosion_notice_containment, explosion_resistance,
-    explosion_start, extend_poi_types, falling_tick, farmland_trample, fence_gate_in_wall,
-    finalize_spawn, fire_behaviour, fire_odds, fishing_medium, flags, fluid_place_block,
-    fluid_rules, fluid_tick, friction, fs, game_rule_changed, game_shutting_down, grindstone_place,
-    grindstone_take, hand_pose_matrix, hurt_server_args, ignited_by_lava, incoming_damage,
-    incoming_tests, ingredient_test, install_block_contact_hooks, install_client_hooks,
-    invulnerability_check, is_fertile, is_fire_source, is_not_replaceable_by_pick_action,
-    is_pathfindable, is_piglin_currency, is_possible_to_respawn_in, is_primary_item_for,
-    item_after_vertical_collision, item_attack, item_container, item_crafted, item_destroyed,
-    item_fallthrough, item_fished, item_interact_mob, item_smelted, item_stacked_on_other,
-    item_toss, knockback, level_helpers, level_save, level_sounds, level_tick_tests, level_world,
-    light_emission, living_breathe, living_change_target, living_conversion_post,
-    living_conversion_pre, living_damage_post, living_damage_pre, living_death,
-    living_death_message, living_death_post, living_destroy_block, living_drops,
-    living_experience_drop, living_get_projectile, living_shield_block, living_use_totem,
-    living_visibility, loot, makes_piglins_neutral, map_decoration_types, math, menu_links,
-    menu_slot_changed, menu_slot_rules, menu_slot_take, menu_transfer, minecart_pass,
+    entity_interact_specific, entity_invulnerability_check, entity_leave_level,
+    entity_mob_griefing, entity_place, entity_size, entity_struck_by_lightning,
+    entity_travel_to_dimension, execution_role, exp_drop, explosion_detonate, explosion_knockback,
+    explosion_notice_containment, explosion_resistance, explosion_start, extend_poi_types,
+    falling_tick, farmland_trample, fence_gate_in_wall, finalize_spawn, fire_behaviour, fire_odds,
+    fishing_medium, flags, fluid_place_block, fluid_rules, fluid_tick, friction, fs,
+    game_rule_changed, game_shutting_down, grindstone_place, grindstone_take, hand_pose_matrix,
+    hurt_server_args, ignited_by_lava, incoming_damage, incoming_tests, ingredient_test,
+    install_block_contact_hooks, install_client_hooks, invulnerability_check, is_fertile,
+    is_fire_source, is_not_replaceable_by_pick_action, is_pathfindable, is_piglin_currency,
+    is_possible_to_respawn_in, is_primary_item_for, item_after_vertical_collision, item_attack,
+    item_container, item_crafted, item_destroyed, item_fallthrough, item_fished, item_interact_mob,
+    item_smelted, item_stacked_on_other, item_toss, knockback, level_helpers, level_save,
+    level_sounds, level_tick_tests, level_world, light_emission, living_breathe,
+    living_change_target, living_conversion_post, living_conversion_pre, living_damage_post,
+    living_damage_pre, living_death, living_death_message, living_death_post, living_destroy_block,
+    living_drops, living_experience_drop, living_get_projectile, living_shield_block,
+    living_use_totem, living_visibility, loot, makes_piglins_neutral, map_decoration_types, math,
+    menu_links, menu_slot_changed, menu_slot_rules, menu_slot_take, menu_transfer, minecart_pass,
     mob_effect_events, mob_kind, mob_source, mob_spawn_checks, mob_split, mod_api_host,
     mod_data_root, mod_list, mod_mismatch, mod_particles_ok, mod_settings, must_survive,
     native_add_section_geometry, native_block_entity_on_load, native_block_entity_type_add_blocks,
@@ -243,6 +243,9 @@ pub mod register_client_tooltip_component_factories;
 #[path = "register_entity_layers.rs"]
 pub(in crate::game) mod register_entity_layers;
 
+#[path = "register_render_state_modifiers.rs"]
+pub(in crate::game) mod register_render_state_modifiers;
+
 #[path = "register_gui_layers.rs"]
 pub(in crate::game) mod register_gui_layers;
 
@@ -324,7 +327,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// The staged or shown native screen belonging to this opening, not a
     /// prior opening of the same numeric window id.
-    pub(in crate::game) fn active_native_screen(&self) -> Option<&OpenNativeScreen> {
+    pub fn active_native_screen(&self) -> Option<&OpenNativeScreen> {
         let screen = self.client.mod_screen.0.as_ref()?;
         let remote = &self.client.remote.as_ref()?.menu;
         (!screen.detached
@@ -334,14 +337,39 @@ impl crate::game::ClientGame<'_> {
     }
     /// What `set_screen` does once the hooks have answered: `screen` opens,
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
+    /// Clears `screen_parent_stack` so replacement opens behave exactly as before.
     pub(in crate::game) fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
+        self.apply_screen_inner(screen, owner, true);
+    }
+    /// Variant of `apply_screen` for child-screen opens and returns that preserve
+    /// `screen_parent_stack`.
+    pub(in crate::game) fn apply_screen_keeping_parents(
+        &mut self,
+        screen: Screen,
+        owner: Option<&str>,
+    ) {
+        self.apply_screen_inner(screen, owner, false);
+    }
+    fn apply_screen_inner(&mut self, screen: Screen, owner: Option<&str>, clear_parents: bool) {
         self.client.pointer_grab_request.set(None);
         if self.client.screen_grab {
             self.capture(false);
         }
+        // A mod's own screen opened over the open menu (`mod_screen_open_over_menu`) keeps
+        // it, as one replacing that screen keeps it, while the menu is still the one it was
+        // opened over; any other screen ends the sub-screen and leaves the menu as it leaves
+        // a replaced container screen.
+        let keeps_menu = screen == Screen::Mod
+            && self
+                .client
+                .native_mod_screen_menu
+                .is_some_and(|kept| self.open_menu_key() == Some(kept));
+        if !keeps_menu {
+            self.client.native_mod_screen_menu = None;
+        }
         // `before` may already have closed it. Overlays that keep Inventory
         // underneath don't pass through this replacement path.
-        if screen != Screen::Inventory {
+        if screen != Screen::Inventory && !keeps_menu {
             if self.active_native_screen().is_some() {
                 self.remote_close_container();
             } else if self
@@ -360,8 +388,18 @@ impl crate::game::ClientGame<'_> {
         if self.client.screen == Screen::Chat && screen != Screen::Chat {
             self.remove_chat_screen(crate::game::client_side::chat::ChatExit::Interrupted);
         }
+        if self.client.screen == Screen::Mod
+            && screen != Screen::Mod
+            && std::mem::take(&mut self.client.mod_settings_dirty)
+        {
+            self.client
+                .settings
+                .save(&sunrise_gameplay_common::game::options_path());
+        }
         self.client.screen = screen;
-        self.client.native_mod_screen_parent = false;
+        if clear_parents {
+            self.client.screen_parent_stack.clear();
+        }
         if let Some(owner) = owner {
             self.client.native_mod_screen = Some(owner.to_owned());
         } else if screen != Screen::Mod {
@@ -387,6 +425,11 @@ impl crate::game::ClientGame<'_> {
         let replacing = std::mem::replace(&mut self.client.screen_state.0.replacing, true);
         match self.client.screen {
             Screen::Inventory => self.close_container_client(),
+            // A mod's screen over a kept menu: the menu closes as its container screen's would.
+            Screen::Mod if self.mod_screen_menu().is_some() => {
+                self.client.native_mod_screen_menu = None;
+                self.close_container_client();
+            }
             Screen::Creative => self.close_creative_menu(),
             Screen::Options => self.client.chat_ui.options.discard_draw(),
             _ => {}
@@ -960,6 +1003,20 @@ impl crate::game::ClientGame<'_> {
             // KeyBindsScreen.java:53, LanguageSelectScreen.java:84, PackSelectionScreen.java:163,
             // CreditsAndAttributionScreen.java:39, TelemetryInfoScreen.java:82
             "options"
+            | "video_settings"
+            | "sound_options"
+            | "controls"
+            | "key_binds"
+            | "mouse_settings"
+            | "chat_options"
+            | "accessibility_options"
+            | "language_select"
+            | "font_options"
+            | "resource_packs"
+            | "skin_customization"
+            | "online_options"
+            | "credits_and_attribution"
+            | "hdr_calibration"
             // WorldOptionsScreen.java:454, PopupScreen.java:92, RestrictionsScreen.java:105,
             // AbstractGameRulesScreen.java:86
             | "world_options"
@@ -1029,6 +1086,7 @@ impl crate::game::ClientGame<'_> {
     }
     pub fn observe_screen(&mut self) {
         self.settle_title_mode();
+        self.settle_options_page();
         self.refresh_screen_widgets();
     }
     pub(in crate::game) fn observe_view(&self, view: ScreenView<'_>) -> ObservedScreen {
@@ -1066,7 +1124,21 @@ impl crate::game::ClientGame<'_> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         match id {
-            "options" => self.client.chat_ui.options.sub_page_key().hash(&mut hasher),
+            "options"
+            | "video_settings"
+            | "sound_options"
+            | "controls"
+            | "key_binds"
+            | "mouse_settings"
+            | "chat_options"
+            | "accessibility_options"
+            | "language_select"
+            | "font_options"
+            | "resource_packs"
+            | "skin_customization"
+            | "online_options"
+            | "credits_and_attribution"
+            | "hdr_calibration" => self.client.chat_ui.options.sub_page_key().hash(&mut hasher),
             "world_options" => self
                 .client
                 .world_options
@@ -1192,6 +1264,28 @@ impl crate::game::ClientGame<'_> {
                 self.set_screen(Screen::Paused);
             }
             ScreenTarget::Options => self.open_options(false),
+            ScreenTarget::VideoSettings => {
+                let in_world = self.common.player.is_some();
+                self.client
+                    .chat_ui
+                    .options
+                    .open_at(in_world, sunrise_client::options_ui::Page::Video);
+                self.client
+                    .chat_ui
+                    .options
+                    .capture_video_atlas(&self.client.settings);
+                self.set_screen(Screen::Options);
+            }
+            ScreenTarget::HdrCalibration => {
+                if self
+                    .client
+                    .chat_ui
+                    .options
+                    .open_hdr_calibration(&self.client.settings)
+                {
+                    self.set_screen(Screen::Options);
+                }
+            }
             ScreenTarget::Inventory => {
                 // A menu the server opened for the screen asked for (a crafting
                 // table) closes: the inventory shows the player's own. With
@@ -1287,7 +1381,9 @@ impl crate::game::ClientGame<'_> {
         receiver: Option<&ObservedScreen>,
         c: char,
     ) -> bool {
-        if !mod_api::__private::listened(mod_api::HookId::ScreenCharTypedPre) {
+        if self.client.synthetic_input.get()
+            || !mod_api::__private::listened(mod_api::HookId::ScreenCharTypedPre)
+        {
             return false;
         }
         let Some(receiver) = receiver else {
@@ -1340,7 +1436,9 @@ impl crate::game::ClientGame<'_> {
     /// `ScreenEvent.CharacterTyped.Post` for a character that neither mounted
     /// widgets nor any text box took, on the captured receiving screen.
     pub(crate) fn screen_chars_post_on(&mut self, receiver: Option<&ObservedScreen>, c: char) {
-        if !mod_api::__private::listened(mod_api::HookId::ScreenCharTypedPost) {
+        if self.client.synthetic_input.get()
+            || !mod_api::__private::listened(mod_api::HookId::ScreenCharTypedPost)
+        {
             return;
         }
         let Some(receiver) = receiver else {
@@ -1415,7 +1513,13 @@ impl crate::game::ClientGame<'_> {
                 let opens = match title_target_id(target) {
                     // An overlay over the title would stay in front of it unless cleared.
                     Some(_) => title_available && (clears_overlays || !self.screen_over_playing()),
-                    None => !title_available && !blocked,
+                    None => match target {
+                        ScreenTarget::VideoSettings => !blocked,
+                        ScreenTarget::HdrCalibration => {
+                            !blocked && self.client.chat_ui.options.hdr_output_active()
+                        }
+                        _ => !title_available && !blocked,
+                    },
                 };
                 if opens {
                     ScreenDecision::Vanilla(target)
@@ -1469,6 +1573,9 @@ impl crate::game::ClientGame<'_> {
         pressed: bool,
         repeat: bool,
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return false;
+        }
         let hook = if pressed {
             mod_api::HookId::ScreenKeyPressedPost
         } else {
@@ -1500,6 +1607,9 @@ impl crate::game::ClientGame<'_> {
         key: KeyCode,
         repeat: bool,
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return false;
+        }
         let (Some(name), Some(receiver)) = (keybinds::key_name(key), receiver) else {
             return false;
         };
@@ -1518,6 +1628,9 @@ impl crate::game::ClientGame<'_> {
         receiver: Option<&ObservedScreen>,
         key: KeyCode,
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return false;
+        }
         let (Some(name), Some(receiver)) = (keybinds::key_name(key), receiver) else {
             return false;
         };
@@ -1531,7 +1644,10 @@ impl crate::game::ClientGame<'_> {
         canceled
     }
     pub(in crate::game) fn screen_mouse_dragged(&mut self, delta: [f32; 2]) -> ScreenMousePre {
-        if self.pad_synthetic_input() || delta == [0.0; 2] {
+        if self.menu_focus_synthetic_pointer()
+            || self.client.synthetic_input.get()
+            || delta == [0.0; 2]
+        {
             return ScreenMousePre::NotFired;
         }
         let Some(button) = self
@@ -1564,11 +1680,21 @@ impl crate::game::ClientGame<'_> {
             ))
         }
     }
+    pub(crate) fn screen_overlay_view_in(
+        &self,
+        batch: &HudBatch,
+        id: &'static str,
+    ) -> ScreenView<'_> {
+        self.screen_overlay_view_rect(id, [0.0, 0.0, batch.width, batch.height])
+    }
     pub(crate) fn screen_overlay_view(&self, id: &'static str) -> ScreenView<'_> {
         let rect = self.renderer_framebuffer().map_or([0.0; 4], |framebuffer| {
             let batch = HudBatch::new(framebuffer, self.client.settings.gui_scale_inputs());
             [0.0, 0.0, batch.width, batch.height]
         });
+        self.screen_overlay_view_rect(id, rect)
+    }
+    fn screen_overlay_view_rect(&self, id: &'static str, rect: [f32; 4]) -> ScreenView<'_> {
         ScreenView::from(mod_api::__private::built::ScreenView {
             id,
             mod_screen: None,
@@ -1789,6 +1915,115 @@ impl crate::game::ClientGame<'_> {
                     title.activate_mode(mode);
                 }
                 self.release_mappings_on_screen_open();
+                self.commit_screen_transition();
+            }
+        }
+    }
+    /// Settle a deferred `OptionsUi` subscreen transition through `screen_opening` /
+    /// `screen_closing` / `screen_init_post`, mirroring `settle_title_mode`.
+    pub fn settle_options_page(&mut self) {
+        use crate::game::client_side::ParentScreen;
+        use sunrise_client::options_ui::{OptionsTransition, Page};
+
+        let heard = self.screen_hooks_heard();
+        let mod_parent = matches!(
+            self.client.screen_parent_stack.last(),
+            Some(ParentScreen::Mod(_))
+        );
+        let gated = heard
+            || mod_parent
+            || (self.common.options.execution_role.is_client()
+                && !self.client.screen_state.0.replacing
+                && (mod_api::__private::listened(mod_api::HookId::ScreenInitPre)
+                    || mod_api::__private::listened(mod_api::HookId::ScreenInitPost)));
+        self.client.chat_ui.options.gated = gated;
+        if self.client.screen != Screen::Options {
+            return;
+        }
+        let Some(tr) = self.client.chat_ui.options.take_pending_transition() else {
+            return;
+        };
+        let now = self.observed_now();
+        self.observe_change(now);
+
+        // HDR calibration opened as a child of a mod screen returns directly to that mod screen.
+        if matches!(tr, OptionsTransition::Back | OptionsTransition::HdrSave)
+            && self.client.chat_ui.options.page() == Page::HdrCalibration
+            && let Some(ParentScreen::Mod(parent_mod)) =
+                self.client.screen_parent_stack.last().cloned()
+        {
+            let decision = if heard {
+                let from = self.screen_change_view(Screen::Options);
+                let to = screen_view_for_mod(&self.screen_change_view(Screen::Mod), &parent_mod);
+                self.decide_screen(&from, &to, true, false)
+            } else {
+                ScreenDecision::Open
+            };
+            match decision {
+                ScreenDecision::Keep => (),
+                ScreenDecision::ModScreen(mod_id) => {
+                    let events = self
+                        .client
+                        .chat_ui
+                        .options
+                        .apply_transition(tr, &mut self.client.settings);
+                    let _ = self.handle_option_events(events);
+                    self.client.screen_parent_stack.pop();
+                    self.apply_screen(Screen::Mod, Some(mod_id));
+                }
+                ScreenDecision::Vanilla(target) => {
+                    let events = self
+                        .client
+                        .chat_ui
+                        .options
+                        .apply_transition(tr, &mut self.client.settings);
+                    let _ = self.handle_option_events(events);
+                    self.client.screen_parent_stack.pop();
+                    self.open_screen_target(target);
+                }
+                ScreenDecision::Open => {
+                    let events = self
+                        .client
+                        .chat_ui
+                        .options
+                        .apply_transition(tr, &mut self.client.settings);
+                    let _ = self.handle_option_events(events);
+                    self.client.screen_parent_stack.pop();
+                    self.apply_screen_keeping_parents(Screen::Mod, Some(&parent_mod));
+                }
+            }
+            return;
+        }
+
+        let Some(target_page) = self.client.chat_ui.options.transition_target_page(tr) else {
+            let events = self
+                .client
+                .chat_ui
+                .options
+                .apply_transition(tr, &mut self.client.settings);
+            let _ = self.handle_option_events(events);
+            return;
+        };
+        let decision = if heard {
+            let base = self.screen_change_view(Screen::Options);
+            let to = screen_view_with_id(&base, target_page.screen_id());
+            self.decide_screen(&base, &to, true, false)
+        } else {
+            ScreenDecision::Open
+        };
+        match decision {
+            ScreenDecision::Keep => (),
+            ScreenDecision::ModScreen(mod_id) => self.apply_screen(Screen::Mod, Some(mod_id)),
+            ScreenDecision::Vanilla(target) => self.open_screen_target(target),
+            ScreenDecision::Open => {
+                let events = self
+                    .client
+                    .chat_ui
+                    .options
+                    .apply_transition(tr, &mut self.client.settings);
+                let _ = self.handle_option_events(events);
+                self.release_mappings_on_screen_open();
+                self.client.screen_state.0.build.reopened();
                 self.commit_screen_transition();
             }
         }
@@ -2058,12 +2293,17 @@ impl crate::game::ClientGame<'_> {
         self.screen_view_at(screen, self.screen_rect(batch, screen))
     }
     /// `screen_view` with an explicit panel `rect` for container layout.
-    pub(in crate::game) fn screen_view_at(&self, screen: Screen, rect: [f32; 4]) -> ScreenView<'_> {
+    pub fn screen_view_at(&self, screen: Screen, rect: [f32; 4]) -> ScreenView<'_> {
         // Only the inventory screen shows a server's menu.
         let menu_shown = screen == Screen::Inventory;
         let shown_native = menu_shown.then(|| self.shown_native_screen()).flatten();
+        let id = if screen == Screen::Options {
+            self.client.chat_ui.options.page().screen_id()
+        } else {
+            screen.id()
+        };
         ScreenView::from(mod_api::__private::built::ScreenView {
-            id: screen.id(),
+            id,
             mod_screen: (screen == Screen::Mod).then(|| self.mod_screen()).flatten(),
             menu: self
                 .remote_menu_type()
@@ -2081,7 +2321,13 @@ impl crate::game::ClientGame<'_> {
                 .filter(|_| menu_shown)
                 .or_else(|| shown_native.and_then(|s| s.menu.title.as_ref())),
             rect,
-            slots: self.slot_count(),
+            // A mod's screen over a kept menu shows none of the covered container screen's
+            // slots (they stay in the menu, as the covered screen's `screen_slot` answers say).
+            slots: if screen == Screen::Mod && self.mod_screen_menu().is_some() {
+                0
+            } else {
+                self.slot_count()
+            },
             mouse: self.cursor(),
             partial_tick: self.common.clock.fraction() as f32,
             regions: self.screen_regions(screen),
@@ -2097,6 +2343,9 @@ impl crate::game::ClientGame<'_> {
         double_click: bool,
         handled: bool,
     ) -> bool {
+        if self.client.synthetic_input.get() {
+            return handled;
+        }
         let screen = receiver.view();
         let mut result = TriState::Default;
         if pressed {
@@ -2121,7 +2370,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// Unhandled scroll/drag notices go to the receiver captured before handling.
     pub(in crate::game) fn screen_mouse_post(&mut self, post: ScreenMousePost) {
-        if post.handled {
+        if post.handled || self.client.synthetic_input.get() {
             return;
         }
         let screen = post.receiver.view();
@@ -2136,6 +2385,13 @@ impl crate::game::ClientGame<'_> {
     }
     pub(in crate::game) fn native_screen_player_slot(&self, slot: usize) -> Option<(f32, f32)> {
         let [x, y] = self.shown_native_screen()?.player_slot_position(slot)?;
+        Some((x, y))
+    }
+
+    /// Where the open mod screen puts equipment slot `slot` (500..505), for a menu type
+    /// declaring `player_equipment`.
+    pub(in crate::game) fn native_screen_equipment_slot(&self, slot: usize) -> Option<(f32, f32)> {
+        let [x, y] = self.shown_native_screen()?.equipment_slot_position(slot)?;
         Some((x, y))
     }
 
@@ -2436,9 +2692,6 @@ impl crate::game::ClientGame<'_> {
     }
     pub fn test_window_mut(&mut self) -> &mut Option<std::sync::Arc<winit::window::Window>> {
         &mut self.client.window.0
-    }
-    pub fn test_pad(&self) -> &crate::game::pad::Pads {
-        &self.client.pad.0
     }
 }
 

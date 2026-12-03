@@ -1459,14 +1459,16 @@ pub enum OpenMenuError {
     NotModMenu,
     /// A menu with `owned_slots` also declares a crafting grid.
     OwnedSlotsWithCrafting,
+    /// The menu type declares `player_equipment`, whose slots only a block's menu shows.
+    PlayerEquipmentWithoutBlock,
     /// A speculative quick move or merchant action still owns a window.
     /// An ordinary `menu_clicked` callback does not cause this refusal.
     ClickInProgress,
     /// The player is stale, dead, disconnecting, has no supported client, or their turn
     /// is unavailable for the open veto. Also returned by a host without a game.
     PlayerUnavailable,
-    /// The extra data exceeds the 1,048,555-byte limit (vanilla's 1 MiB clientbound
-    /// custom payload limit minus the 21-byte envelope header).
+    /// The extra data exceeds the negotiated budget (vanilla's 1 MiB clientbound
+    /// custom payload limit minus the revision-specific envelope header).
     TooLarge,
     /// The title could not cross to the game.
     Title(crate::text::TextFormError),

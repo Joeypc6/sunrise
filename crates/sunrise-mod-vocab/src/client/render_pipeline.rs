@@ -1096,7 +1096,9 @@ pub struct ShaderPackState {
     /// Changes every time a shader pack is loaded, switched or turned off, including a reload of
     /// the same pack and a dimension change that loads the pack again, and at no other time.
     /// Compare it each frame and re-read what you derived from the pack when it differs: that
-    /// covers a pack switch with no resource reload.
+    /// covers a pack switch with no resource reload. The count continues when the game rebuilds
+    /// its renderer (a resource reload, recovery from a lost graphics device), and wraps around
+    /// after `u32::MAX`.
     pub generation: u32,
 }
 
@@ -2808,7 +2810,10 @@ pub struct RenderCapabilities {
     pub read_write_storage: Vec<RenderTargetFormat>,
     /// Whether the adapter runs compute shaders that use subgroup operations
     /// (`GL_KHR_shader_subgroup_*`). A [`crate::ComputePipeline`] that uses them is refused with
-    /// [`crate::ComputePipelineError::UnsupportedFeature`] without it.
+    /// [`crate::ComputePipelineError::UnsupportedFeature`] without it. A shader using
+    /// `subgroupBarrier()` also needs the adapter's subgroup barrier support, which DirectX 12
+    /// adapters lack, so it can be refused with [`crate::ComputePipelineError::UnsupportedFeature`]
+    /// even when `subgroup` is `true`.
     pub subgroup: bool,
     /// Whether an indirect draw's `first_instance` may be non-zero on this adapter
     /// (`INDIRECT_FIRST_INSTANCE`).
@@ -4430,7 +4435,8 @@ pub struct RenderSetup {
     pub pipeline: Identifier,
     /// Named texture bindings (`RenderSetup.textures`), e.g. `"Sampler0"`.
     pub textures: Vec<RenderTypeTexture>,
-    /// Bind the engine lightmap texture to `Sampler2` (`RenderSetup.useLightmap`).
+    /// Bind the engine lightmap texture to `Sampler2` (`RenderSetup.useLightmap`). Item quads
+    /// of a render type without it are not lit by the lightmap at all.
     pub use_lightmap: bool,
     /// Bind the hurt/white-flash overlay texture to `Sampler1` (`RenderSetup.useOverlay`).
     pub use_overlay: bool,
@@ -4444,9 +4450,14 @@ pub struct RenderSetup {
     pub force_solid_model_phase: bool,
     /// Model-view Z layering offset (`RenderSetup.layeringTransform`).
     pub layering: LayeringTransform,
-    /// Texture-coordinate matrix transform (`RenderSetup.textureTransform`).
+    /// Texture-coordinate matrix transform (`RenderSetup.textureTransform`). On item quads,
+    /// `Offset` moves the atlas UVs, and a glint transform draws a glint-only pass whose glint
+    /// texture scrolls over the model's own UVs at the transform's scale.
     pub texture_transform: TextureTransform,
     /// Entity outline pass participation (`RenderSetup.outlineProperty` + `outlineTextureName`).
+    /// A glowing dropped item or item display outlines an `IsOutline` layer (drawn only into
+    /// the outline, never as colour) and an `AffectsOutline` layer whose named texture binding
+    /// exists (`RenderType.outline()`); a [`OutlineProperty::None`] layer adds nothing.
     pub outline: OutlineProperty,
 }
 

@@ -186,6 +186,7 @@ impl Server {
             collision: None,
             border: &sunrise_client::worldborder::WorldBorder::default(),
             streaming: None,
+            ticking: None,
         };
         let events = self.hub.tick(&mut ctx);
         for event in events {
@@ -1222,8 +1223,7 @@ fn guests_see_each_other_and_the_world_entities() {
 /// A menu opened with extra data (a mod menu type's, NeoForge's `openMenu`
 /// with an extra-data writer) reaches the client as a `sunrise:menu_extra`
 /// payload naming the window and the block, right before that window's
-/// `OpenScreen`; a menu without it sends no payload. The server always sends
-/// the current `sunrise:menu_extra` wire layout.
+/// `OpenScreen`; for this peer without revision 3, a stock menu sends no payload.
 #[test]
 #[ignore = "daily"]
 fn menu_extra_data_comes_right_before_its_menu() {
@@ -1256,7 +1256,7 @@ fn menu_extra_data_comes_right_before_its_menu() {
         loop {
             match bot.recv_play()? {
                 C::CustomPayload(p) if p.channel == menu_extra::CHANNEL => {
-                    let message = menu_extra::decode(&p.data).map_err(|e| e.to_string())?;
+                    let message = menu_extra::decode(&p.data, 1).map_err(|e| e.to_string())?;
                     extras.push((message, true));
                 }
                 C::OpenScreen(p) => return Ok((bot, extras, p.container)),
@@ -1269,6 +1269,7 @@ fn menu_extra_data_comes_right_before_its_menu() {
         }
     }
     s.hub.open_container(
+        &s.world,
         conn,
         "minecraft:generic_3x3",
         title(),
@@ -1280,6 +1281,7 @@ fn menu_extra_data_comes_right_before_its_menu() {
     let (bot, extras, _) = run(&mut s, move || until_screen(bot));
     assert!(extras.is_empty(), "a stock menu sends no extra data");
     s.hub.open_container(
+        &s.world,
         conn,
         "minecraft:generic_3x3",
         title(),
@@ -1298,6 +1300,7 @@ fn menu_extra_data_comes_right_before_its_menu() {
                 window,
                 pos: Some([3, 70, -5]),
                 data: vec![7, 0, 255],
+                opening: None,
             },
             true
         )],
@@ -1349,6 +1352,7 @@ fn a_spectators_container_click_is_taken_back() {
         .block_entities
         .insert(key, BlockEntity::Chest(items.clone()));
     s.hub.open_container(
+        &s.world,
         conn,
         "minecraft:generic_9x3",
         sunrise_protocol::text::translatable("container.chest", &[]),
@@ -1506,6 +1510,7 @@ fn a_click_past_the_menu_is_ignored() {
         .block_entities
         .insert(key, BlockEntity::Chest(items.clone()));
     s.hub.open_container(
+        &s.world,
         conn,
         "minecraft:generic_9x3",
         sunrise_protocol::text::translatable("container.chest", &[]),
@@ -1708,6 +1713,7 @@ fn a_respawned_guest_is_immune_until_its_client_loads_the_world() {
         collision: None,
         border: &border,
         streaming: None,
+        ticking: None,
     };
     s.hub.begin_respawn(0, at, None, false, &ctx);
     s.hub

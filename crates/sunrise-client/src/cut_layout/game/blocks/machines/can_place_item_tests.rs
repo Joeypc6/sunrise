@@ -268,7 +268,7 @@ fn dropper_skips_a_refused_slot() {
             game.world.block_entities.get(&ABOVE).unwrap().slots()[0],
             Some(ItemStack::new("minecraft:stone", 1))
         );
-        assert!(game.dropped.is_empty());
+        assert!(game.entities.dropped.is_empty());
     });
 }
 
@@ -542,6 +542,11 @@ fn native_admission_allocates_only_when_preparing_subscribed_snapshots() {
     with_filter(|mods| {
         crate::game::api_values::install_parts(mods).unwrap();
         mod_api::__private::resolve_items(["minecraft:stone"]).unwrap();
+        mod_api::__private::resolve_block_entity_types(
+            ["admission:filtered", "admission:plain"],
+            |_| Some(()),
+        )
+        .unwrap();
         let facts =
             r#"{"defaults":{"minecraft:air":0},"states":[["a",true,false,"","minecraft:air"]]}"#;
         let registry =

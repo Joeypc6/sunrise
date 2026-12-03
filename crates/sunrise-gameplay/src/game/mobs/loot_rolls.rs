@@ -114,9 +114,10 @@ impl ServerGame<'_> {
         let live_target = match target {
             Target::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .any(|mob| mob.id == id)
+                .any(|mob| mob.core.id == id)
                 .then(|| self.target_loot_entity(target)),
             _ => None,
         };
@@ -257,9 +258,10 @@ impl ServerGame<'_> {
         let mut entity = match target {
             Target::Mob(id) => self
                 .common
+                .entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == id)
+                .find(|mob| mob.core.id == id)
                 .map(|mob| {
                     // EntityPredicate's `vehicle`: the entity it rides, as at its death.
                     let vehicle = mob.extra.mount.and_then(|id| self.vehicle_loot_entity(id));

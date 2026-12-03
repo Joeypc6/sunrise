@@ -110,9 +110,7 @@ impl SideOps for crate::game::client_side::ClientState {
         game.native_client_general(entity).map(|row| row.type_slot)
     }
     fn side_client_entity_on_fire(&self, entity: EntityRef) -> Option<bool> {
-        self.remote
-            .as_ref()?
-            .entity_on_fire(i32::try_from(entity.id()).ok()?)
+        self.remote.as_ref()?.entity_on_fire(entity.id() as i32)
     }
     fn side_remote_logged_in(&self) -> bool {
         self.remote.as_ref().is_some_and(|remote| remote.logged_in)
@@ -144,6 +142,9 @@ impl SideOps for crate::game::client_side::ClientState {
             builtin: &remote.builtin,
             dynamic: &remote.registries,
         })
+    }
+    fn side_remote_fire_damage(&self) -> Option<&sunrise_sim::item_damage::ResolvedDamageType> {
+        self.remote.as_ref()?.fire_damage.as_ref()
     }
     fn side_server_registry_protocol_id(
         &self,
@@ -202,8 +203,8 @@ impl SideOps for crate::game::client_side::ClientState {
     fn side_entity_residency(game: &Self::Game<'_>, entity: EntityRef) -> EntityResidency {
         game.client_entity_residency(entity)
     }
-    fn side_entity_velocity(game: &Self::Game<'_>, entity: EntityRef) -> Option<[f64; 3]> {
-        game.client_entity_velocity(entity)
+    fn side_entity_delta_movement(game: &Self::Game<'_>, entity: EntityRef) -> Option<[f64; 3]> {
+        game.client_entity_delta_movement(entity)
     }
     fn side_item_combat_actor(
         game: &Self::Game<'_>,
@@ -410,6 +411,10 @@ impl SideOps for crate::game::client_side::ClientState {
         game.client_retire_disabled_instance_groups(effective);
         game.client
             .prepared_items
+            .borrow_mut()
+            .retire_disabled(effective);
+        game.client
+            .text_meshes
             .borrow_mut()
             .retire_disabled(effective);
         if let Some(renderer) = &game.client.renderer.0 {

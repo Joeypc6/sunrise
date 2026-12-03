@@ -364,6 +364,68 @@ pub struct ClientInputOptions {
     pub toggle_sprint: bool,
     /// Whether automatic jumping is enabled.
     pub auto_jump: bool,
+    /// Whether cinematic smooth camera is active (`Options.smoothCamera`).
+    pub smooth_camera: bool,
+}
+
+/// Snapshot of the open screen's vanilla recipe book (`RecipeBookComponent.isVisible`,
+/// `RecipeBookPage.hoveredButton`). Returned by `ClientHost::recipe_book`; `None` when the
+/// open screen has no recipe book.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+// no wire: local client recipe-book snapshot.
+pub struct RecipeBookView {
+    /// Whether the recipe book panel is open (`RecipeBookComponent.isVisible`).
+    pub visible: bool,
+    /// The recipe button currently under the pointer (`RecipeBookPage.hoveredButton`),
+    /// or `None` when the book is hidden or no recipe button is hovered.
+    pub hovered: Option<RecipeEntry>,
+}
+
+impl RecipeBookView {
+    /// Construct a recipe-book view snapshot.
+    pub fn new(visible: bool, hovered: Option<RecipeEntry>) -> Self {
+        Self { visible, hovered }
+    }
+}
+
+/// The hovered recipe button's active entry (`RecipeButton.getCollection` / `getCurrentRecipe`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+// no wire: local client recipe-book entry snapshot.
+pub struct RecipeEntry {
+    /// The recipe identifier (`minecraft:oak_planks`), or empty if the server sent a display
+    /// with no matching local recipe id.
+    pub id: String,
+    /// The book's display id (`RecipeButton.getCurrentRecipe`, `RecipeDisplayId`), accepted by
+    /// `ClientHost::place_recipe`.
+    pub book_id: i32,
+    /// Whether this entry can be crafted from the open menu's items (`RecipeCollection.isCraftable`).
+    pub craftable: bool,
+    /// How many recipes share this button (`RecipeButton.isOnlyOption` is `alternatives <= 1`;
+    /// 1 for an individual entry in the alternatives overlay).
+    pub alternatives: usize,
+    /// Stacks the recipe's result display cycles through.
+    pub results: Vec<ItemStack>,
+}
+
+impl RecipeEntry {
+    /// Construct a hovered recipe-entry snapshot.
+    pub fn new(
+        id: String,
+        book_id: i32,
+        craftable: bool,
+        alternatives: usize,
+        results: Vec<ItemStack>,
+    ) -> Self {
+        Self {
+            id,
+            book_id,
+            craftable,
+            alternatives,
+            results,
+        }
+    }
 }
 
 /// A snapshot of the client's graphics preferences.
@@ -605,6 +667,17 @@ pub struct SoundPlay {
     /// with until it ends: nothing changes them after it starts. A value out of range refuses
     /// the play or the edit ([`SoundEffects::valid`]).
     pub effects: SoundEffects,
+    /// Optional seed for choosing the sound variant (`RandomSource.create(seed)`).
+    ///
+    /// `Some(seed)` seeds the sound instance's random with `seed` (`LegacyRandomSource(seed)`)
+    /// without drawing from the client level's random stream. `None` (the default of
+    /// [`SoundPlay::ui`] and [`SoundPlay::at`]) lets the engine supply the random: positioned
+    /// plays (`!relative`) draw `ClientLevel.random.nextLong()` at the `play_local_sound` call
+    /// while a client level is loaded (matching `ClientLevel.playLocalSound`), and relative
+    /// plays (`relative`, such as [`SoundPlay::ui`]) use an unseeded random (matching
+    /// `SimpleSoundInstance.forUI`) without advancing `ClientLevel.random`. With no client
+    /// level loaded, a positioned play is unseeded too and draws from no stream.
+    pub seed: Option<i64>,
 }
 
 /// How the mixer shapes one sound ([`SoundPlay::effects`]): a gain, a low-pass and a high-pass on
@@ -718,6 +791,7 @@ impl SoundPlay {
             attenuation: SoundAttenuation::None,
             relative: true,
             effects: SoundEffects::NONE,
+            seed: None,
         }
     }
     /// Sound event `identifier` at `position` on `source`, fading with distance, at volume
@@ -734,6 +808,7 @@ impl SoundPlay {
             attenuation: SoundAttenuation::Linear,
             relative: false,
             effects: SoundEffects::NONE,
+            seed: None,
         }
     }
     /// The same sound at `volume`.
@@ -747,6 +822,14 @@ impl SoundPlay {
     /// The same sound shaped by `effects`.
     pub fn with_effects(self, effects: SoundEffects) -> Self {
         Self { effects, ..self }
+    }
+    /// The same sound with an explicit variant-selection seed (`RandomSource.create(seed)`).
+    /// Playing a seeded `SoundPlay` draws nothing from `ClientLevel.random`.
+    pub fn with_seed(self, seed: i64) -> Self {
+        Self {
+            seed: Some(seed),
+            ..self
+        }
     }
     /// The same sound looping, with a pause of `delay` ticks between repeats if positive.
     pub fn looping(self, delay: i32) -> Self {
@@ -842,6 +925,11 @@ pub enum ScreenTarget {
     /// On the title: Add Server (`EditServerScreen` for a new server),
     /// `add_server`; it returns to the server list.
     AddServer,
+    /// In a world or on the title: Video Settings (`VideoSettingsScreen`), `video_settings`.
+    VideoSettings,
+    /// When HDR output is active on the current renderer: the fullscreen HDR calibration wizard,
+    /// `hdr_calibration`. Refused when HDR output is inactive.
+    HdrCalibration,
     /// On the title: Direct Connection (`DirectJoinServerScreen`),
     /// `direct_connect`; it returns to the server list.
     DirectConnect,
@@ -1049,6 +1137,17 @@ pub struct MenuScreenLayout {
     pub inventory_y: f32,
     /// The inventory's left column (vanilla's is 8).
     pub inventory_x: f32,
+    /// Top left of the armour column, head first with each slot 18 below the last, when the
+    /// menu type declares `player_equipment` (`InventoryMenu`'s is `[8, 8]`); unused otherwise.
+    /// An empty armour slot shows vanilla's empty-slot sprite for its piece.
+    pub armor_x: f32,
+    /// See [`Self::armor_x`].
+    pub armor_y: f32,
+    /// Top left of the off-hand slot when the menu type declares `player_equipment`
+    /// (`InventoryMenu`'s is `[77, 62]`); unused otherwise. Empty, it shows the shield sprite.
+    pub offhand_x: f32,
+    /// See [`Self::offhand_x`].
+    pub offhand_y: f32,
     /// Title label position in GUI pixels from the screen's top-left corner.
     /// `None` uses vanilla's `[8, 6]`. Ignored when `own_labels` is true.
     pub title_label: Option<[f32; 2]>,
@@ -1260,4 +1359,108 @@ pub struct ClientBossBar {
     pub play_boss_music: bool,
     /// Whether it thickens the fog (`shouldCreateWorldFog`).
     pub create_world_fog: bool,
+}
+
+/// What the player used last to navigate a screen (`net.minecraft.client.InputType`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+// no wire: local client UI input-type state.
+pub enum InputType {
+    /// No input recorded yet.
+    #[default]
+    None,
+    /// Mouse click (`MouseHandler.onButton`).
+    Mouse,
+    /// Arrow-key navigation (`Screen.keyPressed`).
+    KeyboardArrow,
+    /// Tab / Shift+Tab navigation (`Screen.keyPressed`).
+    KeyboardTab,
+}
+
+impl InputType {
+    /// Whether the last input type was mouse (`InputType.isMouse`).
+    pub fn is_mouse(self) -> bool {
+        self == Self::Mouse
+    }
+    /// Whether the last input type was keyboard navigation (`InputType.isKeyboard`).
+    pub fn is_keyboard(self) -> bool {
+        matches!(self, Self::KeyboardArrow | Self::KeyboardTab)
+    }
+}
+
+/// The currently focused widget on the open screen
+/// (`ContainerEventHandler.getCurrentFocusPath()` + `AbstractSliderButton.canChangeValue`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+// no wire: local client UI focus snapshot.
+pub struct ScreenFocus {
+    /// Bounding rectangle `[x, y, width, height]` in GUI pixels (`ScreenRectangle`).
+    pub rect: [f32; 4],
+    /// Whether the focused widget is a slider currently taking horizontal arrow edits
+    /// (`AbstractSliderButton.canChangeValue`).
+    pub slider_editing: bool,
+}
+
+impl ScreenFocus {
+    /// Construct a focus snapshot from its GUI rectangle and slider-edit state.
+    pub fn new(rect: [f32; 4], slider_editing: bool) -> Self {
+        Self {
+            rect,
+            slider_editing,
+        }
+    }
+}
+
+/// One scrollable area drawn on the open screen (`AbstractScrollArea`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+// no wire: local client UI scroll-area geometry.
+pub struct ScreenScrollArea {
+    /// Bounding rectangle `[x, y, width, height]` in GUI pixels (`getRectangle`).
+    pub rect: [f32; 4],
+    /// Current vertical scroll offset in GUI pixels (`scrollAmount`).
+    pub scroll_amount: f32,
+    /// Maximum vertical scroll offset in GUI pixels (`maxScrollAmount`).
+    pub max_scroll_amount: f32,
+}
+
+impl ScreenScrollArea {
+    /// Construct a scroll-area snapshot.
+    pub fn new(rect: [f32; 4], scroll_amount: f32, max_scroll_amount: f32) -> Self {
+        Self {
+            rect,
+            scroll_amount,
+            max_scroll_amount,
+        }
+    }
+    /// Whether this area can still scroll upward toward `0.0` (`AbstractScrollArea.scrollAmount`).
+    pub fn can_scroll_up(&self) -> bool {
+        self.scroll_amount > 0.0
+    }
+    /// Whether this area can still scroll downward toward `max_scroll_amount` (`AbstractScrollArea`).
+    pub fn can_scroll_down(&self) -> bool {
+        self.scroll_amount < self.max_scroll_amount
+    }
+}
+
+/// Container slots (`AbstractContainerMenu.slots`) and scrollable regions
+/// (`AbstractScrollArea`) drawn on the open screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+// no wire: local client UI target geometry.
+pub struct ScreenTargets {
+    /// Container or creative inventory slot rectangles `[x, y, width, height]` in GUI pixels.
+    pub slots: Vec<[f32; 4]>,
+    /// Scrollable regions on the current screen.
+    pub scroll_areas: Vec<ScreenScrollArea>,
+}
+
+impl ScreenTargets {
+    /// Construct a targets snapshot.
+    pub fn new(slots: Vec<[f32; 4]>, scroll_areas: Vec<ScreenScrollArea>) -> Self {
+        Self {
+            slots,
+            scroll_areas,
+        }
+    }
 }
