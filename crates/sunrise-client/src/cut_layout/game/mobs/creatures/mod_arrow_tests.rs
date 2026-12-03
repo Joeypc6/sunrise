@@ -336,40 +336,34 @@ fn a_mod_arrow_saves_and_loads_under_its_id_and_is_picked_up_as_its_item() {
     );
 }
 
-/// The vanilla twin of the mod arrow's save, reload, save: a `SpectralArrow` saved with its
-/// chunk is recorded under `minecraft:spectral_arrow` when it loads, and its next save finds
-/// that compound again under its own type, so `data` (`Entity.saveWithoutId`'s custom data,
-/// which only the loaded compound keeps) survives. Before, the save looked it up as a
-/// `minecraft:arrow` and dropped `data`.
+/// A content arrow shot or summoned at the exact point of a loaded vanilla arrow
+/// must not copy that arrow's opaque NBT.
 #[test]
 #[ignore = "daily"]
-fn a_spectral_arrow_saved_with_its_chunk_keeps_its_loaded_compound() {
+fn a_mod_arrow_does_not_inherit_a_colocated_vanilla_arrows_data() {
     with_mod_arrow(
-        "a_spectral_arrow_saved_with_its_chunk_keeps_its_loaded_compound",
+        "a_mod_arrow_does_not_inherit_a_colocated_vanilla_arrows_data",
         |game| {
             assert!(game.run_command(
-                "summon spectral_arrow 2.5 200 2.5 {UUID:[I;114,0,0,8],NoGravity:1b,Motion:[0d,0d,0d],inGround:1b}"
+                "summon arrow 2.5 200 2.5 {UUID:[I;114,0,0,8],NoGravity:1b,Motion:[0d,0d,0d],inGround:1b}"
             ));
             let id = only_projectile(game).id;
             let keys = HashSet::from([(0, 0)]);
             let (_, tag) = game.save_projectile(0, &keys).unwrap();
-            assert_eq!(
-                tag.get("id"),
-                Some(&Tag::String("minecraft:spectral_arrow".into()))
-            );
             assert!(game.kill_target(Target::Projectile(id)));
-            let queued = sunrise_sim::data_cmd::merged(
-                &tag,
-                &Tag::compound([("data", Tag::compound([("kept", Tag::Byte(1))]))]),
-            );
-            game.world.queue_entity_nbt((0, 0), vec![queued.clone()]);
+            let data = Tag::compound([("kept", Tag::Byte(1))]);
+            let queued =
+                sunrise_sim::data_cmd::merged(&tag, &Tag::compound([("data", data.clone())]));
+            game.world.queue_entity_nbt((0, 0), vec![queued]);
             game.spawn_loaded_entities();
-            assert_eq!(
-                only_projectile(game).entity_type(),
-                "minecraft:spectral_arrow"
-            );
-            let (_, again) = game.save_projectile(0, &keys).unwrap();
-            assert_eq!(again, queued);
+            assert!(game.run_command(
+                "summon ruby:dart 2.5 200 2.5 {UUID:[I;114,0,0,9],NoGravity:1b,Motion:[0d,0d,0d],inGround:1b}"
+            ));
+            let (_, vanilla) = game.save_projectile(0, &keys).unwrap();
+            let (_, custom) = game.save_projectile(1, &keys).unwrap();
+            assert_eq!(vanilla.get("data"), Some(&data));
+            assert_eq!(custom.get("id"), Some(&Tag::String("ruby:dart".into())));
+            assert_ne!(custom.get("data"), Some(&data));
         },
     );
 }
