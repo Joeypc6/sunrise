@@ -1732,7 +1732,7 @@ mod tests {
     const DRAWS: u8 = 0;
     const DRAWS_A_DRAGON: u8 = 1;
     const RECURSES: u8 = 2;
-    /// Nests a cow, then fails (`Err`): its draw, the cow with it, is rolled back.
+    /// Nests a cow and, in the world pass, a dragon, then fails (`Err`).
     const FAILS: u8 = 3;
 
     /// The zombie's registered renderer: a dynamic-texture quad and a stone quad at `MARK`,
@@ -1767,7 +1767,9 @@ mod tests {
             let mode = self.mode.load(std::sync::atomic::Ordering::Relaxed);
             if mode == FAILS {
                 let _ = draw.entity(&GuiEntity::kind("minecraft:cow"));
-                return Err("fails after nesting a cow".into());
+                let dragon = draw.entity(&GuiEntity::kind(DRAGON));
+                self.dragons.lock().unwrap().push(dragon);
+                return Err("fails after nested draws".into());
             }
             if mode == RECURSES {
                 let deeper = draw.entity(&self.fresh_zombie());
@@ -2285,6 +2287,30 @@ mod tests {
                     let (result, fallback) = drawn_in_world(game, &zombie, Mat4::IDENTITY);
                     assert_eq!(result, Ok(()));
                     assert!(!fallback.is_empty());
+                    // Call the replacement directly, outside an enclosing `entity` call,
+                    // and inspect the reservations before the world pass resets them.
+                    {
+                        let _routed =
+                            crate::game::native_block_entity_draw::AdditivePassRouted::enter();
+                        let mob = game
+                            .new_gui_entity("minecraft:zombie", &Compound::new())
+                            .unwrap();
+                        let reserved = game.entity_batch_reserved_quads();
+                        let mut failed = Vec::new();
+                        assert!(!game.mod_living_renderer_geometry_with_state(
+                            &mob,
+                            0.0,
+                            DVec3::ZERO,
+                            None,
+                            WORLD_LIGHT,
+                            false,
+                            None,
+                            &mut failed,
+                        ));
+                        assert_eq!(dragons.lock().unwrap().last(), Some(&Ok(())));
+                        assert!(failed.is_empty());
+                        assert_eq!(game.entity_batch_reserved_quads(), reserved);
+                    }
                     game.common.entities.mobs.for_each_mut(|m| {
                         if m.id == 21 {
                             m.invisible = false;
