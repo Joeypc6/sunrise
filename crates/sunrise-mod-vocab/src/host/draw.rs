@@ -772,14 +772,15 @@ pub trait BlockEntityDrawContext {
     /// while it dies, its death rays (`RenderTypes.dragonRays`) in the frame's additive pass, and
     /// an `Existing` dragon's healing beam to its nearest crystal. `data` may give its
     /// `DragonPhase` (sitting or flying neck) and `DragonDeathTime` (dying, at that tick, taken as
-    /// at most 200, where `EnderDragon.tickDeath` removes the dragon); an `Existing` dragon is
-    /// drawn as it is this frame. A block entity draw that draws a dragon is
-    /// not kept ([`Self::keep`]); with no room in the batch for its body and its eyes and rays
-    /// twice (in the entities until the frame moves them, and in the additive pass) the dragon
-    /// is left out whole, before any of it is made. Room an earlier renderer or layer of the
-    /// same draw reserved for a dragon's additive quads is not given to a later one. Only the world frame has the additive pass: in a first-person hand, a
-    /// screen or a screen's scene the dragon is refused with [`GuiEntityError::Unavailable`]
-    /// rather than drawn with the wrong blending.
+    /// at most 200, the tick at which the server's `EnderDragon.tickDeath` removes the dragon); an
+    /// `Existing` dragon is drawn as it is this frame, at its own death time, past 200 too while
+    /// the client waits for its removal. A block entity draw that draws a dragon is not kept
+    /// ([`Self::keep`]); with no room in the batch for its body and its eyes and rays twice (in
+    /// the entities until the frame moves them, and in the additive pass) the dragon is left
+    /// out whole, before any of it is made. Room an earlier renderer or layer of the same draw
+    /// reserved for a dragon's additive quads is not given to a later one. Only the world frame
+    /// has the additive pass: in a first-person hand, a screen or a screen's scene the dragon is
+    /// refused with [`GuiEntityError::Unavailable`] rather than drawn with the wrong blending.
     ///
     /// Returns [`GuiEntityError::UnknownType`] for a type that is unknown or not living,
     /// [`GuiEntityError::BadData`] for `data` naming another type or not loading as this one,

@@ -573,7 +573,8 @@ draw.pop();
   (`RenderTypes.eyes`) and, while it dies, its death rays draw in the frame's additive pass after
   the entities. Give `DragonPhase` in its data for a sitting or flying neck and `DragonDeathTime`
   for a dying dragon (its body dissolves and the rays grow with the tick, up to tick 200, where
-  vanilla removes the dragon); a client dragon keeps its healing beam to its nearest crystal. A
+  the server removes the dragon); a client dragon draws at its own death time and keeps its
+  healing beam to its nearest crystal. A
   block entity draw that draws a dragon is not kept, and with no room in the batch for its body
   and its eyes and rays twice it is left out whole, before any of it is made.
 - Only the world frame has the additive pass: in a hand, a screen or a screen's scene the dragon

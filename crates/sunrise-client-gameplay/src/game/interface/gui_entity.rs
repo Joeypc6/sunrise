@@ -1399,27 +1399,21 @@ mod tests {
                 assert!(vertices.is_empty());
 
                 // The local player holding a sword and wearing a pumpkin, drawn in the world by a
-                // light that is not full bright: `AvatarRenderer` has one `ItemInHandLayer` and
-                // one `CustomHeadLayer`, so each item draws once, by the draw's light.
+                // light that is not full bright (`GuiEntity::Existing` of its handle):
+                // `AvatarRenderer` has one `ItemInHandLayer` and one `CustomHeadLayer`, so each
+                // item draws once, by the draw's light.
                 use sunrise_items::items::ItemStack;
                 game.ensure_player_model();
-                let bare = game.existing_gui_mob(Target::Player).unwrap();
+                let player = GuiEntity::existing(game.entity(7).expect("local player handle"));
+                let (result, bare_vertices) = drawn_in_world(game, &player, Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
                 *game.common.held_mut() = Some(ItemStack::new("minecraft:iron_sword", 1));
                 game.common.armor[0] = Some(ItemStack::new("minecraft:carved_pumpkin", 1));
-                let dressed = game.existing_gui_mob(Target::Player).unwrap();
-                let in_world = |mob: &Mob| {
-                    let mut mob = mob.clone();
-                    stand_still(&mut mob);
-                    let mut out = Vec::new();
-                    let lit = Lit {
-                        light: WORLD_LIGHT,
-                        in_world: true,
-                    };
-                    game.mob_geometry_lit(&mob, 0.0, DVec3::ZERO, None, lit, &mut out);
-                    (mob, out)
-                };
-                let (_, bare_vertices) = in_world(&bare);
-                let (dressed, dressed_vertices) = in_world(&dressed);
+                let (result, dressed_vertices) = drawn_in_world(game, &player, Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                // The items as the world route draws them for the copy the draw makes.
+                let mut dressed = game.existing_gui_mob(Target::Player).unwrap();
+                stand_still(&mut dressed);
                 let view = MobView {
                     camera: DVec3::ZERO,
                     alpha: 0.0,
@@ -1814,6 +1808,41 @@ mod tests {
                         .all(|v| v.uv[1] == -0.5),
                     "the dragon's age scrolls the beam"
                 );
+
+                // A client dragon still dying past the server's removal tick, waiting for the
+                // remove packet, draws at its real death time as the world does: at 205
+                // (`t = 1.025`) `floor((t + t * t) / 2 * 60)` is 62 rays. The same tick in data
+                // is taken as 200: 60 rays.
+                let ray_vertices = |v: &[Vertex]| {
+                    v.iter()
+                        .filter(|v| v.layer & 0xffff == DRAGON_RAYS_OVERLAY)
+                        .count()
+                };
+                game.common
+                    .entities
+                    .dragon
+                    .as_mut()
+                    .expect("client dragon")
+                    .death_time = 205;
+                let (result, still_dying) = drawn_in_world(game, &tracked, Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                assert_eq!(
+                    ray_vertices(&still_dying),
+                    62 * 3 * 4,
+                    "the rays of tick 205"
+                );
+                let mut data = Compound::new();
+                data.insert("DragonDeathTime".into(), Tag::Int(205));
+                let (result, capped) =
+                    drawn_in_world(game, &GuiEntity::with_data(DRAGON, data), Mat4::IDENTITY);
+                assert_eq!(result, Ok(()));
+                assert_eq!(ray_vertices(&capped), 60 * 3 * 4, "data capped at tick 200");
+                game.common
+                    .entities
+                    .dragon
+                    .as_mut()
+                    .expect("client dragon")
+                    .death_time = 0;
 
                 let (result, vertices) =
                     drawn_in_world(game, &GuiEntity::existing(part), Mat4::IDENTITY);
@@ -2338,8 +2367,9 @@ mod tests {
                     );
 
                     // A block entity that keeps its geometry and draws a dragon is submitted
-                    // again each frame (its eyes move to the additive pass every frame); one that
-                    // draws a zombie (whose renderer draws no dragon here) is kept and submitted once.
+                    // again each frame (its eyes move to the additive pass every frame); one
+                    // that draws a zombie (whose renderer draws no dragon here) is kept and
+                    // submitted once.
                     mode.store(DRAWS, Ordering::Relaxed);
                     let registry = &game.pack.assets.registry;
                     let stone = registry.default_state("minecraft:stone").unwrap();

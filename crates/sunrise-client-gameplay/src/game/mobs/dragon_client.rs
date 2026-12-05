@@ -89,18 +89,22 @@ pub(in crate::game) struct DragonPreview {
     posed: Option<PosedDragon>,
 }
 
-/// `EnderDragon.tickDeath` removes the dragon when its `dragonDeathTime` reaches 200: no dragon
-/// is drawn further into dying than that, whatever saved or mod-made data says.
+/// The server's `EnderDragon.tickDeath` removes the dragon when its `dragonDeathTime` reaches 200
+/// (only on a `ServerLevel`: a client dragon keeps counting until the remove packet comes). A
+/// dragon made from saved or mod-made data has no such end, so its death time is taken as at
+/// most this, which bounds the death rays it draws.
 const DRAGON_DEATH_TICKS: i32 = 200;
 
 /// `extractRenderState`'s `deathTime` of a dragon standing nowhere
-/// (`dragonDeathTime > 0 ? dragonDeathTime + partialTicks : 0`), its `dragonDeathTime` bounded
-/// to [`DRAGON_DEATH_TICKS`], so the death rays it draws are bounded too.
-fn posed_death(preview: &DragonPreview, partial: f32) -> f32 {
-    if preview.death_time > 0 {
-        preview.death_time.min(DRAGON_DEATH_TICKS) as f32 + partial
-    } else {
-        0.0
+/// (`dragonDeathTime > 0 ? dragonDeathTime + partialTicks : 0`). A dragon made from data
+/// (`existing` false) has its `dragonDeathTime` bounded to [`DRAGON_DEATH_TICKS`]; a client
+/// dragon draws at its real death time, past 200 too, as the world draws it, its work bounded
+/// by the draw's room (`posed_dragon_quads`).
+fn posed_death(preview: &DragonPreview, existing: bool, partial: f32) -> f32 {
+    match preview.death_time {
+        ..=0 => 0.0,
+        ticks if existing => ticks as f32 + partial,
+        ticks => ticks.min(DRAGON_DEATH_TICKS) as f32 + partial,
     }
 }
 
@@ -240,7 +244,7 @@ impl ClientGame<'_> {
         out: &mut Vec<Vertex>,
         additive: &mut Vec<Vertex>,
     ) {
-        let death = posed_death(&preview, partial);
+        let death = posed_death(&preview, existing.is_some(), partial);
         // extractRenderState: `flapTime = Mth.lerp(partialTicks, oFlapTime, flapTime)`.
         let flap = existing.map_or(preview.flap, |d| {
             d.old_flap + (d.flap - d.old_flap) * partial
@@ -292,7 +296,7 @@ impl ClientGame<'_> {
         let Some(model) = self.client.dragon_model.as_ref() else {
             return (0, 0);
         };
-        let death = posed_death(preview, partial);
+        let death = posed_death(preview, existing.is_some(), partial);
         let model = model_quads(model);
         let glow = self.dragon_emissive_sprite().is_some()
             && !(death > 0.0
@@ -304,13 +308,13 @@ impl ClientGame<'_> {
                 .is_some_and(|i| self.common.entities.crystals.get(i).is_some())
         });
         let rays = if death > 0.0 {
-            3 * dragon_ray_count(death / 200.0)
+            dragon_ray_count(death / 200.0).saturating_mul(3)
         } else {
             0
         };
         (
             model * (1 + usize::from(glow)) + 8 * usize::from(beam),
-            model + rays,
+            model.saturating_add(rays),
         )
     }
 
