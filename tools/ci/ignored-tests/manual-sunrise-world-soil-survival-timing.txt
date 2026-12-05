@@ -1,0 +1,1 @@
+sunrise-world level::soil_survival_bench::soil_survival_timing by-hand manual # timing-only measurement for #7481; needs SUNRISE_TEST_RESOURCES; optional SOIL_BENCH_CALLS; run with --release --ignored --exact --nocapture on an idle machine

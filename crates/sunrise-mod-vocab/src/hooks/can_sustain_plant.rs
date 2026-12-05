@@ -12,8 +12,9 @@ pub trait Hooks {
     /// Plants with vegetation rules ask it before their `may_place_on`, stems among them; sugar
     /// cane, cactus, bamboo and its sapling, chorus plants and flowers, cocoa, crops, mushrooms,
     /// big dripleaves and hanging mangrove propagules ask it in their own survival rule, before
-    /// vanilla's tag, water or light checks. A crop and a lit pitcher crop ask it again from the
-    /// vegetation rule they inherit. A mushroom asks it before its light override tag, but the
+    /// vanilla's tag, water or light checks. A lit crop whose soil answered `None`, and any lit
+    /// pitcher crop, ask it again from their inherited vegetation rule, where the second answer
+    /// decides. A mushroom asks it before its light override tag, but the
     /// tag wins. Sea pickles, a stem's support for its fruit, big dripleaf stems and growing
     /// plants such as kelp and vines don't ask it, as in NeoForge.
     /// In survival, `Some(true)` lets the plant stand there, `Some(false)` refuses it (a planted

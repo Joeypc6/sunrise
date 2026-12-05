@@ -161,6 +161,8 @@ mod piston_carry_tests;
 #[cfg(test)]
 mod sculk_vein_water_tests;
 #[cfg(test)]
+mod soil_survival_bench;
+#[cfg(test)]
 #[path = "tests/state_change.rs"]
 mod state_change_tests;
 #[cfg(test)]
@@ -972,10 +974,11 @@ pub trait LevelAccess: BlockEntityNeighbors {
     ) -> bool {
         false
     }
-    /// Whether a part may answer `IBlockExtension.canSustainPlant`: asked before the reads
-    /// only the soil needs (a crop's and a pitcher crop's own survival rule, once per
-    /// `CropBlock.getGrowthSpeed`), so with none those keep vanilla's reads. A level that
-    /// answers `before_can_sustain_plant` must return true here. The default is false.
+    /// Whether a part may answer `IBlockExtension.canSustainPlant`, read once per block
+    /// operation before its first soil question: with none, `before_can_sustain_plant` is not
+    /// called and the reads only the soil needs (a crop's own survival rule) are skipped. A
+    /// level that answers `before_can_sustain_plant` must return true here. The default is
+    /// false.
     fn asks_can_sustain_plant(&self) -> bool {
         false
     }
@@ -2319,6 +2322,8 @@ pub(crate) struct Sim<'a, L: LevelAccess + ?Sized> {
     /// `RedstoneWireBlock.shouldSignal` is false while a wire samples its
     /// neighbours (`getBlockSignal`).
     pub wire_signal_off: std::cell::Cell<bool>,
+    /// `LevelAccess::asks_can_sustain_plant`, read once on the first soil question.
+    soil_listens: std::cell::Cell<Option<bool>>,
 }
 /// A read-only view of a level for the queries that change nothing: `SignalGetter`,
 /// and the block, shape and moving-piston reads its wire connections ask. `Sim`
@@ -2420,6 +2425,7 @@ impl Behaviours {
             landing_block: None,
             placement_refusal: None,
             wire_signal_off: std::cell::Cell::new(false),
+            soil_listens: std::cell::Cell::new(None),
         }
     }
 }

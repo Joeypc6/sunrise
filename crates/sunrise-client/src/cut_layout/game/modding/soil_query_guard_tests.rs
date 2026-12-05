@@ -34,10 +34,13 @@ impl BlockPart for Soil {
             && event.ground_pos == plant.offset(0, -2, 0)
         {
             let world = world as *const sunrise_level::world::World;
-            PROBED.set(Some((
-                enter_survival_query(world, plant, state).is_some(),
-                enter_survival_query(world, plant.offset(0, -1, 0), state).is_some(),
-            )));
+            let at_plant = enter_survival_query(world, plant, state);
+            let plant_starts = at_plant.is_some();
+            drop(at_plant);
+            let under_plant = enter_survival_query(world, plant.offset(0, -1, 0), state);
+            let under_starts = under_plant.is_some();
+            drop(under_plant);
+            PROBED.set(Some((plant_starts, under_starts)));
         }
         ANSWER.get()
     }

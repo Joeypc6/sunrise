@@ -458,10 +458,23 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         sustains
     }
 
+    /// Whether a soil Part listens, asked of the level once per `Sim`.
+    #[inline(always)]
+    pub(crate) fn soil_listens(&self) -> bool {
+        match self.soil_listens.get() {
+            Some(listens) => listens,
+            None => {
+                let listens = self.level.asks_can_sustain_plant();
+                self.soil_listens.set(Some(listens));
+                listens
+            }
+        }
+    }
+
     /// The soil's decision for a crop at `pos`, reading the ground only when a soil Part listens.
     #[inline(always)]
     fn crop_soil_decision(&self, state: BlockStateId, pos: BlockPos) -> Option<bool> {
-        if !self.level.asks_can_sustain_plant() {
+        if !self.soil_listens() {
             return None;
         }
         let below_pos = below(pos);
@@ -506,6 +519,16 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             ground_pos,
             facing,
         };
+        if !self.soil_listens() {
+            debug_assert!(
+                !self
+                    .level
+                    .before_can_sustain_plant(&*self.ticks, None, query, sustains)
+                    && sustains.is_none(),
+                "a level that answers before_can_sustain_plant must say so in asks_can_sustain_plant"
+            );
+            return false;
+        }
         self.level
             .before_can_sustain_plant(&*self.ticks, None, query, sustains)
     }

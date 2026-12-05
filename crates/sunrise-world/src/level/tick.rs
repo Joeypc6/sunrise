@@ -868,7 +868,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let mut speed = 1.0f32;
         let under = below(pos);
         let asks = self.level.asks_is_fertile();
-        let asks_soil = self.level.asks_can_sustain_plant();
+        let asks_soil = self.soil_listens();
         for xx in -1..=1 {
             for zz in -1..=1 {
                 let mut block_speed = 0.0f32;
