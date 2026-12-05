@@ -41,11 +41,23 @@ fn block_transform(base: glam::Mat4, baby: bool) -> glam::Mat4 {
         * glam::Mat4::from_translation(glam::Vec3::new(-0.5, -0.518, -0.5))
 }
 
-fn block_overlay(fuse_ticks: i32, alpha: f32, hurt: bool) -> u32 {
-    // A draw with no overlay (`render::without_overlay`) flashes neither white nor red.
-    if !render::overlays_shown() {
-        return 0;
+/// The swallowed block's overlay: the fuse's white flash, else the hurt red. A display copy
+/// (`no_overlay`, read only once there is a flash) takes `NO_OVERLAY`.
+fn swallowed_block_overlay(
+    fuse_ticks: i32,
+    alpha: f32,
+    hurt: bool,
+    no_overlay: impl FnOnce() -> bool,
+) -> u32 {
+    let overlay = block_overlay(fuse_ticks, alpha, hurt);
+    if overlay != 0 && no_overlay() {
+        0
+    } else {
+        overlay
     }
+}
+
+fn block_overlay(fuse_ticks: i32, alpha: f32, hurt: bool) -> u32 {
     let fuse = if fuse_ticks >= 0 {
         fuse_ticks as f32 - alpha + 1.0
     } else {
@@ -406,10 +418,11 @@ impl ClientGame<'_> {
             true,
             out,
         );
-        let overlay = block_overlay(
+        let overlay = swallowed_block_overlay(
             sunrise_sim::mobs::sulfur_cube::fuse(mob),
             alpha,
             render::red_overlay(mob),
+            || mob.extra.no_overlay,
         );
         if overlay != 0 {
             for vertex in &mut out[start..] {
@@ -1139,14 +1152,16 @@ mod tests {
         assert_eq!(block_overlay(0, 0.5, false), white);
     }
 
-    /// Under `render::without_overlay` the swallowed block flashes neither white nor red.
+    /// A display copy's swallowed block flashes neither white nor red.
     #[test]
     fn a_swallowed_block_drawn_with_no_overlay_flashes_neither_white_nor_red() {
-        render::without_overlay(|| {
-            assert_eq!(block_overlay(0, 0.5, false), 0);
-            assert_eq!(block_overlay(-1, 0.0, true), 0);
-        });
-        assert_eq!(block_overlay(-1, 0.0, true), 1);
+        assert_eq!(swallowed_block_overlay(0, 0.5, false, || true), 0);
+        assert_eq!(swallowed_block_overlay(-1, 0.0, true, || true), 0);
+        assert_eq!(
+            swallowed_block_overlay(0, 0.5, false, || false),
+            sunrise_client::overlay::WHITE + 15
+        );
+        assert_eq!(swallowed_block_overlay(-1, 0.0, true, || false), 1);
     }
 
     #[test]

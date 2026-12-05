@@ -1,7 +1,9 @@
 use crate::game::ClientGame;
 use crate::game::client_side::api_values_client::mod_bar_value;
 use sunrise_client::{hud::HudBatch, hud_layout, hud_overlays, mesher::Vertex};
-use sunrise_client_gameplay::dragon_render::{dissolve_color, dissolve_mask, dragon_rays};
+use sunrise_client_gameplay::dragon_render::{
+    dissolve_color, dissolve_mask, dragon_ray_count, dragon_rays,
+};
 use sunrise_core::{
     geometry::{Aabb, Vec3, trig},
     random::{LegacyRandom, RandomSource},
@@ -85,6 +87,26 @@ pub(in crate::game) struct DragonPreview {
     death_time: i32,
     /// Set for a dragon standing nowhere in the world (`posed_dragon_geometry`).
     posed: Option<PosedDragon>,
+}
+
+/// `EnderDragon.tickDeath` removes the dragon when its `dragonDeathTime` reaches 200: no dragon
+/// is drawn further into dying than that, whatever saved or mod-made data says.
+const DRAGON_DEATH_TICKS: i32 = 200;
+
+/// `extractRenderState`'s `deathTime` of a dragon standing nowhere
+/// (`dragonDeathTime > 0 ? dragonDeathTime + partialTicks : 0`), its `dragonDeathTime` bounded
+/// to [`DRAGON_DEATH_TICKS`], so the death rays it draws are bounded too.
+fn posed_death(preview: &DragonPreview, partial: f32) -> f32 {
+    if preview.death_time > 0 {
+        preview.death_time.min(DRAGON_DEATH_TICKS) as f32 + partial
+    } else {
+        0.0
+    }
+}
+
+/// The polygons of `part` and its children: the quads one draw of the model submits.
+fn model_quads(part: &sunrise_client::mobs::Part) -> usize {
+    part.polygons.len() + part.children.iter().map(model_quads).sum::<usize>()
 }
 
 /// How a dragon standing nowhere (`BlockEntityDrawContext::entity`) is lit and how far it has
@@ -218,13 +240,7 @@ impl ClientGame<'_> {
         out: &mut Vec<Vertex>,
         additive: &mut Vec<Vertex>,
     ) {
-        // extractRenderState:
-        // `deathTime = dragonDeathTime > 0 ? dragonDeathTime + partialTicks : 0`.
-        let death = if preview.death_time > 0 {
-            preview.death_time as f32 + partial
-        } else {
-            0.0
-        };
+        let death = posed_death(&preview, partial);
         // extractRenderState: `flapTime = Mth.lerp(partialTicks, oFlapTime, flapTime)`.
         let flap = existing.map_or(preview.flap, |d| {
             d.old_flap + (d.flap - d.old_flap) * partial
@@ -262,6 +278,63 @@ impl ClientGame<'_> {
         }
     }
 
+    /// The quads [`Self::posed_dragon_geometry`] submits for `preview` (a client dragon's when
+    /// `existing`) at `partial`, counted before any is made: its body (and the skin's emissive
+    /// copy) and its healing beam in the draw's vertices, then its eyes and death rays in the
+    /// additive pass. A resource pack's model replacement may add more; the draw's trim to its
+    /// budget still holds for those.
+    pub(in crate::game) fn posed_dragon_quads(
+        &self,
+        preview: &DragonPreview,
+        existing: Option<&Dragon>,
+        partial: f32,
+    ) -> (usize, usize) {
+        let Some(model) = self.client.dragon_model.as_ref() else {
+            return (0, 0);
+        };
+        let death = posed_death(preview, partial);
+        let model = model_quads(model);
+        let glow = self.dragon_emissive_sprite().is_some()
+            && !(death > 0.0
+                && self
+                    .dragon_sprite("entity/enderdragon/dragon_exploding")
+                    .is_some());
+        let beam = existing.is_some_and(|d| {
+            d.nearest_crystal
+                .is_some_and(|i| self.common.entities.crystals.get(i).is_some())
+        });
+        let rays = if death > 0.0 {
+            3 * dragon_ray_count(death / 200.0)
+        } else {
+            0
+        };
+        (
+            model * (1 + usize::from(glow)) + 8 * usize::from(beam),
+            model + rays,
+        )
+    }
+
+    /// The dragon's sprite `name` in the entity atlas.
+    fn dragon_sprite(&self, name: &str) -> Option<[f32; 4]> {
+        self.client
+            .gui
+            .atlas
+            .sprites
+            .get(name)
+            .map(|r| [r.u0, r.v0, r.u1, r.v1])
+    }
+
+    /// The dragon skin's OptiFine emissive overlay, if the resources give one.
+    fn dragon_emissive_sprite(&self) -> Option<[f32; 4]> {
+        self.client_res()
+            .client_mob_data()
+            .emissive
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .overlay("entity/enderdragon/dragon")
+            .and_then(|name| self.dragon_sprite(name))
+    }
+
     /// `dragon_geometry` specialised by `GUI` so world draws drop GUI branches and add no slot.
     /// `preview.posed` (with `GUI`) is a dragon standing nowhere in the world: lit by its light,
     /// dying by its death time, its eyes and rays marked as the world dragon's are.
@@ -281,14 +354,7 @@ impl ClientGame<'_> {
             return;
         };
         let a = alpha as f32;
-        let sprite = |n: &str| {
-            self.client
-                .gui
-                .atlas
-                .sprites
-                .get(n)
-                .map(|r| [r.u0, r.v0, r.u1, r.v1])
-        };
+        let sprite = |n: &str| self.dragon_sprite(n);
         let (Some(skin), Some(eyes)) = (
             sprite("entity/enderdragon/dragon"),
             sprite("entity/enderdragon/dragon_eyes"),
@@ -478,14 +544,7 @@ impl ClientGame<'_> {
             dissolve_mask(&mut out[first..], skin, mask);
         }
         // The skin's OptiFine emissive overlay, full bright.
-        let glow = self
-            .client_res()
-            .client_mob_data()
-            .emissive
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .overlay("entity/enderdragon/dragon")
-            .and_then(sprite);
+        let glow = self.dragon_emissive_sprite();
         if let Some(glow) = glow.filter(|_| mask.is_none()) {
             let full = sunrise_client::mobs::render::FULL_BRIGHT;
             sunrise_client::mobs::render::draw(model, base, &poses, glow, color, full, 0, out);
@@ -534,7 +593,6 @@ impl ClientGame<'_> {
         {
             let bob = f64::from(sunrise_client::end_crystal::y(c.time as f32 + a));
             let to = glam::DVec3::new(c.position.x, c.position.y + bob, c.position.z);
-            // `submitCrystalBeams(..., state.ageInTicks, ...)`: the dragon's own age.
             self.crystal_beam(pos, to - pos, self.visual_ticks() as f32 + a, camera, out);
         }
     }

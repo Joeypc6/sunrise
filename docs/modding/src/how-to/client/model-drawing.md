@@ -553,9 +553,11 @@ draw.pop();
   no overlay: a hurt or dying entity shows no red and a swelling creeper no white flash, though
   its death turn and swell still pose it.
 - `GuiEntity::Kind { kind, data }` makes the entity from its type and saved fields, never adding
-  it to a level; the game keeps each one while it is drawn, so every entity drawn each frame is
-  made once, however many there are. `GuiEntity::Existing(handle)` draws a copy of a client entity
-  as it is this frame, with its position and rotations taken as zero.
+  it to a level, and keeps it for reuse by `kind` and `data`. Up to 256 are kept; one not drawn
+  for 5 seconds of real time (the clock runs while the game is paused or frozen) is dropped at
+  the next sweep, at most 5 seconds later; a 257th drops them all, to be made again as drawn; and
+  all are dropped when the level unloads. `GuiEntity::Existing(handle)` draws a copy of a client
+  entity as it is this frame, with its position and rotations taken as zero.
 - What it draws joins your draw's vertices by your draw's rules. When the frame's entity batch is
   full at the call, it returns `Ok` and nothing is looked up, made or drawn; once the batch fills
   during the draw, a renderer's and layer's quads are refused and the vanilla model is trimmed. In
@@ -570,9 +572,10 @@ draw.pop();
   to `-z`, the other way from a living mob's. Its body takes the draw's light; its eyes
   (`RenderTypes.eyes`) and, while it dies, its death rays draw in the frame's additive pass after
   the entities. Give `DragonPhase` in its data for a sitting or flying neck and `DragonDeathTime`
-  for a dying dragon (its body dissolves and the rays grow with the tick); a client dragon keeps
-  its healing beam to its nearest crystal. A block entity draw that draws a dragon is not kept,
-  and with no room in the batch for its body and its eyes and rays twice it is left out whole.
+  for a dying dragon (its body dissolves and the rays grow with the tick, up to tick 200, where
+  vanilla removes the dragon); a client dragon keeps its healing beam to its nearest crystal. A
+  block entity draw that draws a dragon is not kept, and with no room in the batch for its body
+  and its eyes and rays twice it is left out whole, before any of it is made.
 - Only the world frame has the additive pass: in a hand, a screen or a screen's scene the dragon
   is `GuiEntityError::Unavailable` rather than drawn with the wrong blending.
 - An unknown or non-living type is `GuiEntityError::UnknownType`, data naming another type

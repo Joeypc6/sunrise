@@ -1430,48 +1430,28 @@ fn creeper_swelling(m: &Mob, alpha: f32) -> f32 {
     (m.previous_swell as f32 + alpha * (m.swell - m.previous_swell) as f32)
         / (m.max_swell - 2) as f32
 }
-thread_local! {
-    /// A draw runs under [`without_overlay`]: the entities it draws take no overlay.
-    static NO_OVERLAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-/// Runs `draw` with every entity it draws at `OverlayTexture.NO_OVERLAY`, as a spawner's display
-/// entity is drawn (one never hurt): no hurt or dying red and no swelling creeper's white flash,
-/// while the state behind them (the death turn, the swell's growth) still poses the model. The
-/// render state a mod's renderer or layer reads says `has_red_overlay` false too.
-pub fn without_overlay<R>(draw: impl FnOnce() -> R) -> R {
-    /// Puts the previous value back, even if `draw` panics.
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            NO_OVERLAY.set(self.0);
-        }
-    }
-    let _restore = Restore(NO_OVERLAY.replace(true));
-    draw()
-}
-/// Whether the entities drawn now take their overlays: false inside [`without_overlay`], where
-/// the blocks a mob wears or carries take `OverlayTexture.NO_OVERLAY` too.
-pub fn overlays_shown() -> bool {
-    !NO_OVERLAY.get()
-}
 /// LivingEntityRenderer.getOverlayCoords for the body: the hurt red, or a
-/// swelling creeper's white flash. Layers take the red only (progress 0).
+/// swelling creeper's white flash. Layers take the red only (progress 0). A display
+/// copy (`extra.no_overlay`) takes `OverlayTexture.NO_OVERLAY`, read only once it would
+/// take an overlay.
 fn body_overlay(m: &Mob, alpha: f32) -> u32 {
-    if NO_OVERLAY.get() {
-        return 0;
-    }
     let white = if m.species() == Species::Creeper {
         crate::overlay::creeper_progress(creeper_swelling(m, alpha))
     } else {
         0.0
     };
-    crate::overlay::living(white, red_overlay(m))
+    let overlay = crate::overlay::living(white, red_overlay(m));
+    if overlay != 0 && m.extra.no_overlay {
+        0
+    } else {
+        overlay
+    }
 }
 /// LivingEntityRenderState.hasRedOverlay: hurt or dying (not a creaking
-/// tearing down).
+/// tearing down), and not a display copy (`extra.no_overlay`).
 pub fn red_overlay(m: &Mob) -> bool {
-    !NO_OVERLAY.get()
-        && (m.hurt_time > 0 || (m.death_time > 0 && !super::creaking::tearing_down(m)))
+    (m.hurt_time > 0 || (m.death_time > 0 && !super::creaking::tearing_down(m)))
+        && !m.extra.no_overlay
 }
 fn species_scale(m: &Mob, alpha: f32) -> glam::Mat4 {
     if avatar(m) {
@@ -3871,10 +3851,11 @@ mod tests {
         assert!(creeper_swelling(&mob, 0.5).is_nan());
     }
 
-    /// Under `without_overlay` a hurt or dying mob takes no red and a swelling creeper no white
-    /// flash, while its hurt, death and swell state stay as they were; outside it they come back.
+    /// A display copy (`extra.no_overlay`) that is hurt or dying takes no red and a swelling one
+    /// no white flash, while its hurt, death and swell state stay as they were; the same mobs
+    /// that are not display copies take them.
     #[test]
-    fn without_overlay_draws_no_red_and_no_white_flash_and_keeps_the_state() {
+    fn a_display_copy_draws_no_red_and_no_white_flash_and_keeps_the_state() {
         let mut hurt = Mob::new(
             1,
             crate::mobs::sensor_scan_tests::kind(),
@@ -3900,16 +3881,25 @@ mod tests {
             "hurt and dying are red"
         );
         assert_eq!(body_overlay(&swelling, 0.4), flash);
-        without_overlay(|| {
-            assert_eq!([&hurt, &dying].map(red_overlay), [false, false]);
-            assert_eq!(
-                [&hurt, &dying].map(|m| body_overlay(m, 0.4)),
-                [0, 0],
-                "no red"
-            );
-            assert_eq!(body_overlay(&swelling, 0.4), 0, "no white flash");
-            assert_eq!(creeper_swelling(&swelling, 0.4), 15.4 / 28.0);
-        });
+        let display_copy = |m: &Mob| {
+            let mut copy = m.clone();
+            copy.extra.no_overlay = true;
+            copy
+        };
+        let (hurt_copy, dying_copy, swelling_copy) = (
+            display_copy(&hurt),
+            display_copy(&dying),
+            display_copy(&swelling),
+        );
+        assert_eq!([&hurt_copy, &dying_copy].map(red_overlay), [false, false]);
+        assert_eq!(
+            [&hurt_copy, &dying_copy].map(|m| body_overlay(m, 0.4)),
+            [0, 0],
+            "no red"
+        );
+        assert_eq!(body_overlay(&swelling_copy, 0.4), 0, "no white flash");
+        assert_eq!(creeper_swelling(&swelling_copy, 0.4), 15.4 / 28.0);
+        assert_eq!((hurt_copy.hurt_time, dying_copy.death_time), (5, 3));
         assert_eq!((hurt.hurt_time, dying.death_time), (5, 3));
         assert_eq!([&hurt, &dying].map(red_overlay), [true, true]);
         assert_eq!(body_overlay(&swelling, 0.4), flash);

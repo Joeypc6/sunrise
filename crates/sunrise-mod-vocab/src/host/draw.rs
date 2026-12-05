@@ -743,9 +743,11 @@ pub trait BlockEntityDrawContext {
     /// and swell still pose it.
     ///
     /// - [`GuiEntity::Kind`] makes the entity as [`DrawContext::entity`] does: never added to a
-    ///   level, loaded from `data`, and kept by `kind` and `data` while it is drawn, so each
-    ///   entity drawn every frame is made once, however many are drawn; one not drawn for 100
-    ///   game ticks is dropped, as kept block entity geometry is ([`Self::keep`]).
+    ///   level, loaded from `data`, and kept by `kind` and `data` for reuse. Up to 256 are kept
+    ///   on the render thread; one not drawn for 5 seconds of real time (the clock runs while
+    ///   the game is paused or its ticks are frozen) is dropped at the next sweep, at most 5
+    ///   seconds later; when a 257th would be kept, all are dropped and made again as they are
+    ///   drawn; and all are dropped when the client's level unloads.
     /// - [`GuiEntity::Existing`] draws a copy of a client-level entity as it is this frame (its
     ///   equipment, its walk, its hurt, death and swell, with no overlay), with its position and
     ///   rotations taken as zero, as the spawner's display entity and a carried entity are.
@@ -769,11 +771,13 @@ pub trait BlockEntityDrawContext {
     /// its body under this light (dissolving while it dies), its eyes (`RenderTypes.eyes`) and,
     /// while it dies, its death rays (`RenderTypes.dragonRays`) in the frame's additive pass, and
     /// an `Existing` dragon's healing beam to its nearest crystal. `data` may give its
-    /// `DragonPhase` (sitting or flying neck) and `DragonDeathTime` (dying, at that tick); an
-    /// `Existing` dragon is drawn as it is this frame. A block entity draw that draws a dragon is
+    /// `DragonPhase` (sitting or flying neck) and `DragonDeathTime` (dying, at that tick, taken as
+    /// at most 200, where `EnderDragon.tickDeath` removes the dragon); an `Existing` dragon is
+    /// drawn as it is this frame. A block entity draw that draws a dragon is
     /// not kept ([`Self::keep`]); with no room in the batch for its body and its eyes and rays
     /// twice (in the entities until the frame moves them, and in the additive pass) the dragon
-    /// is left out whole. Only the world frame has the additive pass: in a first-person hand, a
+    /// is left out whole, before any of it is made. Room an earlier renderer or layer of the
+    /// same draw reserved for a dragon's additive quads is not given to a later one. Only the world frame has the additive pass: in a first-person hand, a
     /// screen or a screen's scene the dragon is refused with [`GuiEntityError::Unavailable`]
     /// rather than drawn with the wrong blending.
     ///
