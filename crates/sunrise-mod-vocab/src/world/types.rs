@@ -2119,6 +2119,10 @@ pub trait LevelHost {
     fn dimension(&self) -> Option<DimensionKey> {
         None
     }
+    /// Shared server game time (`Level.getGameTime`), or `None` in callbacks whose level view has no world time (friction and hit hooks).
+    fn game_time(&self) -> Option<i64> {
+        None
+    }
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.
     fn enabled_features(&self) -> FeatureFlags {
         unimplemented!("LevelHost::enabled_features")
