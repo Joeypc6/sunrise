@@ -552,6 +552,7 @@ fn bamboo_placed_on_a_soil_that_says_yes_starts_as_a_sapling() {
                 yaw: 0.0,
                 pitch: 0.0,
                 sneaking: false,
+                rotation: None,
             },
             item: "minecraft:bamboo".into(),
             can_use_game_master_blocks: false,
