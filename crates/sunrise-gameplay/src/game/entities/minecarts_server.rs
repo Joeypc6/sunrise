@@ -352,6 +352,7 @@ impl crate::game::ServerGame<'_> {
     /// `applyEffectsFromBlocks` for a cart: a bubble column lifts or drags it
     /// and resets the fall distance.
     pub(in crate::game::server_side) fn cart_block_effects(&mut self, c: &mut Minecart) {
+        let fire_before = c.fire_ticks;
         let writes = self.body_step_on(
             (c.core.id, c.kind.id()),
             (c.core.position, c.bounds()),
@@ -364,7 +365,7 @@ impl crate::game::ServerGame<'_> {
             &mut c.core.velocity,
             Some(&mut c.fall_distance),
             Some(&mut c.stuck),
-            None,
+            Some(&mut c.fire_ticks),
         );
         self.queue_vehicle_contact_hurts(super::commands::Target::Cart(c.core.id), hurts);
         if c.push_by_bubble_column(
@@ -381,11 +382,29 @@ impl crate::game::ServerGame<'_> {
         let b = c.bounds().deflate(Vec3::new(1e-5, 1e-5, 1e-5));
         let (lo, hi) = (b.min_position(), b.max_position());
         let facts = self.common.res.facts();
+        let low = c.core.position.y;
+        let mut in_fire = false;
+        let mut in_lava = false;
+        let mut in_water = false;
         let mut froze = false;
         for x in lo.x.floor() as i32..=hi.x.floor() as i32 {
             for y in lo.y.floor() as i32..=hi.y.floor() as i32 {
                 for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
+                    let cell = [x, y, z];
                     let name = &*facts.get(self.common.world.block(x, y, z)).name;
+                    if self.fire_damage_at(cell).is_some() {
+                        in_fire = true;
+                    }
+                    if self
+                        .common
+                        .fluid_height_of(x, y, z, Some(sunrise_items::blocks::Fluid::Lava))
+                        .is_some_and(|(h, _)| low + 1.0e-5 < f64::from(y) + f64::from(h))
+                    {
+                        in_lava = true;
+                    }
+                    if self.water_reaches(cell, low) {
+                        in_water = true;
+                    }
                     if name == "minecraft:powder_snow" {
                         froze = true;
                     }
@@ -396,11 +415,27 @@ impl crate::game::ServerGame<'_> {
                 }
             }
         }
-        if froze {
+        if in_fire {
+            if c.fire_ticks < 0 {
+                c.fire_ticks += 1;
+            }
+            if c.fire_ticks >= 0 {
+                c.fire_ticks = c.fire_ticks.max(160);
+            }
+        }
+        if in_lava {
+            c.fire_ticks = c.fire_ticks.max(300);
+            c.ticks_frozen = 0;
+        }
+        if froze && !in_lava {
             // InsideBlockEffectType.FREEZE: once per applyEffectsFromBlocks.
             c.ticks_frozen = (c.ticks_frozen + 1)
                 .min(sunrise_sim::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE);
         }
+        if in_water || froze || self.in_rain(c.core.position, c.bounds().max_position().y) {
+            c.fire_ticks = c.fire_ticks.min(0);
+        }
+        c.settle_fire(fire_before);
     }
     /// `Entity.checkInsideBlocks` for a recorded move of the cart from `from`
     /// to `to`: the entity-sensing blocks (plates, buttons, tripwires, detector
@@ -468,6 +503,10 @@ impl crate::game::ServerGame<'_> {
             }
             let p = self.common.entities.carts[i].core.position;
             let kind = self.common.entities.carts[i].kind.id();
+            self.common.entities.carts.update(i, |c| {
+                c.fire_ticks = c.fire_ticks.max(300);
+                c.ticks_frozen = 0;
+            });
             let vanilla = self.saved_refuses_damage(id, "minecraft:lava", false);
             if !self.refuses_lava_hurt(id, kind, vanilla) {
                 self.hurt_cart(i, 4.0, false, true, CartHit::default());

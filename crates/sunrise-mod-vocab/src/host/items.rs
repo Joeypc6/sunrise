@@ -230,9 +230,7 @@ pub trait ItemsBackend {
         target: EntityRef,
         base_damage: f32,
     ) -> Option<f32>;
-    /// Side: server. `EnchantmentHelper.modifyKnockback` of the stack against `victim`, on copies
-    /// of the level's random and of the victim's own, without equipping the stack. None on a
-    /// client, which keeps no victim random.
+    /// Side: server. `EnchantmentHelper.modifyKnockback` on copies of level and victim RNGs without equipping the stack; `None` on clients or victims without a stored `Entity.random`.
     fn item_resource_modify_knockback(
         &self,
         stack: &ItemStack,

@@ -146,6 +146,8 @@ sunrise-sim mobs::aquatic::pufferfish_sting_tests::a_spectator_does_not_puff_a_p
 sunrise-sim mobs::aquatic::pufferfish_sting_tests::mob_tick_dispatches_puffed_contacts_with_or_without_ai lib daily resources
 sunrise-sim mobs::aquatic::pufferfish_sting_tests::pufferfish_sting_parity_scenarios lib daily resources
 sunrise-sim mobs::aquatic::squid_tests::noai_squid_on_land_sets_sinking_velocity lib daily resources
+sunrise-sim mobs::aquatic::tadpole_flop_tests::a_noai_fish_on_land_still_flops lib daily resources
+sunrise-sim mobs::aquatic::tadpole_flop_tests::a_reloaded_tadpole_flops_before_travel_with_the_motion_it_had lib daily resources
 sunrise-sim mobs::armadillo::armadillo_scute_time_tests::an_armadillo_loaded_without_scute_time_keeps_the_constructors_draw lib daily resources
 sunrise-sim mobs::armadillo::tests::a_baby_armadillo_follows_an_adult lib daily resources
 sunrise-sim mobs::armadillo::tests::a_baby_follows_only_adults_its_sensor_box_meets lib daily resources

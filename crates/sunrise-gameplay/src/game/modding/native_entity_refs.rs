@@ -264,6 +264,58 @@ impl crate::game::ServerGame<'_> {
         }))
     }
 
+    /// [`LevelRef::visit_entities_in_parked`]: `server_level_visit_entities_in` with `level` in
+    /// place for the visit, each entity given with its position (`Entity.position`). A parked
+    /// level is entered and left as `/execute in` enters it (`server.getLevel(key).getEntities`);
+    /// outside a transaction only, as summoning there.
+    #[inline(always)]
+    pub fn level_visit_entities_in_parked(
+        &mut self,
+        level: LevelRef,
+        min: [f64; 3],
+        max: [f64; 3],
+        visit: &mut dyn FnMut(EntityRef, [f64; 3]) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, LevelReadError> {
+        self.with_server_level_mut(
+            level,
+            LevelReadError::Unavailable,
+            LevelReadError::Stale,
+            Some(LevelReadError::Unavailable),
+            |game| {
+                let game = &*game;
+                game.server_level_visit_entities_in(level, min, max, &mut |entity| match game
+                    .entity_position(entity)
+                {
+                    Some(position) => visit(entity, position),
+                    None => ControlFlow::Continue(()),
+                })
+            },
+        )
+    }
+
+    /// What `entity` names in a parked level: a visible, non-player entity admitted to a loaded
+    /// level other than the one in place. None for an entity of the level in place, a player
+    /// (players are server-wide), a dragon part, a stale handle or on a client.
+    #[inline(always)]
+    pub(in crate::game) fn parked_entity_target(&self, entity: EntityRef) -> Option<Target> {
+        if !self.common.is_logical_server()
+            || self.common.native_lifecycle.epoch() != Some(entity.epoch())
+            || self.server.held_out.contains(&entity.id())
+        {
+            return None;
+        }
+        let EntityLookup::Found { location, value } = self.server_resident_entity(entity.id())
+        else {
+            return None;
+        };
+        (!matches!(
+            value,
+            Target::Player | Target::Guest(_) | Target::DragonPart(_)
+        ) && location.owner.dimension != self.common.dim.key()
+            && self.resident_source_target_visible(location.owner.dimension, value))
+        .then_some(value)
+    }
+
     /// File the rows admitted since the last query. One walk over the families files every
     /// member they hold at its position; only the rows no family walk reaches resolve one by one.
     pub(in crate::game::server_side) fn file_server_section_members(&self, level: LevelRef) {
