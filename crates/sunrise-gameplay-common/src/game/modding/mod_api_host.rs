@@ -237,6 +237,9 @@ impl mod_api::LevelHost for super::native_hooks::LevelView<'_> {
     fn dimension(&self) -> Option<mod_api::DimensionKey> {
         mod_api::LevelHost::dimension(self.level)
     }
+    fn game_time(&self) -> Option<i64> {
+        mod_api::LevelHost::game_time(self.level)
+    }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(self.level)
     }
@@ -370,6 +373,7 @@ impl mod_api::LevelHost for FireOddsLevel<'_> {
         fn is_raining() -> Option<bool>;
         fn sky_darken() -> Option<i32>;
         fn dimension() -> Option<mod_api::DimensionKey>;
+        fn game_time() -> Option<i64>;
     }
 
     #[inline]
@@ -726,6 +730,9 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     #[inline]
     fn dimension(&self) -> Option<mod_api::DimensionKey> {
         self.api_level.map(mod_api::LevelRef::dimension)
+    }
+    fn game_time(&self) -> Option<i64> {
+        Some(self.world.game_time)
     }
     #[inline]
     fn enabled_features(&self) -> mod_api::FeatureFlags {
@@ -1323,6 +1330,9 @@ impl<
     fn dimension(&self) -> Option<mod_api::DimensionKey> {
         mod_api::LevelHost::dimension(&*self.level)
     }
+    fn game_time(&self) -> Option<i64> {
+        mod_api::LevelHost::game_time(&*self.level)
+    }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(&*self.level)
     }
@@ -1690,5 +1700,26 @@ mod level_view_dimension_tests {
             mod_api::LevelHost::dimension(&view),
             Some(mod_api::DimensionKey::NETHER)
         );
+    }
+
+    #[test]
+    fn a_level_view_answers_its_levels_game_time() {
+        struct TimedLevel;
+        impl mod_api::LevelHost for TimedLevel {
+            fn block_entity_data(&self, _: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
+                None
+            }
+            fn game_time(&self) -> Option<i64> {
+                Some(4_321)
+            }
+        }
+        impl SidedLevel for TimedLevel {
+            fn client_side(&self) -> bool {
+                false
+            }
+        }
+        let world = sunrise_level::world::World::new(sunrise_world::registry::BlockStateId(0), 0);
+        let view = super::super::native_hooks::LevelView::new(&TimedLevel, &world);
+        assert_eq!(mod_api::LevelHost::game_time(&view), Some(4_321));
     }
 }

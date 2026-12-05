@@ -241,6 +241,7 @@ impl LevelHost for JournalLevelWrite<'_, '_> {
         fn is_raining_at(&self, pos: [i32; 3]) -> bool;
         fn is_raining(&self) -> Option<bool>;
         fn sky_darken(&self) -> Option<i32>;
+        fn game_time(&self) -> Option<i64>;
         fn enabled_features(&self) -> FeatureFlags;
     }
     #[inline]
