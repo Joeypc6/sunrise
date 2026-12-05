@@ -149,7 +149,6 @@ pub(in crate::game::client_side) fn names(quads: &[ScreenQuad]) -> Vec<&'static 
                 (_, 0.0, 0.0, 1.0) if r == 2.0 / 255.0 => "mod water",
                 (_, 0.0, 0.0, 1.0) if r == 3.0 / 255.0 => "mod fire",
                 (_, _, _, 1.0) if r == 25.0 / 255.0 && r == g && g == b => "block",
-                // Stock water's unpacked alpha, 0.1.
                 (_, _, _, 0.1) => "water",
                 (1.0, 1.0, 1.0, _) if a == 229.0 / 255.0 => "fire",
                 _ => return None,
@@ -1322,7 +1321,15 @@ fn a_camera_in_a_mod_fluid_takes_its_fog_before_the_fog_hooks() {
                 game.frame_fog(camera, &sky, 0, [0.0; 3])
             };
             let (plain_oil, plain_air) = (without(game, in_oil), without(game, in_air));
+            // No look: the frame keeps no sample and asks for no fluid.
+            assert!(game.camera_block_sample(in_oil.to_array()).is_none());
             give_a_camera_look(game, fluid);
+            // A fog look: the fog type's own read of the camera's block fills the sample with
+            // the raw oil state, which the mod fluid test then reads instead of the world.
+            let sample = game.camera_block_sample(in_oil.to_array()).unwrap();
+            assert_eq!(sample.state(), None);
+            game.camera_fog_type_sampled(in_oil.to_array(), Some(&sample));
+            assert_eq!(sample.state(), Some(oil));
             seen.lock().unwrap().clear();
             let fog = game.frame_fog(in_oil, &sky, 0, [0.0; 3]);
             assert_eq!(fog.color, [0.2, 0.4, 0.6, 1.0]);
@@ -1369,6 +1376,7 @@ fn a_camera_in_a_mod_fluid_takes_its_fog_before_the_fog_hooks() {
                     )],
                     |_| true,
                 ));
+            assert!(game.camera_block_sample(in_oil.to_array()).is_none());
             assert_eq!(game.frame_fog(in_oil, &sky, 0, [0.0; 3]), plain_oil);
             game.client.gui.atlas.fluid_cameras = Default::default();
             assert_eq!(game.frame_fog(in_water, &sky, 0, [0.0; 3]), with_look);

@@ -5262,16 +5262,28 @@ capabilities = ["registries"]
         ] {
             assert_eq!(refused(body), format!("{file}: {why}"));
         }
-        // A distance past f32's range is refused: by serde_json where it checks the range
-        // (number out of range), or as the infinite f32 it narrows to otherwise; which one
-        // depends on the serde_json features the build unifies.
+        // A distance past f32's range is serde_json's refusal: with this crate's
+        // `float_roundtrip`, an f32 field parses in single precision and 1e39 is out of range.
         let huge = refused(br#"{"camera":{"fog_start":0,"fog_end":1e39}}"#);
-        let serde = format!("{file}: number out of range");
-        assert!(
-            huge == format!("{file}: {distances}")
-                || huge.split(" at line ").next() == Some(serde.as_str()),
+        assert_eq!(
+            huge.split(" at line ").next(),
+            Some(format!("{file}: number out of range").as_str()),
             "{huge}"
         );
+        // JSON reaches no infinity or NaN; a look built in code can, and is refused.
+        for (start, end) in [
+            (0.0, f32::INFINITY),
+            (f32::NEG_INFINITY, 1.0),
+            (0.0, f32::NAN),
+            (f32::NAN, 1.0),
+        ] {
+            let camera = FluidCamera {
+                fog_start: Some(start),
+                fog_end: Some(end),
+                ..FluidCamera::default()
+            };
+            assert_eq!(camera.check(), Err(distances.to_owned()), "{start} {end}");
+        }
         // An unknown key is serde's refusal, at its place in the file.
         let unknown = refused(br#"{"camera":{"tint":1}}"#);
         let fields = "`overlay`, `fog_color`, `fog_start`, `fog_end`";

@@ -1065,10 +1065,11 @@ mod tests {
         assert_eq!(in_column([0.5, surface - 1e-6, 0.5], at_100), Some(oil));
     }
 
-    /// #5433: the frame's mod fluid test reads the camera's block no second time. `fog_type`'s
-    /// read of that block, kept raw by the sample, answers it: a camera in water, lava, air or
-    /// stone reads nothing more, and one in a mod fluid reads only the block above, for the
-    /// height. A read of another block (a near-plane point) keeps nothing, so the test reads the
+    /// #5433: the frame's mod fluid test reads the camera's block no second time. Given the
+    /// sample `fog_type`'s read of that block keeps (recorded here by hand; the client's fog
+    /// daily checks that the real call fills it), a camera in water, lava, air or stone reads
+    /// nothing more, and one in a mod fluid reads only the block above, for the height. A read
+    /// of another block (a near-plane point) keeps nothing, so the test reads the
     /// camera's block itself, once. The sample keeps the state as read, not the one a viewpoint
     /// substitution answers.
     #[test]

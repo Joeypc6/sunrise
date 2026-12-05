@@ -245,12 +245,7 @@ impl crate::game::ClientGame<'_> {
             self.client.view.forwards
         };
         let at = [camera.x, camera.y, camera.z];
-        // Only a look that changes the fog asks for the camera's fluid, from the raw state the
-        // fog type's own read of the camera's block keeps: no look, or overlays alone, read
-        // nothing more.
-        let sample = (self.client.title.0.is_none()
-            && self.client.gui.atlas.fluid_cameras.has_fog())
-        .then(|| sunrise_client::fog::CameraBlockSample::new(at));
+        let sample = self.camera_block_sample(at);
         let fog_type = self.camera_fog_type_sampled(at, sample.as_ref());
         let (rain, thunder) = self.weather_levels(self.common.clock.fraction() as f32);
         let title_fog = sunrise_client::fog::FogTables::default();
@@ -331,6 +326,17 @@ impl crate::game::ClientGame<'_> {
             fog = self.native_fog_now(self.common.clock.fraction() as f32, at, fog_type, fog);
         }
         fog
+    }
+    /// The sample of the camera's block a frame's fog keeps for the mod fluid test: only while
+    /// a look changes the fog, outside the title screen. No look, or overlays alone, ask for no
+    /// fluid, so the frame reads nothing more.
+    #[inline(always)]
+    pub(in crate::game) fn camera_block_sample(
+        &self,
+        at: [f64; 3],
+    ) -> Option<sunrise_client::fog::CameraBlockSample> {
+        (self.client.title.0.is_none() && self.client.gui.atlas.fluid_cameras.has_fog())
+            .then(|| sunrise_client::fog::CameraBlockSample::new(at))
     }
     /// The mod fluid whose surface the camera at `camera` is below, as NeoForge's
     /// `ClientHooks.getFogColor` and `onSetupFog` read it
