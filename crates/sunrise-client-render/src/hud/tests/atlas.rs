@@ -2288,8 +2288,10 @@ fn the_layout_leaves_fluid_overlays_out_before_custom_item_textures() {
 /// the on-screen keyboard's text. Together the two fill too much of that shelf for the slot,
 /// which then takes a shelf of its own, 1024 rows more than the base atlas and one overlay
 /// leave below 4096 with the glyph rows, so the layout leaves both out: their looks draw no
-/// overlay, and the game's own sprite keeps its full size.
+/// overlay, and the game's own sprite keeps its full size. Daily: three atlas builds take over
+/// two seconds.
 #[test]
+#[ignore = "daily"]
 fn fluid_overlays_that_overflow_the_atlas_together_are_left_out() {
     use sunrise_world::fluid::ModFluid;
     let root = std::env::temp_dir().join(format!(
