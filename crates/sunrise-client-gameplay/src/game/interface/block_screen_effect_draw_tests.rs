@@ -149,8 +149,8 @@ pub(in crate::game::client_side) fn names(quads: &[ScreenQuad]) -> Vec<&'static 
                 (_, 0.0, 0.0, 1.0) if r == 2.0 / 255.0 => "mod water",
                 (_, 0.0, 0.0, 1.0) if r == 3.0 / 255.0 => "mod fire",
                 (_, _, _, 1.0) if r == 25.0 / 255.0 && r == g && g == b => "block",
-                // `ARGB.colorFromFloat(0.1F, ...)`'s alpha, 25.
-                (_, _, _, a) if a == 0.1 => "water",
+                // Stock water's unpacked alpha, 0.1.
+                (_, _, _, 0.1) => "water",
                 (1.0, 1.0, 1.0, _) if a == 229.0 / 255.0 => "fire",
                 _ => return None,
             })
@@ -1136,8 +1136,9 @@ fn sample(
 /// degrees the corners are (+-1 / (0.5 * tan 35 * 2), +-1 / (0.5 * tan 35)), checked within 1e-4
 /// as the module's other corner checks are. An eye above the
 /// surface (the body in the fluid, the eye not), third person, an eye in water too (water's
-/// overlay wins), and a game with no camera look draw none of it. In its own process: the client
-/// game's boot publishes the game keys.
+/// overlay wins), a game with no camera look, and a player lying in bed whose tick sample still
+/// has the eye in oil draw none of it. In its own process: the client game's boot publishes the
+/// game keys.
 #[test]
 #[ignore = "daily"]
 fn the_eye_in_a_mod_fluid_draws_its_overlay_from_the_tick_sample() {
@@ -1213,6 +1214,27 @@ fn the_eye_in_a_mod_fluid_draws_its_overlay_from_the_tick_sample() {
         assert!(oil_quads(game).is_empty());
         let water = names(&quads(game));
         assert_eq!(water.iter().filter(|name| **name == "water").count(), 1);
+        // Lying down: the client state `SLEEPING_POS_ID`'s handler leaves for the player (its
+        // bed, the player on it, level pitch), the tick sample untouched, the eye in oil. The
+        // sleeping camera entity draws none (`LevelExtractor.extractPlayerState`,
+        // `ScreenEffectRenderer.submit`). Getting up draws it again.
+        sample(game, &[(FluidKind::Mod(oil), true)]);
+        assert_eq!(oil_quads(game).len(), 1, "awake");
+        game.common.sleeping = Some([0, 64, 0]);
+        game.common.pitch = 0.0;
+        game.common.player.as_mut().unwrap().position = Vec3::new(0.5, 64.5625, 0.5);
+        let eye_in_oil = |game: &crate::game::ClientGame<'_>| {
+            let player = game.common.player.as_ref().unwrap();
+            let trackers = player.fluids.interaction.trackers();
+            trackers
+                .iter()
+                .any(|t| t.fluid == FluidKind::Mod(oil) && t.eyes_inside)
+        };
+        assert!(eye_in_oil(game), "the sample survives lying down");
+        assert!(oil_quads(game).is_empty(), "asleep");
+        game.common.sleeping = None;
+        assert!(eye_in_oil(game));
+        assert_eq!(oil_quads(game).len(), 1, "awake again");
     });
 }
 
@@ -1325,6 +1347,31 @@ fn a_camera_in_a_mod_fluid_takes_its_fog_before_the_fog_hooks() {
             assert_eq!(*seen.lock().unwrap(), [(0.25, 2.0, [0.2, 0.4, 0.6, 1.0])]);
             // In the air above, the look changes nothing.
             assert_eq!(game.frame_fog(in_air, &sky, 0, [0.0; 3]), plain_air);
+            // Nor in water: its look stays vanilla's.
+            let water = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:water")
+                .unwrap();
+            game.world.set(0, 80, 0, water).unwrap();
+            let in_water = glam::DVec3::new(0.5, 80.5, 0.5);
+            let with_look = game.frame_fog(in_water, &sky, 0, [0.0; 3]);
+            // A look with an overlay alone changes no fog, even in oil.
+            game.client.gui.atlas.fluid_cameras =
+                Arc::new(sunrise_client::fluid_models::FluidCameras::resolve(
+                    &[(
+                        fluid,
+                        sunrise_mod_package::content::FluidCamera {
+                            overlay: Some("test:fluid/oil/camera".into()),
+                            ..Default::default()
+                        },
+                    )],
+                    |_| true,
+                ));
+            assert_eq!(game.frame_fog(in_oil, &sky, 0, [0.0; 3]), plain_oil);
+            game.client.gui.atlas.fluid_cameras = Default::default();
+            assert_eq!(game.frame_fog(in_water, &sky, 0, [0.0; 3]), with_look);
         },
     );
 }

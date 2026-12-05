@@ -245,7 +245,13 @@ impl crate::game::ClientGame<'_> {
             self.client.view.forwards
         };
         let at = [camera.x, camera.y, camera.z];
-        let fog_type = self.camera_fog_type(at);
+        // Only a look that changes the fog asks for the camera's fluid, from the raw state the
+        // fog type's own read of the camera's block keeps: no look, or overlays alone, read
+        // nothing more.
+        let sample = (self.client.title.0.is_none()
+            && self.client.gui.atlas.fluid_cameras.has_fog())
+        .then(|| sunrise_client::fog::CameraBlockSample::new(at));
+        let fog_type = self.camera_fog_type_sampled(at, sample.as_ref());
         let (rain, thunder) = self.weather_levels(self.common.clock.fraction() as f32);
         let title_fog = sunrise_client::fog::FogTables::default();
         let tables = if self.client.title.0.is_some() {
@@ -308,9 +314,9 @@ impl crate::game::ClientGame<'_> {
         if !self.client.settings.sunrise.fog {
             sunrise_client::fog::clear_distance_fog(&mut fog, &input);
         }
-        if self.client.title.0.is_none()
+        if let Some(sample) = &sample
             && let Some(look) = self
-                .camera_mod_fluid(at)
+                .camera_mod_fluid(at, sample)
                 .and_then(|fluid| self.client.gui.atlas.fluid_cameras.get(fluid))
         {
             look.apply_fog(&mut fog);
@@ -327,23 +333,28 @@ impl crate::game::ClientGame<'_> {
         fog
     }
     /// The mod fluid whose surface the camera at `camera` is below, as NeoForge's
-    /// `ClientHooks.getFogColor` and `onSetupFog` read it ([`sunrise_client::fog::mod_fluid_at`]):
-    /// none, reading no block, while no fluid has a camera look.
+    /// `ClientHooks.getFogColor` and `onSetupFog` read it
+    /// ([`sunrise_client::fog::camera_mod_fluid`]), from the camera block's raw state in
+    /// `sample`: water and lava read no other block.
     #[inline(always)]
-    fn camera_mod_fluid(&self, camera: [f64; 3]) -> Option<sunrise_world::fluid::ModFluid> {
-        let cameras = &self.client.gui.atlas.fluid_cameras;
-        if cameras.is_empty() {
-            return None;
-        }
+    fn camera_mod_fluid(
+        &self,
+        camera: [f64; 3],
+        sample: &sunrise_client::fog::CameraBlockSample,
+    ) -> Option<sunrise_world::fluid::ModFluid> {
         let (world, behaviours) = (&self.common.world, self.common.res.behaviours());
-        let fluid = |[x, y, z]: [i32; 3]| behaviours.fluid(world.block(x, y, z));
-        sunrise_client::fog::mod_fluid_at(camera, fluid)
+        sunrise_client::fog::camera_mod_fluid(
+            camera,
+            sample,
+            |[x, y, z]| world.block(x, y, z),
+            |state| behaviours.fluid(state),
+        )
     }
     /// The GUI atlas name of the overlay of the mod fluid the eye is in, from the player's
     /// tick-sampled eye fluid (`EntityFluidInteraction.update`'s eye test, which water's overlay
     /// reads too), drawn as water's overlay is (NeoForge's default
     /// `IClientFluidTypeExtensions.extractOverlay`). Only under `effects`' first-person gate,
-    /// the one water's overlay has.
+    /// the one water's overlay has, and while the camera entity is awake.
     #[inline(always)]
     fn eye_fluid_overlay(&self, p: &PlayerMotion, effects: &BlockScreenEffects) -> Option<&str> {
         let cameras = &self.client.gui.atlas.fluid_cameras;
@@ -356,7 +367,13 @@ impl crate::game::ClientGame<'_> {
             .trackers()
             .iter()
             .find_map(|t| t.fluid.mod_fluid().filter(|_| t.eyes_inside))?;
-        cameras.get(fluid)?.overlay.as_deref()
+        let overlay = cameras.get(fluid)?.overlay.as_deref()?;
+        // `LevelExtractor.extractPlayerState` and `ScreenEffectRenderer.submit` skip a sleeping
+        // camera entity, whose tick sample may still hold the fluid it lay down from.
+        let sleeping = self
+            .camera_subject()
+            .map_or(self.common.sleeping.is_some(), |c| c.is_sleeping);
+        (!sleeping).then_some(overlay)
     }
     fn native_fog_color_now(
         &self,

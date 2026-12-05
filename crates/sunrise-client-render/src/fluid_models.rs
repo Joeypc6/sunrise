@@ -222,6 +222,11 @@ pub struct ResolvedFluidCamera {
     pub fog: Option<(f32, f32)>,
 }
 impl ResolvedFluidCamera {
+    /// Whether the look changes the fog at all: a colour or distances.
+    #[inline(always)]
+    pub fn has_fog(&self) -> bool {
+        self.fog_color.is_some() || self.fog.is_some()
+    }
     /// `modifyFogColor` and `modifyFogRender` over `fog`: the look's colour at alpha 1, as
     /// NeoForge's `ClientHooks.getFogColor` sets the colour (`set(r, g, b, 1.0F)`) before it
     /// asks, and its environmental distances.
@@ -242,38 +247,47 @@ impl ResolvedFluidCamera {
 /// and a failed one keeps the old pair. Keyed by the fluid itself, so a frame looks one up with
 /// the fluid it read and no name.
 #[derive(Clone, Debug, Default)]
-pub struct FluidCameras(HashMap<ModFluid, ResolvedFluidCamera>);
+pub struct FluidCameras {
+    looks: HashMap<ModFluid, ResolvedFluidCamera>,
+    /// Whether any look changes the fog ([`ResolvedFluidCamera::has_fog`]).
+    fog: bool,
+}
 impl FluidCameras {
     /// Resolves `looks` against the overlay sprites the atlas packed (`packed`).
     pub fn resolve(looks: &[(ModFluid, FluidCamera)], packed: impl Fn(&str) -> bool) -> Self {
-        Self(
-            looks
-                .iter()
-                .map(|(fluid, camera)| {
-                    let overlay = camera
-                        .overlay
-                        .as_deref()
-                        .map(overlay_sprite)
-                        .filter(|sprite| packed(sprite));
-                    let resolved = ResolvedFluidCamera {
-                        overlay,
-                        fog_color: camera.fog_color,
-                        fog: camera.fog(),
-                    };
-                    (*fluid, resolved)
-                })
-                .collect(),
-        )
+        let looks: HashMap<_, _> = looks
+            .iter()
+            .map(|(fluid, camera)| {
+                let overlay = camera
+                    .overlay
+                    .as_deref()
+                    .map(overlay_sprite)
+                    .filter(|sprite| packed(sprite));
+                let resolved = ResolvedFluidCamera {
+                    overlay,
+                    fog_color: camera.fog_color,
+                    fog: camera.fog(),
+                };
+                (*fluid, resolved)
+            })
+            .collect();
+        let fog = looks.values().any(ResolvedFluidCamera::has_fog);
+        Self { looks, fog }
     }
     /// Whether no world fluid has a camera look: a frame then asks nothing.
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.looks.is_empty()
+    }
+    /// Whether any look changes the fog: without one, a frame's fog reads no fluid for them.
+    #[inline(always)]
+    pub fn has_fog(&self) -> bool {
+        self.fog
     }
     /// The look of the mod fluid `fluid`.
     #[inline(always)]
     pub fn get(&self, fluid: ModFluid) -> Option<&ResolvedFluidCamera> {
-        self.0.get(&fluid)
+        self.looks.get(&fluid)
     }
 }
 
@@ -686,8 +700,18 @@ mod tests {
             Some("sunrise/fluid_overlay/a:fluid/oil/camera")
         );
         assert_eq!(packed.get(tar_fluid), None);
+        assert!(packed.has_fog());
         let unpacked = FluidCameras::resolve(&looks, |_| false);
         assert_eq!(unpacked.get(oil_fluid).unwrap().overlay, None);
+        // A look with an overlay alone changes no fog.
+        let overlay_only = FluidCamera {
+            overlay: Some("a:fluid/oil/camera".into()),
+            ..FluidCamera::default()
+        };
+        let overlay_only = FluidCameras::resolve(&[(oil_fluid, overlay_only)], |_| true);
+        assert!(!overlay_only.get(oil_fluid).unwrap().has_fog());
+        assert!(!overlay_only.has_fog());
+        assert!(!FluidCameras::default().has_fog());
         // An alpha `setup_fog` never makes (it writes 1): the look's colour sets it to 1.
         let mut fog = crate::fog::FogData {
             color: [0.1, 0.2, 0.3, 0.75],

@@ -621,9 +621,10 @@ const FLUID_OVERLAY_TEXELS: u64 = 4096 * 2048;
 
 /// The overlay textures `cameras` name, each `assets/<namespace>/textures/<path>.png` of `root`
 /// decoded whole under [`crate::fluid_models::overlay_sprite`] with its `.mcmeta` sampling. One
-/// the root lacks, whose header is not a PNG's, that no atlas `max_atlas_size` texels a side
-/// holds (read from the header, before any pixel is decoded), or that can't be decoded is left
-/// out (and logged), so its look draws no overlay.
+/// the root lacks, that is no PNG, that no atlas `max_atlas_size` texels a side holds, or that
+/// would take the decoded texels past `texels_left`, is left out (and logged), so its look draws
+/// no overlay. The file is read once: the size checked is the one the decoder reads from those
+/// bytes, before it makes any pixel buffer, and each overlay kept spends the texels it holds.
 fn fluid_overlays<'a>(
     root: &ResourceSource,
     ids: impl Iterator<Item = &'a str>,
@@ -637,26 +638,10 @@ fn fluid_overlays<'a>(
         .filter_map(|id| {
             let (namespace, path) = id.split_once(':')?;
             let file = format!("assets/{namespace}/textures/{path}.png");
-            let Some((w, h)) = png_size(root, &file) else {
-                log::warn!("skipped fluid overlay {file}: no PNG header");
-                return None;
-            };
-            // `layout` places only images narrower than the atlas.
-            if w >= max_atlas_size || h >= max_atlas_size {
-                log::warn!(
-                    "skipped fluid overlay {file}: {w}x{h} does not fit an atlas of {max_atlas_size}"
-                );
-                return None;
-            }
-            let texels = u64::from(w) * u64::from(h);
-            if texels > texels_left {
-                log::warn!("skipped fluid overlay {file}: decoded texture budget exhausted");
-                return None;
-            }
-            let (w, h, pixels) = decode_resource(root, &file)
+            let (w, h, pixels) = fluid_overlay(root, &file, max_atlas_size, texels_left)
                 .map_err(|e| log::warn!("skipped fluid overlay {file}: {e}"))
                 .ok()?;
-            texels_left -= texels;
+            texels_left -= (pixels.len() / 4) as u64;
             let flags = root
                 .read_to_string(&format!("{file}.mcmeta"))
                 .ok()
@@ -667,6 +652,30 @@ fn fluid_overlays<'a>(
             ))
         })
         .collect()
+}
+
+/// One overlay `file` of `root`, read once and decoded only if the size its decoder reads fits
+/// an atlas `max_atlas_size` a side and `texels_left`.
+fn fluid_overlay(
+    root: &ResourceSource,
+    file: &str,
+    max_atlas_size: u32,
+    texels_left: u64,
+) -> Result<(u32, u32, Vec<u8>)> {
+    let bytes = root.read(file)?;
+    if png_bytes_size(&bytes).is_none() {
+        return Err("no PNG header".into());
+    }
+    decode_bytes_admitted(&bytes, MAX_IMAGE_BYTES, |w, h| {
+        // `layout` places only images narrower than the atlas.
+        if w >= max_atlas_size || h >= max_atlas_size {
+            return Err(format!("{w}x{h} does not fit an atlas of {max_atlas_size}").into());
+        }
+        if u64::from(w) * u64::from(h) > texels_left {
+            return Err("decoded texture budget exhausted".into());
+        }
+        Ok(())
+    })
 }
 
 /// Size of a tightly packed RGBA8 image. Reject a size outside Vec's address space
@@ -1089,6 +1098,59 @@ mod tests {
                 "sunrise/fluid_overlay/demo:second"
             ]
         );
+    }
+
+    /// #5433: an overlay's size and budget are checked on the bytes the decoder reads, before
+    /// it makes a pixel buffer: the gate sees the decoded image's own size, once, and a refusal
+    /// is its error, with nothing decoded; an admitted image decodes at that size.
+    #[test]
+    fn the_decode_gate_sees_the_size_of_the_bytes_it_decodes() {
+        let png = |w: u32, h: u32| {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&vec![7; (w * h * 4) as usize])
+                .unwrap();
+            bytes
+        };
+        let (small, large) = (png(2, 2), png(3, 2));
+        let mut seen = Vec::new();
+        let refused = decode_bytes_admitted(&large, MAX_IMAGE_BYTES, |w, h| {
+            seen.push((w, h));
+            Err("refused".into())
+        });
+        assert_eq!(refused.unwrap_err().to_string(), "refused");
+        assert_eq!(seen, [(3, 2)]);
+        let mut seen = Vec::new();
+        let (w, h, pixels) = decode_bytes_admitted(&small, MAX_IMAGE_BYTES, |w, h| {
+            seen.push((w, h));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, [(2, 2)]);
+        assert_eq!((w, h, pixels.len()), (2, 2, 16));
+        // Through the overlay loader: a budget of 5 texels admits the 2x2 and refuses the 3x2
+        // from the decoder's own read, the files replaced between loads included.
+        let dir = tempfile::tempdir().unwrap();
+        let textures = dir.path().join("assets/demo/textures");
+        std::fs::create_dir_all(&textures).unwrap();
+        let file = textures.join("swap.png");
+        let source = ResourceSource::directory(dir.path().to_path_buf());
+        let load = |budget| {
+            fluid_overlays(&source, ["demo:swap"].into_iter(), 16, budget)
+                .into_iter()
+                .map(|((_, w, h, pixels), _)| (w, h, pixels.len()))
+                .collect::<Vec<_>>()
+        };
+        std::fs::write(&file, &small).unwrap();
+        assert_eq!(load(5), [(2, 2, 16)]);
+        std::fs::write(&file, &large).unwrap();
+        assert!(load(5).is_empty());
+        assert_eq!(load(6), [(3, 2, 24)]);
     }
 
     #[test]

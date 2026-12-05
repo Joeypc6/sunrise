@@ -277,7 +277,7 @@ impl EntityFluidInteraction {
     /// reads a tick's sample without a world of fluids to sample.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_trackers_for_test(&mut self, trackers: Vec<FluidTracker>) {
-        self.trackers = trackers;
+        self.trackers = SmallCopyVec::Heap(trackers);
     }
     pub fn currents(&self) -> &[(FluidTagId, CurrentAccumulator)] {
         self.currents.as_slice()

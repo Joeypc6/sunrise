@@ -5259,14 +5259,19 @@ capabilities = ["registries"]
                 &br#"{"camera":{"fog_start":2.0,"fog_end":1.0}}"#[..],
                 distances,
             ),
-            // serde narrows 1e39 to an infinite f32.
-            (
-                &br#"{"camera":{"fog_start":0,"fog_end":1e39}}"#[..],
-                distances,
-            ),
         ] {
             assert_eq!(refused(body), format!("{file}: {why}"));
         }
+        // A distance past f32's range is refused: by serde_json where it checks the range
+        // (number out of range), or as the infinite f32 it narrows to otherwise; which one
+        // depends on the serde_json features the build unifies.
+        let huge = refused(br#"{"camera":{"fog_start":0,"fog_end":1e39}}"#);
+        let serde = format!("{file}: number out of range");
+        assert!(
+            huge == format!("{file}: {distances}")
+                || huge.split(" at line ").next() == Some(serde.as_str()),
+            "{huge}"
+        );
         // An unknown key is serde's refusal, at its place in the file.
         let unknown = refused(br#"{"camera":{"tint":1}}"#);
         let fields = "`overlay`, `fog_color`, `fog_start`, `fog_end`";
