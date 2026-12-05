@@ -181,6 +181,7 @@ paths = [
 cargo = [
   { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::remote_camera::tests::" },
   { package = "sunrise-sim", target = "lib", filter = "lan::" },
+  { package = "sunrise-gameplay-common", target = "lib", filter = "game::lan_actions::attack_checks::" },
   { package = "sunrise-protocol", target = "lib", filter = "" },
   { package = "sunrise-client", target = "lib", filter = "game::remote::" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::remote::" }, { package = "sunrise-gameplay-common", target = "lib", filter = "game::remote::" },
   { package = "sunrise-client", target = "lib", filter = "game::client_side::remote_client::" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::remote_client::" },
@@ -218,6 +219,7 @@ cargo = [
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::integrated::tests::" },
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::server_travel::" },
   { package = "sunrise-sim", target = "lib", filter = "save::" },
+  { package = "sunrise-sim", target = "lib", filter = "entity_nbt::" },
   { package = "sunrise-world", target = "lib", filter = "datafix::" },
   { package = "sunrise-world", target = "lib", filter = "region::" },
   { package = "sunrise-client-lib", target = "test:generation_saves", filter = "" },
@@ -244,6 +246,7 @@ paths = [
 ]
 cargo = [
   { package = "sunrise-sim", target = "lib", filter = "motion::" },
+  { package = "sunrise-sim", target = "lib", filter = "projectiles::" },
   { package = "sunrise-client", target = "lib", filter = "game::server_side::mounts::" }, { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::mounts::" },
   { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::fov::camera_tests::" },
 ]

@@ -1181,6 +1181,17 @@ pub const ENTITY_TEMPLATES: [&str; 10] = [
 /// own `base_damage`.
 pub const ARROW_TEMPLATE: &str = "minecraft:arrow";
 
+/// whether an entity type file declares `damage` at all, whatever its value
+/// (`0` and `-0.0` included): the decoded [`EntityType::damage`] defaults to 0.
+fn names_damage(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Declared {
+        #[serde(default)]
+        damage: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_slice::<Declared>(bytes).is_ok_and(|d| d.damage.is_some())
+}
+
 /// the [`ENTITY_TEMPLATES`] that are living mobs: a type copying one is a mob
 /// of its template's class (NeoForge's `EntityType.Builder.of(Zombie::new,
 /// ...)`), with its own default attributes (`EntityAttributeCreationEvent`).
@@ -2109,8 +2120,9 @@ impl Content {
             self.fluid_interactions.push(file);
         }
         for (kind, name) in types {
+            let bytes = reader.read(&name)?;
             let file: EntityType =
-                serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
+                serde_json::from_slice(&bytes).map_err(|e| format!("{name}: {e}"))?;
             file.sounds.validate(&kind)?;
             if !ENTITY_TEMPLATES.contains(&file.template.as_str()) {
                 return Err(format!(
@@ -2157,8 +2169,9 @@ impl Content {
                 });
             };
             if file.is_arrow() {
-                // an arrow's damage is its speed times `base_damage`.
-                if file.damage != 0.0 {
+                // an arrow's damage is its speed times `base_damage`: `damage`
+                // is refused as declared, even at the thrown types' default.
+                if names_damage(&bytes) {
                     return Err(format!(
                         "{name}: an arrow's damage is its base_damage (its template is {})",
                         file.template
@@ -4094,6 +4107,17 @@ capabilities = ["registries"]
             (
                 "arrow-damage",
                 arrow(r#", "item": "ruby:shaft", "damage": 2.0"#),
+                "an arrow's damage is its base_damage (its template is minecraft:arrow)".to_owned(),
+            ),
+            // Declared at all, even at the thrown types' default of zero.
+            (
+                "arrow-damage-zero",
+                arrow(r#", "item": "ruby:shaft", "damage": 0"#),
+                "an arrow's damage is its base_damage (its template is minecraft:arrow)".to_owned(),
+            ),
+            (
+                "arrow-damage-negative-zero",
+                arrow(r#", "item": "ruby:shaft", "damage": -0.0"#),
                 "an arrow's damage is its base_damage (its template is minecraft:arrow)".to_owned(),
             ),
             (

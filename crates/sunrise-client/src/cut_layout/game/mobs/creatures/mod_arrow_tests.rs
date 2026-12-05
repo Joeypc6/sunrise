@@ -53,14 +53,29 @@ fn tag_ammo(game: &mut ServerGame<'_>, ammo: &str) {
     game.server_items = Some(std::sync::Arc::new(items));
 }
 
+/// `ruby:dart` in the command registry's entity types, where the content root's
+/// `registries.json` lists a mod's types after vanilla's: `/summon`'s `ResourceArgument`
+/// takes only a registered type. [`with_game`]'s world has no content root.
+fn command_type_dart(game: &mut ServerGame<'_>) {
+    let reg = &mut game.ui.registries;
+    reg.entity_types.push("ruby:dart".into());
+    reg.entity_types.sort();
+    reg.entity_types.dedup();
+    if let Some(entry) = reg.by_registry.get_mut("minecraft:entity_type") {
+        entry.ids.clone_from(&reg.entity_types);
+    }
+}
+
 /// Runs `test` in a process of its own over [`with_game`]'s world (a stone floor at y 199,
 /// a still pig at 13.5 200 2.5), with the arrow type `ruby:dart` shot as `ruby:shaft`
-/// (base damage 3.5) and the shaft in `#minecraft:arrows` beside vanilla's three arrows.
+/// (base damage 3.5), registered for commands, and the shaft in `#minecraft:arrows` beside
+/// vanilla's three arrows.
 fn with_mod_arrow(test: &str, body: impl FnOnce(&mut ServerGame<'_>)) {
     sunrise_gameplay_common::game::in_own_process(&format!("{PREFIX}{test}"), || {
         register_dart("ruby:shaft");
         with_game(|game| {
             tag_ammo(game, "ruby:shaft");
+            command_type_dart(game);
             body(game);
         });
     });
@@ -71,8 +86,9 @@ fn mob_id(game: &ServerGame<'_>, uuid: [i32; 4]) -> u32 {
     game.entities
         .mobs
         .iter()
-        .find(|m| game.persist.uuid_of(m.id) == Some(uuid))
+        .find(|m| game.persist.uuid_of(m.core.id) == Some(uuid))
         .unwrap()
+        .core
         .id
 }
 
@@ -264,7 +280,7 @@ fn a_summoned_mod_arrow_flies_and_hits_with_its_own_base_damage() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| game.persist.uuid_of(m.id) == Some([114, 0, 0, 99]))
+                .find(|m| game.persist.uuid_of(m.core.id) == Some([114, 0, 0, 99]))
                 .unwrap();
             assert_eq!(pig.health, 3.0);
         },
@@ -289,7 +305,7 @@ fn a_mod_arrow_saves_and_loads_under_its_id_and_is_picked_up_as_its_item() {
             assert!(game.run_command(
                 "summon ruby:dart 2.5 200 2.5 {UUID:[I;114,0,0,7],NoGravity:1b,Motion:[0d,0d,0d],pickup:1b,inGround:1b}"
             ));
-            let id = only_projectile(game).id;
+            let id = only_projectile(game).core.id;
             let keys = HashSet::from([(0, 0)]);
             let (_, tag) = game.save_projectile(0, &keys).unwrap();
             assert_eq!(tag.get("id"), Some(&Tag::String("ruby:dart".into())));
@@ -304,7 +320,7 @@ fn a_mod_arrow_saves_and_loads_under_its_id_and_is_picked_up_as_its_item() {
             game.world.queue_entity_nbt((0, 0), vec![queued.clone()]);
             game.spawn_loaded_entities();
             let arrow = only_projectile(game);
-            assert_eq!(game.persist.uuid_of(arrow.id), Some(UUID));
+            assert_eq!(game.persist.uuid_of(arrow.core.id), Some(UUID));
             // Saved again, it is the compound it was loaded from, `data` included: the
             // loaded compound is found again under its own type.
             let (_, again) = game.save_projectile(0, &keys).unwrap();
@@ -347,7 +363,7 @@ fn a_mod_arrow_does_not_inherit_a_colocated_vanilla_arrows_data() {
             assert!(game.run_command(
                 "summon arrow 2.5 200 2.5 {UUID:[I;114,0,0,8],NoGravity:1b,Motion:[0d,0d,0d],inGround:1b}"
             ));
-            let id = only_projectile(game).id;
+            let id = only_projectile(game).core.id;
             let keys = HashSet::from([(0, 0)]);
             let (_, tag) = game.save_projectile(0, &keys).unwrap();
             assert!(game.kill_target(Target::Projectile(id)));
@@ -364,6 +380,106 @@ fn a_mod_arrow_does_not_inherit_a_colocated_vanilla_arrows_data() {
             assert_eq!(vanilla.get("data"), Some(&data));
             assert_eq!(custom.get("id"), Some(&Tag::String("ruby:dart".into())));
             assert_ne!(custom.get("data"), Some(&data));
+        },
+    );
+}
+
+/// Each loaded mod arrow keeps the compound it was loaded with under its own entity id. Two
+/// `ruby:dart` records at one point, with their own UUIDs and `data`, each save and read
+/// (`/data get`) their own `data`, and a loaded dart that has moved on still saves and reads
+/// its own. Before, the loaded compound was kept by type and position: the second record
+/// replaced the first, both saved its `data`, `/data` read none, and a dart that moved lost
+/// its own.
+#[test]
+#[ignore = "daily"]
+fn each_loaded_mod_arrow_keeps_its_own_compound_by_its_entity_id() {
+    with_mod_arrow(
+        "each_loaded_mod_arrow_keeps_its_own_compound_by_its_entity_id",
+        |game| {
+            assert!(game.run_command(
+                "summon ruby:dart 2.5 200 2.5 {UUID:[I;114,0,0,10],NoGravity:1b,Motion:[0d,0d,0d],inGround:1b}"
+            ));
+            let id = only_projectile(game).core.id;
+            let keys = HashSet::from([(0, 0)]);
+            let (_, tag) = game.save_projectile(0, &keys).unwrap();
+            assert!(game.kill_target(Target::Projectile(id)));
+            let which = |n: i8| Tag::compound([("which", Tag::Byte(n))]);
+            let record = |uuid: i32, n: i8| {
+                sunrise_sim::data_cmd::merged(
+                    &tag,
+                    &Tag::compound([
+                        ("UUID", Tag::IntArray(vec![114, 0, 0, uuid])),
+                        ("data", which(n)),
+                    ]),
+                )
+            };
+            game.world
+                .queue_entity_nbt((0, 0), vec![record(10, 1), record(11, 2)]);
+            game.spawn_loaded_entities();
+            assert_eq!(game.entities.projectiles.len(), 2);
+            let index_of = |game: &ServerGame<'_>, uuid: i32| {
+                game.entities
+                    .projectiles
+                    .iter()
+                    .position(|p| game.persist.uuid_of(p.core.id) == Some([114, 0, 0, uuid]))
+                    .unwrap()
+            };
+            // What the chunk save and `/data get` write as the dart's `data`.
+            let data_of = |game: &mut ServerGame<'_>, uuid: i32| {
+                let i = index_of(game, uuid);
+                let id = game.entities.projectiles[i].core.id;
+                let (_, saved) = game.save_projectile(i, &keys).unwrap();
+                let read = game.entity_nbt_in_level(Target::Projectile(id)).unwrap();
+                (saved.get("data").cloned(), read.get("data").cloned())
+            };
+            for (uuid, n) in [(10, 1), (11, 2)] {
+                assert_eq!(
+                    data_of(game, uuid),
+                    (Some(which(n)), Some(which(n))),
+                    "the dart loaded with UUID {uuid}"
+                );
+            }
+            let i = index_of(game, 10);
+            game.entities.projectiles.update(i, |p| {
+                p.core.position = Vec3::new(4.5, 200.0, 2.5);
+            });
+            assert_eq!(
+                data_of(game, 10),
+                (Some(which(1)), Some(which(1))),
+                "the dart that moved on"
+            );
+        },
+    );
+}
+
+/// A mod arrow is an `Arrow` whatever its pickup item: carrying a `minecraft:spectral_arrow`
+/// item, its hit deals its own damage (`ceil(2 * 3.5)` = 7 of the pig's 10) and gives the pig
+/// no Glowing, as `Arrow.doPostHurtEffects` reads only the item's potion contents. Before,
+/// the spectral item alone gave it `SpectralArrow.doPostHurtEffects`' Glowing.
+#[test]
+#[ignore = "daily"]
+fn a_mod_arrow_carrying_a_spectral_arrow_item_hits_without_glowing() {
+    with_mod_arrow(
+        "a_mod_arrow_carrying_a_spectral_arrow_item_hits_without_glowing",
+        |game| {
+            assert!(game.run_command(
+                "summon ruby:dart 11.5 200.5 2.5 {NoGravity:1b,Motion:[2d,0d,0d],item:{id:\"minecraft:spectral_arrow\",count:1}}"
+            ));
+            let arrow = only_projectile(game);
+            assert_eq!(arrow.entity_type(), "ruby:dart");
+            assert_eq!(
+                &*arrow.arrow.as_ref().unwrap().pickup_item.item,
+                "minecraft:spectral_arrow"
+            );
+            game.tick_projectiles().unwrap();
+            let pig = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| game.persist.uuid_of(m.core.id) == Some([114, 0, 0, 99]))
+                .unwrap();
+            assert_eq!(pig.health, 3.0);
+            assert!(!pig.is_currently_glowing());
         },
     );
 }
@@ -446,7 +562,7 @@ fn a_pillagers_crossbow_loads_and_shoots_mod_ammo_as_its_arrow_type() {
             let pillager = mob_id(game, PILLAGER);
             let crossbow = ItemStack::new("minecraft:crossbow", 1);
             for m in &mut game.entities.mobs {
-                if m.id == pillager {
+                if m.core.id == pillager {
                     m.extra.set_main_hand_stack(Some(crossbow.clone()));
                     m.extra.set_slot_stack(
                         sunrise_items::equipment::OFFHAND,
@@ -467,7 +583,7 @@ fn a_pillagers_crossbow_loads_and_shoots_mod_ammo_as_its_arrow_type() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pillager)
+                .find(|m| m.core.id == pillager)
                 .and_then(|m| m.extra.main_hand_stack().cloned())
                 .unwrap();
             let charged: Vec<_> = loaded
@@ -530,7 +646,10 @@ fn a_client_spawns_a_mod_arrow_as_an_arrow_of_its_type() {
                     sunrise_sim::projectiles::arrow_type("ruby:dart")
                 );
                 assert_eq!(p.entity_type(), "ruby:dart");
-                assert_eq!(p.arrow_texture(), "ruby:entity/projectiles/dart");
+                assert_eq!(
+                    p.arrow_texture(),
+                    sunrise_sim::projectiles::ArrowTexture::Custom("ruby:entity/projectiles/dart")
+                );
             });
         },
     );

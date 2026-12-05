@@ -22,17 +22,20 @@ pub fn arrow_attackable(tags: &UpdateTags, type_id: Option<i32>) -> bool {
     tag.is_none_or(|t| t.ids.contains(&type_id))
 }
 
-/// [`arrow_attackable`] for an entity of type `kind`, its synced id from `type_id`: None unless
-/// `kind` is an `AbstractArrow` (`projectiles::is_abstract_arrow`: an arrow, a spectral arrow,
-/// a trident or a content mod's arrow type). A content mod's type has its synced id
-/// after vanilla's (the content root's `registries.json`), so its tag decides as a vanilla
-/// arrow's does.
+/// `AbstractArrow.isAttackable` for an entity of type `kind`: None unless `kind` is an
+/// `AbstractArrow` (`projectiles::is_abstract_arrow`: an arrow, a spectral arrow, a trident or a
+/// content mod's arrow type), else what `attackable` answers, [`arrow_attackable`] over the
+/// synced tags. A content mod's type has its synced id after vanilla's (the content root's
+/// `registries.json`), so its tag decides as a vanilla arrow's does. `attackable` runs for an
+/// arrow only: any other target is excluded before the synced data is read.
 pub fn arrow_kind_attackable(
-    tags: &UpdateTags,
     kind: &str,
-    type_id: impl FnOnce(&str) -> Option<i32>,
+    attackable: impl FnOnce() -> Option<bool>,
 ) -> Option<bool> {
-    sunrise_sim::projectiles::is_abstract_arrow(kind).then(|| arrow_attackable(tags, type_id(kind)))
+    if !sunrise_sim::projectiles::is_abstract_arrow(kind) {
+        return None;
+    }
+    attackable()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -90,16 +93,33 @@ pub mod tests {
                 )]));
                 // The id the content root gives the type, after vanilla's.
                 let id = |kind: &str| (kind == "ruby:dart").then_some(150);
+                let sent = |ids: &'static [i32]| {
+                    move || Some(arrow_attackable(&tags(ids), id("ruby:dart")))
+                };
+                assert_eq!(arrow_kind_attackable("ruby:dart", sent(&[30])), Some(false));
                 assert_eq!(
-                    arrow_kind_attackable(&tags(&[30]), "ruby:dart", id),
-                    Some(false)
-                );
-                assert_eq!(
-                    arrow_kind_attackable(&tags(&[30, 150]), "ruby:dart", id),
+                    arrow_kind_attackable("ruby:dart", sent(&[30, 150])),
                     Some(true)
                 );
-                assert_eq!(arrow_kind_attackable(&tags(&[150]), "ruby:shaft", id), None);
+                assert_eq!(arrow_kind_attackable("ruby:shaft", sent(&[150])), None);
             },
+        );
+    }
+
+    /// `AbstractArrow.isAttackable` is asked of arrows only: a target of any other type is
+    /// excluded before the synced tags are read (a lock and a clone on the server).
+    #[cfg(test)]
+    #[test]
+    fn a_target_that_is_no_arrow_never_reads_the_synced_tags() {
+        for kind in ["minecraft:pig", "minecraft:player", "minecraft:snowball"] {
+            assert_eq!(
+                arrow_kind_attackable(kind, || panic!("{kind} read the synced tags")),
+                None
+            );
+        }
+        assert_eq!(
+            arrow_kind_attackable("minecraft:spectral_arrow", || Some(false)),
+            Some(false)
         );
     }
 

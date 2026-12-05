@@ -215,6 +215,14 @@ pub struct ArrowType {
     /// `<mod id>:entity/projectiles/<path>`.
     pub texture: &'static str,
 }
+/// the entity atlas sprite an arrow is drawn with ([`Projectile::arrow_texture`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrowTexture {
+    /// vanilla's arrow renderers' own: a pack without it draws no arrow.
+    Stock(&'static str),
+    /// a content mod's arrow type's: a pack without it draws the missing sprite.
+    Custom(&'static str),
+}
 /// `AbstractArrow.ARROW_BASE_DAMAGE`: the base damage an arrow starts with.
 pub const ARROW_BASE_DAMAGE: f64 = 2.0;
 /// whether entity type `kind` is an `AbstractArrow`: vanilla's arrow, spectral
@@ -223,7 +231,7 @@ pub fn is_abstract_arrow(kind: &str) -> bool {
     matches!(
         kind,
         "minecraft:arrow" | "minecraft:spectral_arrow" | "minecraft:trident"
-    ) || arrow_type(kind).is_some()
+    ) || (!arrow_types().is_empty() && arrow_type(kind).is_some())
 }
 /// the arrow types content mods declare, in registry order.
 static ARROW_TYPES: std::sync::OnceLock<Vec<ArrowType>> = std::sync::OnceLock::new();
@@ -255,6 +263,7 @@ pub fn register_arrow_types(types: impl IntoIterator<Item = (String, String, f64
     ARROW_TYPES.set(types.collect()).is_ok()
 }
 /// the content mods' arrow types, in registry order.
+#[inline]
 pub fn arrow_types() -> &'static [ArrowType] {
     ARROW_TYPES.get().map_or(&[], Vec::as_slice)
 }
@@ -1220,42 +1229,57 @@ impl Projectile {
     /// arrow's pickup item, or the glowing effect a dispenser shoots with.
     /// A content mod's arrow type is never one: its entity type is its own.
     pub fn is_spectral_arrow(&self) -> bool {
+        // Only an arrow that carries one asks for a mod type: a stock arrow's
+        // tick and draw test what they tested before content arrows.
+        self.carries_spectral() && self.mod_arrow_type().is_none()
+    }
+    /// An arrow loaded as a spectral arrow, or carrying a spectral arrow or
+    /// the glowing effect a dispenser shoots with: a `SpectralArrow` unless
+    /// it is a content mod's arrow type.
+    #[inline]
+    fn carries_spectral(&self) -> bool {
         let ProjectileKind::Arrow { effect, .. } = &self.kind else {
             return false;
         };
-        if self.arrow.as_ref().is_some_and(|a| a.mod_type.is_some()) {
-            return false;
-        }
         effect.is_some_and(|(id, _)| id == "minecraft:glowing")
             || self
                 .arrow
                 .as_ref()
-                .is_some_and(|a| a.entity_type() == "minecraft:spectral_arrow")
+                .is_some_and(|a| a.spectral || &*a.pickup_item.item == "minecraft:spectral_arrow")
+    }
+    /// its content mod arrow type; none for vanilla's arrows and every other
+    /// projectile.
+    #[inline]
+    pub fn mod_arrow_type(&self) -> Option<&'static ArrowType> {
+        self.arrow.as_ref().and_then(|a| a.mod_type)
     }
     /// Its entity type id (`minecraft:spectral_arrow` for a spectral arrow,
     /// a content mod's arrow type's id, else its kind's id).
     pub fn entity_type(&self) -> &'static str {
-        if self.is_spectral_arrow() {
+        if !matches!(self.kind, ProjectileKind::Arrow { .. }) {
+            self.kind.id()
+        } else if let Some(t) = self.mod_arrow_type() {
+            t.id
+        } else if self.carries_spectral() {
             "minecraft:spectral_arrow"
-        } else if let (ProjectileKind::Arrow { .. }, Some(a)) = (&self.kind, &self.arrow) {
-            a.entity_type()
         } else {
             self.kind.id()
         }
     }
     /// the entity atlas sprite the arrow renderer draws it with: a content
     /// mod's arrow type's own (`ArrowRenderer.getTextureLocation`,
-    /// `<id>:textures/entity/projectiles/<path>.png`), `SpectralArrowRenderer`'s,
-    /// `TippableArrowRenderer`'s for a `getColor() > 0`, else the plain arrow's.
-    pub fn arrow_texture(&self) -> &'static str {
-        if let Some(t) = self.arrow.as_ref().and_then(|a| a.mod_type) {
-            t.texture
-        } else if self.is_spectral_arrow() {
-            "entity/projectiles/arrow_spectral"
+    /// `<id>:textures/entity/projectiles/<path>.png`), else vanilla's:
+    /// `SpectralArrowRenderer`'s, `TippableArrowRenderer`'s for a
+    /// `getColor() > 0`, or the plain arrow's.
+    pub fn arrow_texture(&self) -> ArrowTexture {
+        if let Some(t) = self.mod_arrow_type() {
+            ArrowTexture::Custom(t.texture)
+        } else if self.carries_spectral() {
+            ArrowTexture::Stock("entity/projectiles/arrow_spectral")
         } else if self.arrow.as_ref().is_some_and(|a| a.effect_color > 0) {
-            "entity/projectiles/arrow_tipped"
+            ArrowTexture::Stock("entity/projectiles/arrow_tipped")
         } else {
-            "entity/projectiles/arrow"
+            ArrowTexture::Stock("entity/projectiles/arrow")
         }
     }
     /// `ArrowItem.createArrow` for `item`: the arrow carries it as its pickup
@@ -4185,13 +4209,34 @@ mod tests {
         assert!(plain.arrow.as_ref().unwrap().mod_type.is_none());
         assert!(is_abstract_arrow("ruby:dart") && is_abstract_arrow("minecraft:arrow"));
         assert!(!is_abstract_arrow("ruby:shaft") && !is_abstract_arrow("minecraft:snowball"));
-        assert_eq!(shot.arrow_texture(), "ruby:entity/projectiles/dart");
-        assert_eq!(plain.arrow_texture(), "entity/projectiles/arrow");
+        assert_eq!(
+            shot.arrow_texture(),
+            ArrowTexture::Custom("ruby:entity/projectiles/dart")
+        );
+        assert_eq!(
+            plain.arrow_texture(),
+            ArrowTexture::Stock("entity/projectiles/arrow")
+        );
         let mut spectral = arrow();
         spectral.set_arrow_item(&crate::items::ItemStack::new("minecraft:spectral_arrow", 1));
+        assert!(spectral.is_spectral_arrow());
+        assert_eq!(spectral.entity_type(), "minecraft:spectral_arrow");
         assert_eq!(
             spectral.arrow_texture(),
-            "entity/projectiles/arrow_spectral"
+            ArrowTexture::Stock("entity/projectiles/arrow_spectral")
+        );
+        // A dart carrying a spectral arrow and the glowing effect stays a dart.
+        let mut glowing = shot.clone();
+        glowing.arrow.as_mut().unwrap().pickup_item =
+            crate::items::ItemStack::new("minecraft:spectral_arrow", 1);
+        if let ProjectileKind::Arrow { effect, .. } = &mut glowing.kind {
+            *effect = Some(("minecraft:glowing", 200));
+        }
+        assert!(!glowing.is_spectral_arrow());
+        assert_eq!(glowing.entity_type(), "ruby:dart");
+        assert_eq!(
+            glowing.arrow_texture(),
+            ArrowTexture::Custom("ruby:entity/projectiles/dart")
         );
     }
 

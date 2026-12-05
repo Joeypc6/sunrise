@@ -992,8 +992,9 @@ mod keeps the saved ones as they are, frozen in place. A dispenser does not thro
 
 An arrow type copies vanilla's `Arrow`. Its `item` is one of the mod's own items (one type per item): the ammo that
 shoots it, as a mod's `ArrowItem` makes its own arrow in `createArrow`, and what picking it up gives. `base_damage`
-(vanilla's 2.0 by default) is its `AbstractArrow.baseDamage`, which its speed multiplies on a hit (a negative one deals
-nothing, as `onHitEntity` clamps the damage to 0); `damage` is the thrown types' and is refused:
+(vanilla's 2.0 by default) is its `AbstractArrow.baseDamage`, which its speed multiplies on a hit. `onHitEntity` rounds
+that product up after clamping it to `0..=i32::MAX`, then a critical arrow adds its random bonus, so a negative base
+damage deals 0, or at most 1 on a critical hit. `damage` is the thrown types' field and is refused, even as 0:
 
 ```json
 { "template": "minecraft:arrow", "item": "ruby:flint_dart", "base_damage": 3.0 }
