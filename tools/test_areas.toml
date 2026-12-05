@@ -118,7 +118,7 @@ cargo = [
   { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::remote_mob_use::tests::pet_collar_client_outcome_matches_vanilla_pass_consume_and_swing" },
   { package = "sunrise-sim", target = "lib", filter = "mobs::" },
   { package = "sunrise-client", target = "lib", filter = "game::creatures::" }, { package = "sunrise-gameplay", target = "lib", filter = "game::creatures::" }, { package = "sunrise-gameplay-common", target = "lib", filter = "game::creatures::" },
-  { package = "sunrise-client", target = "lib", filter = "game::client_side::creatures_client::" },
+  { package = "sunrise-client", target = "lib", filter = "game::client_side::creatures_client::" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::creatures_client::" },
   { package = "sunrise-client", target = "lib", filter = "game::server_side::creatures_server::" }, { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::creatures_server::" },
   { package = "sunrise-client", target = "lib", filter = "game::server_side::natural_spawning::" }, { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::natural_spawning::" },
   { package = "sunrise-client", target = "lib", filter = "game::server_side::stats::phantom_spawn_tests" },
