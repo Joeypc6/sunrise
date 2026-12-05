@@ -477,11 +477,14 @@ pub type PreviewBlocks = HashMap<BlockPos, BlockStateId>;
 /// `IBlockExtension.canSustainPlant`'s question: whether the soil `ground` at `ground_pos`
 /// holds the plant `plant` on its `facing` side. `facing` is the soil's face the plant is
 /// on: `Up` for a plant standing on it, the side of the log for a cocoa pod, `Down` for a
-/// hanging mangrove propagule.
-// exhaustive: the four inputs NeoForge passes; a new one is a new question.
+/// hanging mangrove propagule. `plant_pos` is where the plant itself is, which a chorus
+/// plant's shape update, a crop's growth probes and a chorus flower's stalk probe don't pass
+/// to the soil; only the engine's re-entry guard reads it.
+// exhaustive: NeoForge's four inputs and the plant's position; a new one is a new question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoilQuery {
     pub plant: BlockStateId,
+    pub plant_pos: BlockPos,
     pub ground: BlockStateId,
     pub ground_pos: BlockPos,
     pub facing: Direction,
@@ -969,9 +972,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     ) -> bool {
         false
     }
-    /// Whether a part may answer `IBlockExtension.canSustainPlant`: asked once per
-    /// `CropBlock.getGrowthSpeed`, so with none the speed reads only the tag.
-    /// The default is false.
+    /// Whether a part may answer `IBlockExtension.canSustainPlant`: asked before the reads
+    /// only the soil needs (a crop's and a pitcher crop's own survival rule, once per
+    /// `CropBlock.getGrowthSpeed`), so with none those keep vanilla's reads. A level that
+    /// answers `before_can_sustain_plant` must return true here. The default is false.
     fn asks_can_sustain_plant(&self) -> bool {
         false
     }

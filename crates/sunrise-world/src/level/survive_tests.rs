@@ -59,6 +59,9 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
             }
             false
         }
+        fn asks_can_sustain_plant(&self) -> bool {
+            true
+        }
         fn before_may_place_on(
             &self,
             _: &Ticks,
@@ -209,6 +212,9 @@ fn piston_settlement_keeps_a_plant_with_an_inert_support_part() {
         ) -> bool {
             self.on_soil && query.plant == self.plant && query.ground == self.soil
         }
+        fn asks_can_sustain_plant(&self) -> bool {
+            true
+        }
         fn before_may_place_on(
             &self,
             _: &Ticks,
@@ -266,17 +272,21 @@ fn piston_settlement_keeps_a_plant_with_an_inert_support_part() {
 
 /// A level whose soils answer `canSustainPlant` by block, recording every question: the
 /// plant, the soil, the soil's position and its face towards the plant. A soil in `inert`
-/// gives the disabled-owner inert signal instead of an answer.
+/// gives the disabled-owner inert signal instead of an answer. `listening` is whether a soil
+/// Part is subscribed, and `reads` counts block reads.
 struct Soils {
     inner: TestLevel,
     b: &'static Behaviours,
     answers: Vec<(BlockId, bool)>,
     inert: Vec<BlockId>,
     asked: std::cell::RefCell<Vec<(BlockId, BlockId, BlockPos, Direction)>>,
+    listening: bool,
+    reads: std::cell::Cell<usize>,
 }
 impl BlockEntityNeighbors for Soils {}
 impl LevelAccess for Soils {
     fn block_state(&self, pos: BlockPos) -> BlockStateId {
+        self.reads.set(self.reads.get() + 1);
         self.inner.block_state(pos)
     }
     fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
@@ -323,7 +333,7 @@ impl LevelAccess for Soils {
         false
     }
     fn asks_can_sustain_plant(&self) -> bool {
-        true
+        self.listening
     }
 }
 
@@ -340,6 +350,8 @@ fn soils(f: &'static super::tests::Fixture) -> (Soils, Ticks) {
         answers: Vec::new(),
         inert: Vec::new(),
         asked: std::cell::RefCell::new(Vec::new()),
+        listening: true,
+        reads: std::cell::Cell::new(0),
     };
     (level, ticks)
 }
@@ -479,6 +491,43 @@ fn a_soil_that_says_yes_keeps_wheat_and_a_pitcher_crop_in_the_dark() {
         assert!(!b.can_survive(&mut level, &mut ticks, pos, crop));
         level.inner.sky_light = None;
         assert!(!b.can_survive(&mut level, &mut ticks, pos, crop));
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_crop_reads_its_ground_for_the_soil_only_when_a_soil_part_listens() {
+    let f = fixture();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let farmland = state("minecraft:farmland");
+    let (mut level, mut ticks) = soils(f);
+    let pos = BlockPos::new(1, 2, 1);
+    level.set_raw(BlockPos::new(1, 1, 1), farmland);
+    for name in ["minecraft:wheat", "minecraft:pitcher_crop"] {
+        let crop = state(name);
+        level.listening = false;
+        level.inner.sky_light = Some(0);
+        level.reads.set(0);
+        assert!(!b.can_survive(&mut level, &mut ticks, pos, crop));
+        assert_eq!(
+            level.reads.get(),
+            0,
+            "{name}: in the dark only the light is read"
+        );
+        level.inner.sky_light = None;
+        level.reads.set(0);
+        assert!(b.can_survive(&mut level, &mut ticks, pos, crop));
+        assert_eq!(
+            level.reads.get(),
+            1,
+            "{name}: in light the ground is read once"
+        );
+        // A listening soil is asked by the crop's own rule and again by its vegetation rule.
+        level.listening = true;
+        level.asked.borrow_mut().clear();
+        assert!(b.can_survive(&mut level, &mut ticks, pos, crop));
+        assert_eq!(level.asked.borrow().len(), 2, "{name}");
     }
 }
 

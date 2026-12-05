@@ -1,6 +1,7 @@
 # #7250: a soil's can_sustain_plant answer in every plant rule that reads its ground, over the prepared block data.
 sunrise-world level::survive_tests::a_chorus_plant_joins_down_to_a_soil_that_says_yes lib daily resources
 sunrise-world level::survive_tests::a_cocoa_pod_asks_the_log_it_hangs_on_for_its_face lib daily resources
+sunrise-world level::survive_tests::a_crop_reads_its_ground_for_the_soil_only_when_a_soil_part_listens lib daily resources
 sunrise-world level::survive_tests::a_sea_pickle_asks_only_its_own_may_place_on lib daily resources
 sunrise-world level::survive_tests::a_soil_that_says_yes_keeps_wheat_and_a_pitcher_crop_in_the_dark lib daily resources
 sunrise-world level::survive_tests::a_soils_answer_decides_a_big_dripleaf_and_a_hanging_mangrove_propagule lib daily resources

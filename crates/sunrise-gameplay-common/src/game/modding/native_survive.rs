@@ -376,6 +376,10 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
         );
         inert
     }
+    #[inline]
+    fn asks_can_sustain_plant(&self) -> bool {
+        mod_api::__private::has_part_hook(mod_api::HookId::CanSustainPlant)
+    }
     fn before_may_place_on(
         &self,
         _ticks: &Ticks,

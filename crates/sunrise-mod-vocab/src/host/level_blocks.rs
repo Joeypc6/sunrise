@@ -18,11 +18,13 @@ pub trait LevelBlocksBackend {
     /// Side: both.
     /// Whether the supplied candidate state can survive at `pos` (`BlockState.canSurvive`),
     /// evaluated with the level's normal block rules and survival Parts. `state` need not be placed
-    /// there. A plant checks the soil's `can_sustain_plant` Part before its own rule (vegetation's
-    /// `may_place_on` Part). This does not run placement, obstruction, permission, or
-    /// `must_survive` checks. On a client, this is a prediction from its loaded local level. On a
+    /// there. A plant asks the soil's `can_sustain_plant` Part where NeoForge does, before its own
+    /// rule (vegetation's `may_place_on` Part): the soil's `Some` decides, except that a
+    /// mushroom's light override tag wins and a dark pitcher crop's lower half needs `Some(true)`.
+    /// This does not run placement, obstruction, permission, or `must_survive` checks. On a
+    /// client, this is a prediction from its loaded local level, with the client's Parts. On a
     /// server, this reads any open level named by the handle, including one that is parked while
-    /// another dimension is in play. On a client, it predicts only from its loaded local level.
+    /// another dimension is in play.
     /// `pos` must be in bounds and loaded; unknown states, unavailable hosts or phases, and
     /// recursive queries return `Err(LevelReadError::Unavailable)`. A dead handle returns
     /// `Err(LevelReadError::Stale)`. It reads without loading, placing, scheduling ticks, or

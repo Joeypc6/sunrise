@@ -38,8 +38,10 @@ dispatch order: the first explicit `Some(true)` or `Some(false)` wins, and `None
 part. The block's survival rule runs only when every part defers. Each plant rule NeoForge asks it
 from asks the soil's `can_sustain_plant` hook first (vegetation before the plant's `may_place_on`
 hook); its `facing` is the soil's face the plant is on, `Up` except for cocoa and hanging mangrove
-propagules. `can_survive` answers only survival: it does not run `must_survive`, placement-context,
-obstruction, or permission checks. A client reads its
+propagules. The soil's `Some` decides, except that a mushroom's light override tag wins and a
+pitcher crop's lower half in low light needs `Some(true)`; a crop or lit pitcher crop asks again from
+its inherited vegetation rule. `can_survive` answers only survival: it does not run `must_survive`,
+placement-context, obstruction, or permission checks. A client reads its
 loaded copy as a prediction. The destination must be in bounds and loaded. `Ok(false)` means the
 read succeeded and the state failed the survival check; an unavailable read returns
 `Err(LevelReadError)` instead.

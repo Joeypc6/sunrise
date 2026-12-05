@@ -876,7 +876,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let state = self.state(at);
                 // NeoForge asks the soil whether it holds the crop before the tag.
                 let sustains = asks_soil
-                    .then(|| self.soil_answer(crop, state, at, Direction::Up))
+                    .then(|| self.soil_answer(crop, pos, state, at, Direction::Up))
                     .flatten()
                     .unwrap_or_else(|| b.in_set(state, &b.tags.grows_crops));
                 if sustains {
@@ -1511,7 +1511,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let mut pillar_on_support = false;
         let below_state = self.below_state(pos);
         // NeoForge asks the soil first, under the flower and under its stalk.
-        if let Some(sustains) = self.soil_answer(state, below_state, below(pos), Direction::Up) {
+        if let Some(sustains) = self.soil_answer(state, pos, below_state, below(pos), Direction::Up)
+        {
             grow_up = sustains;
         } else if b.in_set(below_state, &b.tags.supports_chorus_flower) {
             grow_up = true;
@@ -1522,7 +1523,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let test = self.state(test_pos);
                 if !b.is_block(test, plant) {
                     pillar_on_support = self
-                        .soil_answer(state, test, test_pos, Direction::Up)
+                        .soil_answer(state, pos, test, test_pos, Direction::Up)
                         .unwrap_or_else(|| b.in_set(test, &b.tags.supports_chorus_flower));
                     break;
                 }

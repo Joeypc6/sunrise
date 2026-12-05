@@ -638,7 +638,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let below_state = self.below_state(pos);
                 // NeoForge's `BambooStalkBlock.getStateForPlacement` asks the soil first.
                 let sustains = self
-                    .soil_answer(default, below_state, below(pos), Direction::Up)
+                    .soil_answer(default, pos, below_state, below(pos), Direction::Up)
                     .unwrap_or_else(|| b.in_set(below_state, &t.supports_bamboo));
                 if !sustains {
                     None
@@ -1567,9 +1567,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             let neighbour = self.rel_state(pos, direction);
             let mut connect = b.is_block(neighbour, block) || b.is_block(neighbour, flower);
             if direction == Direction::Down {
-                // NeoForge asks the soil before the block tests, and only its yes adds the
-                // connection; a refusal leaves the tag's answer.
-                let sustains = self.soil_answer(state, neighbour, below(pos), Direction::Up);
+                // Only the soil's yes adds the connection; a refusal leaves the tag's answer.
+                let sustains = self.soil_answer(state, pos, neighbour, below(pos), Direction::Up);
                 connect = connect
                     || b.in_set(neighbour, &b.tags.supports_chorus_plant)
                     || sustains == Some(true);

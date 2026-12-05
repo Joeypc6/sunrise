@@ -7,6 +7,7 @@ impl LevelView<'_> {
     /// `Some(false)` refuses it, and left `None` the plant's own rule answers.
     /// Answer only for your own soil. The level is read-only. Asked on both sides:
     /// a client asks it from its placement prediction and its own shape updates.
+    /// The re-entry guard keys on `query.plant_pos`, which Parts don't see.
     #[inline(always)]
     pub(in crate::game) fn native_can_sustain_plant(
         &self,
@@ -17,27 +18,17 @@ impl LevelView<'_> {
     ) {
         let sunrise_world::level::SoilQuery {
             plant: state,
+            plant_pos,
             ground,
             ground_pos,
             facing,
         } = query;
-        // The dispatch's own listener check, before the guard: with no soil Part the
-        // survival rules that ask this pay one load.
+        // Checked before the guard, so survival rules pay one load when no soil Part listens.
         if !mod_api::__private::has_part_hook(mod_api::HookId::CanSustainPlant) {
             return;
         }
-        let [x, y, z] = facing.normal();
-        let pos = BlockPos::new(
-            ground_pos.x.saturating_add(x),
-            ground_pos.y.saturating_add(y),
-            ground_pos.z.saturating_add(z),
-        );
-        let Some(_active) = super::survival_query_guard::enter_part(
-            self.world,
-            pos,
-            state,
-            super::survival_query_guard::PartHook::CanSustainPlant,
-        ) else {
+        let Some(_active) = super::survival_query_guard::enter_part(self.world, plant_pos, state)
+        else {
             return;
         };
         self.fire_can_sustain_plant(

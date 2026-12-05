@@ -573,6 +573,10 @@ impl sunrise_world::level::LevelAccess for DryLevel<'_> {
             )
     }
     #[inline]
+    fn asks_can_sustain_plant(&self) -> bool {
+        self.asks_mods && self.base.asks_can_sustain_plant()
+    }
+    #[inline]
     fn before_may_place_on(
         &self,
         ticks: &sunrise_world::level::Ticks,

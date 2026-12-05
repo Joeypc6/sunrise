@@ -77,7 +77,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
             Class::BambooSapling | Class::BambooStalk => {
                 let below_state = self.below_state(pos);
-                self.soil_decision(state, below_state, below(pos), Direction::Up)
+                self.soil_decision(state, pos, below_state, below(pos), Direction::Up)
                     .unwrap_or_else(|| b.in_set(below_state, &t.supports_bamboo))
             }
             Class::Banner | Class::Cake | Class::CandleCake | Class::StandingSign => {
@@ -101,7 +101,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             Class::BigDripleaf => {
                 let below_pos = below(pos);
                 let below = self.state(below_pos);
-                if let Some(sustains) = self.soil_decision(state, below, below_pos, Direction::Up) {
+                if let Some(sustains) =
+                    self.soil_decision(state, pos, below, below_pos, Direction::Up)
+                {
                     return Some(sustains);
                 }
                 b.is_block(below, block)
@@ -129,7 +131,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 }
                 let below_pos = below(pos);
                 let below = self.state(below_pos);
-                if let Some(sustains) = self.soil_decision(state, below, below_pos, Direction::Up) {
+                if let Some(sustains) =
+                    self.soil_decision(state, pos, below, below_pos, Direction::Up)
+                {
                     return Some(sustains);
                 }
                 (b.is_block(below, block) || b.in_set(below, &t.supports_cactus))
@@ -142,7 +146,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             Class::ChorusFlower => {
                 let below_pos = below(pos);
                 let below = self.state(below_pos);
-                if let Some(sustains) = self.soil_decision(state, below, below_pos, Direction::Up) {
+                if let Some(sustains) =
+                    self.soil_decision(state, pos, below, below_pos, Direction::Up)
+                {
                     return Some(sustains);
                 }
                 if b.is_block(below, n.chorus_plant) || b.in_set(below, &t.supports_chorus_flower) {
@@ -181,7 +187,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     }
                 }
                 if let Some(sustains) =
-                    self.soil_decision(state, below_state, below(pos), Direction::Up)
+                    self.soil_decision(state, pos, below_state, below(pos), Direction::Up)
                 {
                     return Some(sustains);
                 }
@@ -192,15 +198,12 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let facing = b.facing(state);
                 let log_pos = rel(pos, facing);
                 let log = self.state(log_pos);
-                self.soil_decision(state, log, log_pos, facing.opposite())
+                self.soil_decision(state, pos, log, log_pos, facing.opposite())
                     .unwrap_or_else(|| b.in_set(log, &t.supports_cocoa))
             }
             Class::Crop => {
                 // NeoForge's `CropBlock.canSurvive`: the soil's answer comes before the light.
-                let below_pos = below(pos);
-                if let Some(sustains) =
-                    self.soil_decision(state, self.state(below_pos), below_pos, Direction::Up)
-                {
+                if let Some(sustains) = self.crop_soil_decision(state, pos) {
                     return Some(sustains);
                 }
                 self.raw_brightness(pos, 0) >= 8 && self.can_survive_at(depth + 1, state, pos)
@@ -244,11 +247,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             Class::PitcherCrop => {
                 let lower =
                     b.is_block(state, n.pitcher_crop) && b.table.text(state, p.half) == "lower";
-                // NeoForge's `PitcherCropBlock.canSurvive` asks the soil first; only a soil
-                // that says yes keeps the lower half in low light.
-                let below_pos = below(pos);
-                let sustains =
-                    self.soil_decision(state, self.state(below_pos), below_pos, Direction::Up);
+                // `PitcherCropBlock.canSurvive`: only a soil's yes keeps a dark lower half.
+                let sustains = self.crop_soil_decision(state, pos);
                 if lower && self.raw_brightness(pos, 0) < 8 {
                     sustains == Some(true)
                 } else {
@@ -306,7 +306,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     // A hanging propagule asks the block above it, for that block's face down.
                     let above_pos = above(pos);
                     let above = self.state(above_pos);
-                    self.soil_decision(state, above, above_pos, Direction::Down)
+                    self.soil_decision(state, pos, above, above_pos, Direction::Down)
                         .unwrap_or_else(|| b.in_set(above, &t.supports_hanging_mangrove_propagule))
                 } else {
                     self.can_survive_at(depth + 1, state, pos)
@@ -333,11 +333,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 any
             }
             Class::Mushroom => {
-                // NeoForge's `MushroomBlock.canSurvive` asks the soil before the light
-                // override tag, and the plant's own `mayPlaceOn` only when it has no answer.
+                // `MushroomBlock.canSurvive` asks the soil first, but the light override tag wins.
                 let below_pos = below(pos);
                 let below_state = self.state(below_pos);
-                let sustains = self.soil_decision(state, below_state, below_pos, Direction::Up);
+                let sustains =
+                    self.soil_decision(state, pos, below_state, below_pos, Direction::Up);
                 if b.in_set(below_state, &t.overrides_mushroom_light_requirement) {
                     true
                 } else if let Some(sustains) = sustains {
@@ -398,7 +398,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     return Some(true);
                 }
                 if let Some(sustains) =
-                    self.soil_decision(state, below_state, below(pos), Direction::Up)
+                    self.soil_decision(state, pos, below_state, below(pos), Direction::Up)
                 {
                     return Some(sustains);
                 }
@@ -438,38 +438,51 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
 
     /// `IBlockExtension.canSustainPlant` in a survival rule: the soil `ground` at
-    /// `ground_pos` asked whether it holds the plant `state` on its `facing` side (`Up` for
-    /// a plant standing on it). `Some` decides, before the plant's own rule; `None` leaves
-    /// the plant's rule to answer. A disabled owner's inert soil rule keeps a plant that is
-    /// already there.
+    /// `ground_pos` asked whether it holds the plant `state` at `pos` on its `facing` side
+    /// (`Up` for a plant standing on it). `Some` decides, before the plant's own rule; `None`
+    /// leaves the plant's rule to answer. A disabled owner's inert soil rule keeps a plant
+    /// that is already there.
     #[inline(always)]
     pub(crate) fn soil_decision(
         &self,
         state: BlockStateId,
+        pos: BlockPos,
         ground: BlockStateId,
         ground_pos: BlockPos,
         facing: Direction,
     ) -> Option<bool> {
         let mut sustains = None;
-        if self.ask_soil(state, ground, ground_pos, facing, &mut sustains) {
-            return Some(self.retains_block(state, rel(ground_pos, facing)));
+        if self.ask_soil(state, pos, ground, ground_pos, facing, &mut sustains) {
+            return Some(self.retains_block(state, pos));
         }
         sustains
     }
 
+    /// The soil's decision for a crop at `pos`, reading the ground only when a soil Part listens.
+    #[inline(always)]
+    fn crop_soil_decision(&self, state: BlockStateId, pos: BlockPos) -> Option<bool> {
+        if !self.level.asks_can_sustain_plant() {
+            return None;
+        }
+        let below_pos = below(pos);
+        self.soil_decision(state, pos, self.state(below_pos), below_pos, Direction::Up)
+    }
+
     /// `IBlockExtension.canSustainPlant` outside a survival rule (placement, growth and
-    /// connections): the soil's answer, or `None` for the vanilla rule. A disabled owner's
-    /// inert soil rule only keeps plants already there, so here it leaves the vanilla rule.
+    /// connections) for the plant `state` at `pos`: the soil's answer, or `None` for the
+    /// vanilla rule. A disabled owner's inert soil rule only keeps plants already there, so
+    /// here it leaves the vanilla rule.
     #[inline(always)]
     pub(crate) fn soil_answer(
         &self,
         state: BlockStateId,
+        pos: BlockPos,
         ground: BlockStateId,
         ground_pos: BlockPos,
         facing: Direction,
     ) -> Option<bool> {
         let mut sustains = None;
-        if self.ask_soil(state, ground, ground_pos, facing, &mut sustains) {
+        if self.ask_soil(state, pos, ground, ground_pos, facing, &mut sustains) {
             return None;
         }
         sustains
@@ -480,6 +493,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     fn ask_soil(
         &self,
         plant: BlockStateId,
+        plant_pos: BlockPos,
         ground: BlockStateId,
         ground_pos: BlockPos,
         facing: Direction,
@@ -487,6 +501,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     ) -> bool {
         let query = super::SoilQuery {
             plant,
+            plant_pos,
             ground,
             ground_pos,
             facing,
@@ -503,7 +518,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         ground: BlockStateId,
         ground_pos: BlockPos,
     ) -> bool {
-        if let Some(sustains) = self.soil_decision(state, ground, ground_pos, Direction::Up) {
+        if let Some(sustains) =
+            self.soil_decision(state, above(ground_pos), ground, ground_pos, Direction::Up)
+        {
             return sustains;
         }
         self.plant_may_place_on(state, ground, ground_pos)
