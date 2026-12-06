@@ -40,7 +40,7 @@ from asks the soil's `can_sustain_plant` hook first (vegetation before the plant
 hook); its `facing` is the soil's face the plant is on, `Up` except for cocoa and hanging mangrove
 propagules. The soil's `Some` decides, except that a mushroom's light override tag wins and a
 pitcher crop's lower half in low light needs `Some(true)`. A lit crop whose soil answered `None`,
-and any lit pitcher crop, ask again from their inherited vegetation rule, where the second answer
+and any lit lower pitcher crop, ask again from their inherited vegetation rule, where the second answer
 decides. `can_survive` answers only survival: it does not run `must_survive`,
 placement-context, obstruction, or permission checks. A client reads its
 loaded copy as a prediction. The destination must be in bounds and loaded. `Ok(false)` means the
