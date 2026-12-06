@@ -67,8 +67,7 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
   (a chest, furnace, crafting table, villager, anvil, lectern, a horse's inventory...). `kind` is the menu type
   (`minecraft:generic_9x3`, `minecraft:merchant`...), `pos` the block it belongs to, none for a villager, a mount or a
   vehicle's chest. Heard after the checks that refuse the menu (a locked chest), before the open menu closes. Set
-  `cancel` and nothing opens, and a block container's open leaves no rolled loot, statistic or piglin anger behind
-  (it is asked in the block's use). The player's state is swapped in, so `host.players().acting_player`, `PlayerRef::tell` and the item
+  `cancel` and nothing opens (a block container's use asks before its loot, statistic and piglin anger). The player's state is swapped in, so `host.players().acting_player`, `PlayerRef::tell` and the item
   helpers reach them. `PlayerRef::open_mod_menu` is heard; a chest menu a mod opens itself (`PlayerRef::open_chest_menu`) is not.
 - **`creative_slot(player, name, slot, item, count, cancel)`**: a creative-mode player sets a slot from the creative
   screen (`slot` is the inventory menu's slot; below 0 is a stack thrown out of the screen), with the `item` (`minecraft:air`
