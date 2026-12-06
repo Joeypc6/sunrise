@@ -51,6 +51,61 @@ pub fn rain_at_with_fallback(
     behaviours.is_raining_at(&view, pos)
 }
 
+/// The biome `LevelReader.getBiome(pos)` selects, for a `pos` inside the build height whose column
+/// is loaded (`Level.isLoaded`); None otherwise. A missing zoomed column falls back as
+/// [`rain_at_with_fallback`] does. Never loads a chunk.
+pub fn biome_info_at<'b>(
+    world: &World,
+    biomes: &'b sunrise_level::biome::Biomes,
+    biome_zoom: sunrise_core::biome::BiomeZoom,
+    pos: BlockPos,
+    client_plains_fallback: bool,
+) -> Option<&'b sunrise_level::biome::BiomeInfo> {
+    if !world.is_loaded_at(pos.x, pos.y, pos.z) {
+        return None;
+    }
+    let name = world.biome_name_at_loaded_or(
+        biome_zoom,
+        biomes,
+        pos.x,
+        pos.y,
+        pos.z,
+        client_plains_fallback,
+    )?;
+    Some(biomes.get(biomes.id(name)))
+}
+
+/// `Biome.getPrecipitationAt(pos, seaLevel)` of the biome at `pos` (see [`biome_info_at`]).
+pub fn biome_precipitation_at(
+    world: &World,
+    biomes: &sunrise_level::biome::Biomes,
+    biome_zoom: sunrise_core::biome::BiomeZoom,
+    pos: BlockPos,
+    sea_level: i32,
+    client_plains_fallback: bool,
+) -> Option<mod_api::Precipitation> {
+    let biome = biome_info_at(world, biomes, biome_zoom, pos, client_plains_fallback)?;
+    Some(match biome.snows_at(pos, sea_level) {
+        None => mod_api::Precipitation::None,
+        Some(false) => mod_api::Precipitation::Rain,
+        Some(true) => mod_api::Precipitation::Snow,
+    })
+}
+
+/// `Biome.getTemperature(pos)` of the biome at `pos` (see [`biome_info_at`]): the frozen modifier,
+/// then the drop above `sea_level + 17`. The same code the server's snow and ice checks use.
+pub fn biome_temperature_at(
+    world: &World,
+    biomes: &sunrise_level::biome::Biomes,
+    biome_zoom: sunrise_core::biome::BiomeZoom,
+    pos: BlockPos,
+    sea_level: i32,
+    client_plains_fallback: bool,
+) -> Option<f32> {
+    let biome = biome_info_at(world, biomes, biome_zoom, pos, client_plains_fallback)?;
+    Some(biome.temperature_at(pos, sea_level))
+}
+
 /// A read-only view of one level's column for `Level.isRainingAt`.
 struct RainView<'a> {
     world: &'a World,
@@ -297,5 +352,198 @@ mod tests {
             client_view.biome_name(BlockPos::new(16, 64, 8)),
             Some("minecraft:plains")
         );
+    }
+
+    /// A world of one chunk, `(0, 0)`, whose every biome cell is biome 0.
+    fn one_biome_world(seed: i64) -> World {
+        let mut world = World::new(BlockStateId(0), seed);
+        let mut chunk = Chunk::empty(0, 0);
+        for qy in 0..chunk.sections.len() as i32 * 4 {
+            for qz in 0..4 {
+                for qx in 0..4 {
+                    chunk.set_biome_cell(qx, qy, qz, 0);
+                }
+            }
+        }
+        world.chunks.insert((0, 0), Arc::new(chunk));
+        world
+    }
+
+    fn climate_biome(biome: &str, temperature: f32, precipitation: bool, frozen: bool) -> Biomes {
+        let mut file = json!({
+            "temperature": temperature,
+            "downfall": 0.5,
+            "has_precipitation": precipitation,
+        });
+        if frozen {
+            file["temperature_modifier"] = json!("frozen");
+        }
+        Biomes::from_jsons(&[(biome, file)])
+    }
+
+    const POS: [i32; 2] = [7, 9];
+
+    fn read(
+        world: &World,
+        biomes: &Biomes,
+        y: i32,
+    ) -> (Option<mod_api::Precipitation>, Option<f32>) {
+        let zoom = BiomeZoom::new(obfuscate_seed(12345));
+        let pos = BlockPos::new(POS[0], y, POS[1]);
+        (
+            biome_precipitation_at(world, biomes, zoom, pos, 63, false),
+            biome_temperature_at(world, biomes, zoom, pos, 63, false),
+        )
+    }
+
+    /// Vanilla's `Biome.getHeightAdjustedTemperature`, written out from its source: the noise is the
+    /// legacy-random simplex noise seeded 1234, sampled at `x / 8.0F` and `z / 8.0F` as floats.
+    fn vanilla_height_adjusted(base: f32, x: i32, y: i32, z: i32, sea_level: i32) -> f32 {
+        let noise = sunrise_core::noise::SimplexNoise::with_skipped_offsets(
+            &mut LegacyRandom::new(1234),
+            true,
+        );
+        let start = (sea_level + 17) as f32;
+        if (y as f32) > start {
+            let variation = noise.get2(f64::from(x as f32 / 8.0), f64::from(z as f32 / 8.0)) * 8.0;
+            base - ((variation + y as f32 - start) * 0.05 / 40.0)
+        } else {
+            base
+        }
+    }
+
+    #[test]
+    fn a_warm_biome_at_sea_level_rains_at_its_own_temperature() {
+        let world = one_biome_world(12345);
+        let biomes = climate_biome("minecraft:plains", 0.8, true, false);
+        // Up to sea level + 17 the base temperature is untouched, bit for bit.
+        for y in [-64, 0, 63, 80] {
+            let (precipitation, temperature) = read(&world, &biomes, y);
+            assert_eq!(precipitation, Some(mod_api::Precipitation::Rain), "y={y}");
+            assert_eq!(
+                temperature.map(f32::to_bits),
+                Some(0.8f32.to_bits()),
+                "y={y}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_biome_high_up_turns_to_snow() {
+        let world = one_biome_world(12345);
+        // The taiga's 0.25: rain at sea level (above vanilla's 0.15), snow high on a mountain.
+        let biomes = climate_biome("minecraft:taiga", 0.25, true, false);
+        assert_eq!(
+            read(&world, &biomes, 64),
+            (Some(mod_api::Precipitation::Rain), Some(0.25))
+        );
+        let (precipitation, temperature) = read(&world, &biomes, 250);
+        assert_eq!(precipitation, Some(mod_api::Precipitation::Snow));
+        // Exactly vanilla's float arithmetic at this column: (variation + 170) * 0.05 / 40 below 0.25.
+        let want = vanilla_height_adjusted(0.25, POS[0], 250, POS[1], 63);
+        assert_eq!(temperature.map(f32::to_bits), Some(want.to_bits()));
+        assert!((0.0..0.15).contains(&want), "{want}");
+        // 0.00125 per block above y=80: 100 blocks higher is 0.125 colder, give or take the
+        // noise's wobble of (at most) 8 * 0.00125.
+        let (_, low) = read(&world, &biomes, 150);
+        let (_, high) = read(&world, &biomes, 250);
+        let drop = low.unwrap() - high.unwrap();
+        assert!((drop - 0.125).abs() < 0.01 + f32::EPSILON, "{drop}");
+    }
+
+    #[test]
+    fn the_frozen_modifier_cools_a_warm_biome_where_its_noise_says_so() {
+        let world = one_biome_world(12345);
+        let frozen = climate_biome("minecraft:frozen_ocean", 0.5, true, true);
+        let plain = climate_biome("minecraft:ocean", 0.5, true, false);
+        let zoom = BiomeZoom::new(obfuscate_seed(12345));
+        let (mut cooled, mut kept) = (0, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                let pos = BlockPos::new(x, 64, z);
+                let t = biome_temperature_at(&world, &frozen, zoom, pos, 63, false).unwrap();
+                let p = biome_precipitation_at(&world, &frozen, zoom, pos, 63, false).unwrap();
+                // `FROZEN` sets 0.2 where its noise is low, else leaves the base 0.5.
+                if t.to_bits() == 0.2f32.to_bits() {
+                    cooled += 1;
+                    assert_eq!(p, mod_api::Precipitation::Rain, "0.2 is above 0.15");
+                } else {
+                    kept += 1;
+                    assert_eq!(t.to_bits(), 0.5f32.to_bits());
+                }
+                let unmodified = biome_temperature_at(&world, &plain, zoom, pos, 63, false);
+                assert_eq!(unmodified.map(f32::to_bits), Some(0.5f32.to_bits()));
+            }
+        }
+        assert!(cooled > 0 && kept > 0, "cooled {cooled}, kept {kept}");
+    }
+
+    #[test]
+    fn a_frozen_biome_with_a_cold_base_snows_and_a_dry_one_never_does() {
+        let world = one_biome_world(12345);
+        let frozen = climate_biome("minecraft:frozen_ocean", 0.0, true, true);
+        // 0.0 base, or 0.2 where the modifier warms it: both are decided by vanilla's 0.15 line.
+        let zoom = BiomeZoom::new(obfuscate_seed(12345));
+        let mut seen = [false; 2];
+        for x in 0..16 {
+            for z in 0..16 {
+                let pos = BlockPos::new(x, 64, z);
+                let t = biome_temperature_at(&world, &frozen, zoom, pos, 63, false).unwrap();
+                let p = biome_precipitation_at(&world, &frozen, zoom, pos, 63, false).unwrap();
+                let snows = t < 0.15;
+                assert_eq!(p == mod_api::Precipitation::Snow, snows, "{x},{z}: {t}");
+                seen[usize::from(snows)] = true;
+            }
+        }
+        assert_eq!(seen, [true, true]);
+    }
+
+    #[test]
+    fn a_biome_without_precipitation_has_none_whatever_the_temperature() {
+        let world = one_biome_world(12345);
+        let desert = climate_biome("minecraft:desert", 2.0, false, false);
+        assert_eq!(
+            read(&world, &desert, 64),
+            (Some(mod_api::Precipitation::None), Some(2.0))
+        );
+        // Cold from height as well: still no precipitation, but the temperature falls.
+        let cold_dry = climate_biome("minecraft:cold_dry", 0.0, false, false);
+        let (precipitation, temperature) = read(&world, &cold_dry, 300);
+        assert_eq!(precipitation, Some(mod_api::Precipitation::None));
+        assert!(temperature.unwrap() < 0.0);
+    }
+
+    #[test]
+    fn nothing_is_read_where_the_column_is_unloaded_or_out_of_height() {
+        let world = one_biome_world(12345);
+        let biomes = climate_biome("minecraft:plains", 0.8, true, false);
+        let zoom = BiomeZoom::new(obfuscate_seed(12345));
+        for pos in [
+            BlockPos::new(100, 64, 100),
+            BlockPos::new(POS[0], 4000, POS[1]),
+            BlockPos::new(POS[0], -4000, POS[1]),
+        ] {
+            assert_eq!(
+                biome_precipitation_at(&world, &biomes, zoom, pos, 63, false),
+                None
+            );
+            assert_eq!(
+                biome_temperature_at(&world, &biomes, zoom, pos, 63, false),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn the_sea_level_moves_the_snow_line() {
+        let world = one_biome_world(12345);
+        let biomes = climate_biome("minecraft:taiga", 0.25, true, false);
+        let zoom = BiomeZoom::new(obfuscate_seed(12345));
+        let pos = BlockPos::new(POS[0], 150, POS[1]);
+        for sea_level in [32, 63, 96] {
+            let got = biome_temperature_at(&world, &biomes, zoom, pos, sea_level, false).unwrap();
+            let want = vanilla_height_adjusted(0.25, POS[0], 150, POS[1], sea_level);
+            assert_eq!(got.to_bits(), want.to_bits(), "sea level {sea_level}");
+        }
     }
 }

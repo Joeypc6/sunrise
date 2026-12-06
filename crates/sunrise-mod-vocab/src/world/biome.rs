@@ -53,9 +53,26 @@ pub struct BiomeEffects {
     /// A dimension may override this global default.
     pub water_fog: u32,
 }
+/// What falls from the sky at a position, as `Biome.getPrecipitationAt` answers
+/// (`Biome.Precipitation`): read by `level_precipitation_at`. It says what the biome and the
+/// temperature there allow, not whether it is raining now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub enum Precipitation {
+    /// The biome has no precipitation (`has_precipitation: false`: deserts, the nether).
+    None,
+    /// Rain: the biome has precipitation and the height-adjusted temperature there is at
+    /// least 0.15 (`Biome.warmEnoughToRain`).
+    Rain,
+    /// Snow: the biome has precipitation and the height-adjusted temperature there is
+    /// below 0.15 (`Biome.coldEnoughToSnow`).
+    Snow,
+}
 /// A biome's climate, as its worldgen file declares it (`Biome.ClimateSettings`):
 /// what `level_biome_properties` reads. The temperature is the biome's base one; the
-/// height and frozen-ocean adjustments of `Biome.getHeightAdjustedTemperature` are not applied.
+/// height and frozen-ocean adjustments of `Biome.getHeightAdjustedTemperature` are not applied;
+/// `level_temperature_at` reads the adjusted value at a position.
 #[derive(Clone, Copy, Debug, PartialEq)]
 // exhaustive: the game builds it with a literal; mods only read it
 #[derive(sunrise_mod_api_macros::Wire)]

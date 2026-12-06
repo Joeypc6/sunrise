@@ -91,6 +91,46 @@ pub trait NativeLevelRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         world_biomes!(self).properties(biome)
     }
 
+    /// The sea level `Biome.getTemperature` reads in `level`: the joined server's on the client's
+    /// current level, else the dimension's generator setting.
+    fn native_level_sea_level(&self, level: LevelRef) -> i32 {
+        if level.dimension() == self.native_level_key() {
+            crate::game::weather::WeatherGameExt::weather_sea_level(self)
+        } else {
+            crate::game::Dim::sea_level_of_id(level.dimension_id())
+        }
+    }
+
+    /// `Biome.getPrecipitationAt` at `pos`: a read of the biome's climate, not of the weather.
+    fn level_precipitation_at(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<mod_api::Precipitation> {
+        let world = self.native_level_read_world(level)?;
+        crate::game::native_rain_read::biome_precipitation_at(
+            world,
+            world_biomes!(self),
+            self.native_level_biome_zoom(level)?,
+            block_pos(pos),
+            self.native_level_sea_level(level),
+            !self.is_logical_server(),
+        )
+    }
+
+    /// `Biome.getTemperature(pos)`: the height-adjusted temperature at `pos`.
+    fn level_temperature_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
+        let world = self.native_level_read_world(level)?;
+        crate::game::native_rain_read::biome_temperature_at(
+            world,
+            world_biomes!(self),
+            self.native_level_biome_zoom(level)?,
+            block_pos(pos),
+            self.native_level_sea_level(level),
+            !self.is_logical_server(),
+        )
+    }
+
     /// `ServerLevel.getLogicalHeight`: the dimension's logical height, not its build height.
     fn level_logical_height(&self, level: LevelRef) -> Option<i32> {
         Some(self.native_level_read_world(level)?.shape.logical_height)

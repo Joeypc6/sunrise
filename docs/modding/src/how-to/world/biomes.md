@@ -10,6 +10,7 @@ Use biome content, region declarations and level handles to control biome genera
 | Put my biomes among the Overworld's or the Nether's | `Registrar::declare_biome_region` with a weighted `BiomeRegion` ([biome regions](../content-mods/biome-regions.md)) | Both |
 | Know the biome at a position | `LevelRef::biome_at` on a server level, `LevelRef::client_biome` on a client | Server, client |
 | Check a biome's tag membership | [`Host::level_biome_in_tag`](#check-biome-tags) | Both |
+| Read the snow or rain and the temperature at a position | [`Host::level_precipitation_at`, `Host::level_temperature_at`](#read-precipitation-and-temperature) | Both |
 | Find the nearest biome or tag | `LevelRef::find_closest_biome` with a `BiomeSearch` | Server |
 | Change a biome | `LevelRef::set_biome`, one 4x4x4 cell, as `/fillbiome` does | Server |
 | Run bone meal at a position | `LevelRef::bone_meal` | Server |
@@ -38,6 +39,28 @@ Pass the namespaced tag with or without a leading `#`.
 - `Some(true)`: the biome belongs to the tag.
 - `Some(false)`: the biome is known but is not in the tag, or the tag is undefined.
 - `None`: the biome, level or live biome-tag tables are unavailable.
+
+## Read precipitation and temperature
+
+`host.level_precipitation_at(level, pos)` is vanilla's `Biome.getPrecipitationAt`: `Precipitation::None` where the biome has
+no precipitation (deserts), `Snow` where the temperature at `pos` is below 0.15, otherwise `Rain`.
+`host.level_temperature_at(level, pos)` is `Biome.getTemperature(pos)`, the value that decides it: the biome's
+temperature, the frozen modifier's noise (the frozen oceans), and 0.00125 less per block above 17 blocks over the level's
+sea level (80 in the Overworld), with vanilla's noise wobble. A mod does not have to repeat this arithmetic from
+`level_biome_properties`, which gives only the base climate.
+
+```rust,ignore
+use mod_api::{Host, LevelRef, Precipitation};
+
+fn outdoor_air(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Option<(Precipitation, f32)> {
+    Some((host.level_precipitation_at(level, pos)?, host.level_temperature_at(level, pos)?))
+}
+```
+
+- Both read the biome's climate, not the weather: `Rain` does not mean it is raining now, and open sky is not checked. Use
+  `LevelRef::is_raining_at` to ask whether rain or snow is falling there at this moment.
+- Both answer on a server and a client, and return `None` for a stale handle, an unavailable level, or a position that is
+  not loaded or is outside the build height. A read never loads a chunk.
 
 ## Read and write limits
 

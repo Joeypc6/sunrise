@@ -1,0 +1,3 @@
+ids = ["type:Precipitation", "handle:LevelRef::precipitation_at", "handle:LevelRef::temperature_at"]
+why = "A mod can read the outdoor climate at a block as vanilla computes it (#8285): `Host::level_precipitation_at` is `Biome.getPrecipitationAt` (none, rain or snow) and `Host::level_temperature_at` is `Biome.getTemperature(pos)`, with the frozen modifier's noise and the drop above sea level + 17. `level_biome_properties` gives only the base climate, and `level_is_raining_at` cannot tell snow from rain or say anything while it is dry."
+migrate = "Additive. Both return None for a stale handle, an unavailable level, and a position that is not loaded or is outside the build height."

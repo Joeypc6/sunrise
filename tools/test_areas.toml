@@ -534,6 +534,7 @@ cargo = [
   { package = "cargo-sunrise-mod", target = "test:m2m_data_maps", filter = "" },
   { package = "sunrise-mod-api", target = "test:area_macros", filter = "" },
   { package = "sunrise-gameplay-common", target = "lib", filter = "game::entity_sections::tests::" },
+  { package = "sunrise-gameplay-common", target = "lib", filter = "game::native_rain_read::tests::" },
   { package = "sunrise-mod-api", target = "lib", filter = "parts::payloads::fake_host_tests::" },
   { package = "sunrise-mod-api", target = "lib", filter = "testing::" },
   { package = "sunrise-mod-vocab", target = "lib", filter = "testing::payloads::tests::" },

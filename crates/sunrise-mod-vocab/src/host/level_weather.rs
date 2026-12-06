@@ -24,6 +24,22 @@ pub trait LevelWeatherBackend {
     /// in a biome that rains. None for a stale handle, an unavailable level, or where `pos` is
     /// not loaded or outside the world's height; a read never loads a chunk.
     fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
+    /// Side: both.
+    /// `Biome.getPrecipitationAt(pos)` for the biome `LevelReader.getBiome` selects at `pos`: no
+    /// precipitation where the biome has none, snow where the height-adjusted temperature
+    /// (`level_temperature_at`) is below 0.15 (`coldEnoughToSnow`), else rain. It is the
+    /// climate's answer, not the weather's: it does not ask whether it rains now or whether `pos`
+    /// is under open sky (`level_is_raining_at` does). None for a stale handle, an unavailable
+    /// level, or where `pos` is not loaded or outside the world's height; a read never loads
+    /// a chunk.
+    fn level_precipitation_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<Precipitation>;
+    /// Side: both.
+    /// `Biome.getTemperature(pos)` for the biome `LevelReader.getBiome` selects at `pos`: the
+    /// biome's temperature after its modifier (the frozen oceans' noise), then lowered by
+    /// 0.00125 per block above 17 blocks over the level's sea level (`getHeightAdjustedTemperature`,
+    /// its `TEMPERATURE_NOISE` wobble included). None for a stale handle, an unavailable level, or
+    /// where `pos` is not loaded or outside the world's height; a read never loads a chunk.
+    fn level_temperature_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<f32>;
     /// Side: server.
     /// Whether it thunders in the named server level (`Level.isThundering`): its
     /// own rain-scaled thunder strength exceeds the double value `0.9` in a level
