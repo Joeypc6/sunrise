@@ -1018,10 +1018,6 @@ pub struct ServerState {
     /// took is still there, so a half of a double chest (or the container)
     /// going away closes it.
     pub open_container_slots: Option<((i32, i32, i32), usize)>,
-    /// The player (`uuid`) and block container `container_opened` already let open during
-    /// their turn's use, so the handoff that installs the menu does not ask again. Cleared
-    /// when the turn's handoff has run.
-    pub container_open_cleared: Option<(u128, (i32, i32, i32))>,
     pub destroy_delay: u32,
     /// The prepared world is installed. The session lock is taken earlier so tag
     /// reads see ready tables, and is not this marker: a final save before the
@@ -1442,7 +1438,6 @@ impl ServerState {
             data_map_registries: Vec::new(),
             craft_table: None,
             open_container_slots: None,
-            container_open_cleared: None,
             destroy_delay: 0,
             world_adopted: false,
             startup_ticket_restore_pending: false,

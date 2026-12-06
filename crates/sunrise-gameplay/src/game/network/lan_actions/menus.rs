@@ -1,5 +1,12 @@
 use super::*;
 
+/// A refusal of a block container's open that needs no mod.
+struct BlockMenuRefusal {
+    open: MenuOpen,
+    /// The refused spectator is told on the action bar.
+    tell_spectator: bool,
+}
+
 impl crate::game::ServerGame<'_> {
     /// Finish the menu handoff after the guest's use. As in
     /// `ChestBlock.useWithoutItem`, the block has already decided its use
@@ -9,6 +16,19 @@ impl crate::game::ServerGame<'_> {
             return self.lan_open_vehicle_container(conn, pos);
         }
         self.open_block_menu(conn, pos)
+    }
+
+    /// `lan_open_container` for what the turn's use opened, with what that use was asked.
+    pub(in crate::game) fn lan_open_used_container(
+        &mut self,
+        conn: u32,
+        pos: (i32, i32, i32),
+        cleared: Option<((i32, i32, i32), &'static str)>,
+    ) -> MenuOpen {
+        if pos.1 == sunrise_gameplay_common::game::minecarts::CART_KEY_Y {
+            return self.lan_open_vehicle_container(conn, pos);
+        }
+        self.install_block_menu(conn, pos, cleared)
     }
 
     /// The menu type and slots a block container opens with, and which kind
@@ -73,75 +93,67 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Why the block container at `pos` cannot open for guest `conn`, by the refusals that
-    /// need no mod and change nothing but the spectator's action-bar line: a block with no
-    /// menu, a positionless ender menu whose block entity is gone, slots the guest cannot
-    /// read, a spectator while a mod container's table waits
+    /// need no mod: a block with no menu, a positionless ender menu whose block entity is
+    /// gone, slots the guest cannot read, a spectator while a mod container's table waits
     /// (`RandomizableContainerBlockEntity.canOpen`), a client without the menu type or its
-    /// `sunrise:menu_extra` layout. `None` when the open may go on to ask the mods.
-    pub(in crate::game) fn block_menu_refusal(
+    /// `sunrise:menu_extra` layout. Reads only. `in_use` is the ender chest's own use, which
+    /// puts the block entity there itself.
+    fn block_menu_refusal(
         &self,
         conn: u32,
         pos: (i32, i32, i32),
-    ) -> Option<MenuOpen> {
-        let name = &self
-            .common
-            .res
-            .facts()
-            .get(self.common.world.block(pos.0, pos.1, pos.2))
-            .name;
+        in_use: bool,
+    ) -> Option<BlockMenuRefusal> {
+        let refused = |open| {
+            Some(BlockMenuRefusal {
+                open,
+                tell_spectator: false,
+            })
+        };
         let (menu, slots) = match self.block_menu_kind(pos) {
             Ok(kind) => kind,
-            Err(open) => return Some(open),
+            Err(open) => return refused(open),
         };
         // A physical ender chest must have its live block entity: a
         // positionless ender menu is the only one that may bypass the
         // identity check (`PlayerEnderChestContainer.activeChest`). Refuse
         // before replacing the open menu, so a refusal keeps the old window.
-        if slots == Slots::Ender && self.common.world.block_entities.generation(&pos).is_none() {
-            return Some(MenuOpen::Stale);
+        if !in_use
+            && slots == Slots::Ender
+            && self.common.world.block_entities.generation(&pos).is_none()
+        {
+            return refused(MenuOpen::Stale);
         }
-        match slots {
-            Slots::Block(k)
-                if sunrise_level::containers::default_name_key(name).is_none()
-                    && self.common.mod_menu_at(k).is_none() =>
-            {
-                return Some(MenuOpen::NoProvider);
-            }
-            Slots::Native => return Some(MenuOpen::NoProvider),
-            _ => {}
+        if self.block_menu_title(pos, slots).is_none() {
+            return refused(MenuOpen::NoProvider);
         }
-        let Some(host) = self.server.lan.as_ref() else {
-            return Some(MenuOpen::Refused);
-        };
-        let Some(guest) = host.hub.guest(conn) else {
-            return Some(MenuOpen::Refused);
+        let Some(guest) = self
+            .server
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guest(conn))
+        else {
+            return refused(MenuOpen::Refused);
         };
         if !guest.participates_in_player_simulation()
             || guest.disconnect_pending
             || slots.read(&self.common.world, guest).is_none()
         {
-            return Some(MenuOpen::Refused);
+            return refused(MenuOpen::Refused);
         }
         let loot = matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some()
             && self.block_loot_pending(k));
         if loot && guest.spectator() {
-            let message =
-                sunrise_game_data::text::Text::translate("container.spectatorCantOpen", &[])
-                    .with_color(sunrise_game_data::text::RED);
-            host.hub.send_to(
-                conn,
-                &C::SystemChat(play::SystemChat {
-                    content: sunrise_sim::lan::data::component_nbt(&message.component()),
-                    overlay: true,
-                }),
-            );
-            return Some(MenuOpen::Refused);
+            return Some(BlockMenuRefusal {
+                open: MenuOpen::Refused,
+                tell_spectator: true,
+            });
         }
         // A mod menu type only for a client that has it and negotiated the
         // `sunrise:menu_extra` opening layout: as `ServerPlayer.openMenu` with
         // no menu, nothing opens.
         if !sunrise_level::containers::menu_reaches(&guest.brand, menu) {
-            return Some(MenuOpen::Refused);
+            return refused(MenuOpen::Refused);
         }
         let sends_menu_extra =
             matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some());
@@ -157,34 +169,43 @@ impl crate::game::ServerGame<'_> {
             0
         };
         if guest.sender.menu_extra_rev < required_rev {
-            return Some(MenuOpen::Refused);
+            return refused(MenuOpen::Refused);
         }
         None
     }
 
-    /// Install the block menu for a guest's use or a direct BlockEntityRef open.
-    pub fn open_block_menu(&mut self, conn: u32, pos: (i32, i32, i32)) -> MenuOpen {
-        let generation = self.common.world.block_entities.generation(&pos);
+    /// `ServerPlayer.openMenu`'s red action-bar line for a spectator refused a waiting table.
+    fn tell_spectator_cant_open(&self, conn: u32) {
+        let Some(host) = self.server.lan.as_ref() else {
+            return;
+        };
+        let message = sunrise_game_data::text::Text::translate("container.spectatorCantOpen", &[])
+            .with_color(sunrise_game_data::text::RED);
+        host.hub.send_to(
+            conn,
+            &C::SystemChat(play::SystemChat {
+                content: sunrise_sim::lan::data::component_nbt(&message.component()),
+                overlay: true,
+            }),
+        );
+    }
+
+    /// The menu provider's `getDisplayName`: a container's custom name
+    /// (`BaseContainerBlockEntity.getName`) or its default name. None for a block that
+    /// provides no menu.
+    fn block_menu_title(
+        &self,
+        pos: (i32, i32, i32),
+        slots: Slots,
+    ) -> Option<sunrise_core::nbt::Tag> {
         let name = &self
             .common
             .res
             .facts()
             .get(self.common.world.block(pos.0, pos.1, pos.2))
             .name;
-        let block = name.to_string();
-        let (menu, slots) = match self.block_menu_kind(pos) {
-            Ok(kind) => kind,
-            Err(open) => return open,
-        };
-        // The refusals that need no mod and change nothing: shared with the block's use,
-        // which asks `container_opened` only for an open that gets this far.
-        if let Some(refusal) = self.block_menu_refusal(conn, pos) {
-            return refusal;
-        }
-        // The menu provider's getDisplayName: a container's custom name
-        // (BaseContainerBlockEntity.getName) or its default name.
         let custom = |k: (i32, i32, i32)| self.common.block_name_plain(k);
-        let title = match slots {
+        Some(match slots {
             Slots::Ender => sunrise_protocol::text::translatable("container.enderchest", &[]),
             Slots::Double(first, second) => sunrise_level::containers::double_chest_name(
                 custom(first).as_deref(),
@@ -198,80 +219,199 @@ impl crate::game::ServerGame<'_> {
                     None if self.common.mod_menu_at(k).is_some() => {
                         format!("block.{}", name.replace(':', "."))
                     }
-                    None => return MenuOpen::NoProvider,
+                    None => return None,
                 };
                 sunrise_level::containers::display_name(custom(k).as_deref(), &key)
             }
             // Opened by a mod (`open_menu`), never here.
-            Slots::Native => return MenuOpen::NoProvider,
+            Slots::Native => return None,
+        })
+    }
+
+    /// `BaseContainerBlockEntity.createMenu` (and a double chest's own menu provider, which
+    /// asks both halves): the vanilla lock, then `block_lock_check`. A locked container is
+    /// refused with `sendChestLockedNotifications`: the action bar names it and everyone near
+    /// hears the locked chest. True when refused.
+    fn refuse_locked_block_menu(&mut self, conn: u32, pos: (i32, i32, i32), slots: Slots) -> bool {
+        let Some(guest) = self
+            .server
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guest(conn))
+        else {
+            return true;
         };
-        let Some(host) = self.server.lan.as_ref() else {
-            return MenuOpen::Refused;
-        };
-        // BaseContainerBlockEntity.createMenu (and a double chest's own menu
-        // provider, which asks both halves) refuses a locked container with
-        // `sendChestLockedNotifications`: the action bar names it and everyone
-        // near hears the locked chest; no menu opens.
-        let (spectator, hand) = host.hub.guest(conn).map_or((false, None), |g| {
-            (
-                g.spectator(),
-                g.inventory.get(g.selected).cloned().flatten(),
-            )
-        });
-        let halves = match &slots {
-            Slots::Double(first, second) => [Some(*first), Some(*second)],
-            Slots::Block(k) => [Some(*k), None],
+        let (uuid, name) = (guest.uuid, guest.name.clone());
+        let spectator = guest.spectator();
+        let hand = guest.inventory.get(guest.selected).cloned().flatten();
+        let halves = match slots {
+            Slots::Double(first, second) => [Some(first), Some(second)],
+            Slots::Block(k) => [Some(k), None],
             _ => [None, None],
         };
-        let Some((uuid, name)) = host.hub.guest(conn).map(|g| (g.uuid, g.name.clone())) else {
-            return MenuOpen::Refused;
-        };
-        // A mod container's table waits for `RandomizableContainerBlockEntity.createMenu`;
-        // a vanilla container's rolled in its block's use.
-        let loot = matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some()
-            && self.block_loot_pending(k));
         let mut locked = false;
         for key in halves.iter().flatten().copied() {
             let mut check = self.container_locked_for(key, spectator, hand.as_ref());
             self.native_block_lock_check(uuid, &name, [key.0, key.1, key.2], &mut check);
             locked |= check;
         }
-        if locked {
-            let Some(host) = self.server.lan.as_mut() else {
-                return MenuOpen::Refused;
-            };
-            host.hub.send_to(
-                conn,
-                &C::SystemChat(play::SystemChat {
-                    content: sunrise_level::containers::locked_message(&title),
-                    overlay: true,
-                }),
-            );
-            // `ChestBlock`: the double chest sounds between its halves, from
-            // the first one's centre plus half a block toward the other.
-            let at = match &slots {
-                Slots::Double(first, second) => [
-                    f64::from(first.0) + 0.5 + f64::from((second.0 - first.0).signum()) / 2.0,
-                    f64::from(first.1) + 0.5,
-                    f64::from(first.2) + 0.5 + f64::from((second.2 - first.2).signum()) / 2.0,
-                ],
-                Slots::Block(k) => [
-                    f64::from(k.0) + 0.5,
-                    f64::from(k.1) + 0.5,
-                    f64::from(k.2) + 0.5,
-                ],
-                _ => [0.0; 3],
-            };
-            let name = "minecraft:block.chest.locked";
-            self.send_level_sound(LevelSound::new(name, at, 1.0, 1.0), None);
-            return MenuOpen::Refused;
+        if !locked {
+            return false;
         }
+        let Some(title) = self.block_menu_title(pos, slots) else {
+            return true;
+        };
+        let Some(host) = self.server.lan.as_mut() else {
+            return true;
+        };
+        host.hub.send_to(
+            conn,
+            &C::SystemChat(play::SystemChat {
+                content: sunrise_level::containers::locked_message(&title),
+                overlay: true,
+            }),
+        );
+        // `ChestBlock`: the double chest sounds between its halves, from
+        // the first one's centre plus half a block toward the other.
+        let at = match slots {
+            Slots::Double(first, second) => [
+                f64::from(first.0) + 0.5 + f64::from((second.0 - first.0).signum()) / 2.0,
+                f64::from(first.1) + 0.5,
+                f64::from(first.2) + 0.5 + f64::from((second.2 - first.2).signum()) / 2.0,
+            ],
+            Slots::Block(k) => [
+                f64::from(k.0) + 0.5,
+                f64::from(k.1) + 0.5,
+                f64::from(k.2) + 0.5,
+            ],
+            _ => [0.0; 3],
+        };
+        let name = "minecraft:block.chest.locked";
+        self.send_level_sound(LevelSound::new(name, at, 1.0, 1.0), None);
+        true
+    }
+
+    /// The one gate of a block container's open, for the block's use and for a menu install
+    /// that no use asked for: the refusals that need no mod, the locks, `container_opened`,
+    /// and then that the container asked about is still the one there. Ok(the menu type);
+    /// nothing of the open (loot, statistic, piglin anger, menu) may happen before it.
+    fn authorize_block_open(
+        &mut self,
+        conn: u32,
+        pos: (i32, i32, i32),
+        in_use: bool,
+    ) -> Result<&'static str, MenuOpen> {
+        if let Some(refusal) = self.block_menu_refusal(conn, pos, in_use) {
+            if refusal.tell_spectator {
+                self.tell_spectator_cant_open(conn);
+            }
+            return Err(refusal.open);
+        }
+        let (menu, slots) = self.block_menu_kind(pos)?;
+        if self.refuse_locked_block_menu(conn, pos, slots) {
+            return Err(MenuOpen::Refused);
+        }
+        let identity = |game: &Self| {
+            (
+                game.common.world.block(pos.0, pos.1, pos.2),
+                game.common.world.block_entities.generation(&pos),
+                game.block_menu_kind(pos).ok(),
+            )
+        };
+        let asked = identity(self);
         // The mods may stop the menu; the click is spent.
         match self.guest_may_open(conn, menu, Some([pos.0, pos.1, pos.2])) {
             Some(true) => {}
-            Some(false) => return MenuOpen::Cancelled,
-            None => return MenuOpen::Refused,
+            Some(false) => return Err(MenuOpen::Cancelled),
+            None => return Err(MenuOpen::Refused),
         }
+        // A listener may break or replace the block, or send the player away, and still
+        // let the open through.
+        if identity(self) != asked {
+            return Err(MenuOpen::Stale);
+        }
+        match self.block_menu_refusal(conn, pos, in_use) {
+            Some(refusal) => Err(refusal.open),
+            None => Ok(menu),
+        }
+    }
+
+    /// A block's use is about to open its container: `authorize_block_open` before the use
+    /// rolls the loot table, counts the statistic or angers piglins, kept with the turn for
+    /// the menu install. With no `container_opened` or `block_lock_check` listener, or no
+    /// guest's turn, the install does all the asking and this says true.
+    pub(in crate::game) fn block_use_may_open(&mut self, key: (i32, i32, i32)) -> bool {
+        use mod_api::HookId::{BlockLockCheck, ContainerOpened};
+        if !mod_api::__private::listened(ContainerOpened)
+            && !mod_api::__private::listened(BlockLockCheck)
+        {
+            return true;
+        }
+        let Some(conn) = self.server.lan_acting else {
+            return true;
+        };
+        if self.block_menu_kind(key).is_err() {
+            return true;
+        }
+        let Ok(menu) = self.authorize_block_open(conn, key, true) else {
+            return false;
+        };
+        self.server.pending_guest_ui.block_open = Some((key, menu));
+        true
+    }
+
+    /// Install the block menu for a direct BlockEntityRef open, or for a use that was not
+    /// asked.
+    pub fn open_block_menu(&mut self, conn: u32, pos: (i32, i32, i32)) -> MenuOpen {
+        self.install_block_menu(conn, pos, None)
+    }
+
+    /// Install the block menu. `cleared` is the block and menu type the turn's use already
+    /// had authorized: the same ones are not asked again.
+    fn install_block_menu(
+        &mut self,
+        conn: u32,
+        pos: (i32, i32, i32),
+        cleared: Option<((i32, i32, i32), &'static str)>,
+    ) -> MenuOpen {
+        let generation = self.common.world.block_entities.generation(&pos);
+        let block = self
+            .common
+            .res
+            .facts()
+            .get(self.common.world.block(pos.0, pos.1, pos.2))
+            .name
+            .to_string();
+        let (menu, slots) = match self.block_menu_kind(pos) {
+            Ok(kind) => kind,
+            Err(open) => return open,
+        };
+        if cleared == Some((pos, menu)) {
+            if let Some(refusal) = self.block_menu_refusal(conn, pos, false) {
+                if refusal.tell_spectator {
+                    self.tell_spectator_cant_open(conn);
+                }
+                return refusal.open;
+            }
+        } else if let Err(open) = self.authorize_block_open(conn, pos, false) {
+            return open;
+        }
+        let Some(title) = self.block_menu_title(pos, slots) else {
+            return MenuOpen::NoProvider;
+        };
+        let Some((uuid, name)) = self
+            .server
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guest(conn))
+            .map(|g| (g.uuid, g.name.clone()))
+        else {
+            return MenuOpen::Refused;
+        };
+        // A mod container's table waits for `RandomizableContainerBlockEntity.createMenu`;
+        // a vanilla container's rolled in its block's use.
+        let loot = matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some()
+            && self.block_loot_pending(k));
         let mut cancel = false;
         self.native_inventory_block_start(uuid, &name, [pos.0, pos.1, pos.2], &mut cancel);
         if cancel {

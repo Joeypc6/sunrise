@@ -625,7 +625,8 @@ for a permission or a claim, return `Flow::Cancel` from `container_opened`. It i
 furnaces, the ender chest), a chest minecart or boat, a horse's inventory, a villager's trade,
 the workstations and `PlayerRef::open_mod_menu`. A cancelled block container leaves no rolled
 loot table, statistic, piglin anger, lid animation, sound or viewer count; the player's
-current menu stays. A chest menu your own mod opens with `PlayerRef::open_chest_menu` is not
+current menu stays. A lock (`block_lock_check`) refuses before it is asked, and a block that
+a listener takes away or replaces opens nothing. A chest menu your own mod opens with `PlayerRef::open_chest_menu` is not
 asked, because the mod chose to open it. With no listener the game asks nothing.
 
 ```rust

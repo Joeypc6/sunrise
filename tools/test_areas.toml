@@ -398,7 +398,7 @@ paths = [
   "crates/sunrise-level/src/containers.rs", "crates/sunrise-world/src/simple_container.rs",
   "crates/sunrise-client-gameplay/src/game/interface/container_hooks.rs", "crates/sunrise-client-gameplay/src/game/interface/container_layout.rs", "crates/sunrise-client/src/cut_layout/game/interface/container_hooks.rs",
   "extras/mods/inventory/*", "crates/sunrise-official/src/inventory_tweaks_tests.rs",
-  "crates/sunrise-client/src/cut_layout/game/world/container_loot/tests.rs", "crates/sunrise-gameplay/src/game/server_side.rs",
+  "crates/sunrise-client/src/cut_layout/game/world/container_loot/tests.rs",
 ]
 cargo = [
   { package = "sunrise-sim", target = "lib", filter = "menu::" },
