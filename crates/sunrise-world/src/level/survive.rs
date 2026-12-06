@@ -463,12 +463,15 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn soil_listens(&self) -> bool {
         match self.soil_listens.get() {
             Some(listens) => listens,
-            None => {
-                let listens = self.level.asks_can_sustain_plant();
-                self.soil_listens.set(Some(listens));
-                listens
-            }
+            None => self.read_soil_listens(),
         }
+    }
+
+    #[inline(never)]
+    fn read_soil_listens(&self) -> bool {
+        let listens = self.level.asks_can_sustain_plant();
+        self.soil_listens.set(Some(listens));
+        listens
     }
 
     /// The soil's decision for a crop at `pos`, reading the ground only when a soil Part listens.
@@ -477,6 +480,12 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         if !self.soil_listens() {
             return None;
         }
+        self.crop_soil_ask(state, pos)
+    }
+
+    // Kept out of line so the survival match stays as small as vanilla's on the unmodded path.
+    #[inline(never)]
+    fn crop_soil_ask(&self, state: BlockStateId, pos: BlockPos) -> Option<bool> {
         let below_pos = below(pos);
         self.soil_decision(state, pos, self.state(below_pos), below_pos, Direction::Up)
     }
