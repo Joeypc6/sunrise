@@ -297,6 +297,68 @@ fn player_open_uses_admitted_guest_luck_and_entity() {
     });
 }
 
+/// Asks `container_opened`, counts the asks and cancels while `cancel` is set.
+struct OpenGate {
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+}
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for OpenGate {
+    fn container_opened(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        _: &mut mod_api::ContainerOpenedEvent<'_>,
+    ) -> mod_api::Flow {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.asked.fetch_add(1, Relaxed);
+        if self.cancel.load(Relaxed) {
+            mod_api::Flow::Cancel
+        } else {
+            mod_api::Flow::Continue
+        }
+    }
+}
+
+/// `container_opened` is asked in the block's use, before `unpackLootTable`: a cancelled open
+/// leaves the table waiting and the chest empty, and an allowed one rolls it, asking once.
+fn cancelled_block_open_rolls_nothing_and_asks_once() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    let cancel = Arc::new(AtomicBool::new(true));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let gate = OpenGate {
+        cancel: cancel.clone(),
+        asked: asked.clone(),
+    };
+    with_game(|g| {
+        mod_platform::testing::with_mods(
+            vec![mod_api::ModEntry::new("gate", Box::new(gate))].into(),
+            || {
+                place(g, POS, TABLE, 37);
+                let menu_open = |g: &sunrise_gameplay::game::ServerGame<'_>| {
+                    g.server.lan.as_ref().unwrap().hub.guests[0].menu.is_some()
+                };
+                open(g, POS, 0.0);
+                assert_eq!(asked.load(Relaxed), 1, "the use asks the mods");
+                pending(g, POS);
+                assert!(!menu_open(g), "a cancelled use opens no menu");
+                open(g, POS, 0.0);
+                assert_eq!(asked.load(Relaxed), 2);
+                pending(g, POS);
+
+                cancel.store(false, Relaxed);
+                open(g, POS, 0.0);
+                assert_eq!(asked.load(Relaxed), 3);
+                consumed(g, POS);
+                assert_eq!(count(g, POS, "minecraft:diamond"), 1);
+                // The use ends with the handoff that installs the menu: it does not ask
+                // for the same use again.
+                assert!(menu_open(g), "an allowed use opens the menu");
+                assert_eq!(asked.load(Relaxed), 3, "one ask for one open");
+            },
+        );
+    });
+}
+
 fn hopper_pull_unpacks_source_once() {
     with_game(|g| {
         assert!(g.run_command("setblock 8 63 8 minecraft:hopper"));
@@ -1374,6 +1436,10 @@ fn player_and_world_triggers() {
         (
             "player_open_uses_admitted_guest_luck_and_entity",
             player_open_uses_admitted_guest_luck_and_entity as fn(),
+        ),
+        (
+            "cancelled_block_open_rolls_nothing_and_asks_once",
+            cancelled_block_open_rolls_nothing_and_asks_once as fn(),
         ),
         (
             "comparator_first_read_unpacks_and_measures",

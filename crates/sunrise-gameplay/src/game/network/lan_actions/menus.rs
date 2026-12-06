@@ -11,17 +11,20 @@ impl crate::game::ServerGame<'_> {
         self.open_block_menu(conn, pos)
     }
 
-    /// Install the block menu for a guest's use or a direct BlockEntityRef open.
-    pub fn open_block_menu(&mut self, conn: u32, pos: (i32, i32, i32)) -> MenuOpen {
-        let generation = self.common.world.block_entities.generation(&pos);
+    /// The menu type and slots a block container opens with, and which kind
+    /// `container_opened` names for it: the stock container's menu, or the
+    /// mod block's own. `NoProvider` for a block with none.
+    pub(in crate::game) fn block_menu_kind(
+        &self,
+        pos: (i32, i32, i32),
+    ) -> Result<(&'static str, Slots), MenuOpen> {
         let name = &self
             .common
             .res
             .facts()
             .get(self.common.world.block(pos.0, pos.1, pos.2))
             .name;
-        let block = name.to_string();
-        let (menu, slots) = if &**name == "minecraft:ender_chest" {
+        let (menu, slots): (&'static str, Slots) = if &**name == "minecraft:ender_chest" {
             // EnderChestBlock.useWithoutItem: the player's own inventory.
             ("minecraft:generic_9x3", Slots::Ender)
         } else if let Some(BlockEntity::Furnace(f)) = self.common.world.block_entities.get(&pos) {
@@ -50,15 +53,38 @@ impl crate::game::ServerGame<'_> {
             (menu, Slots::Block(pos))
         } else {
             let Some(BlockEntity::Chest(items)) = self.common.world.block_entities.get(&pos) else {
-                return MenuOpen::NoProvider;
+                return Err(MenuOpen::NoProvider);
             };
             let menu = match items.len() {
                 27 => "minecraft:generic_9x3",
                 9 => "minecraft:generic_3x3",
                 5 => "minecraft:hopper",
-                _ => return MenuOpen::NoProvider,
+                _ => return Err(MenuOpen::NoProvider),
             };
             (menu, Slots::Block(pos))
+        };
+        // The block entity's createMenu: a shulker box opens a ShulkerBoxMenu
+        // (not a 9x3 ChestMenu), whose slots refuse shulker boxes.
+        let menu = match slots {
+            Slots::Block(_) => sunrise_level::containers::block_menu_type(name).unwrap_or(menu),
+            _ => menu,
+        };
+        Ok((menu, slots))
+    }
+
+    /// Install the block menu for a guest's use or a direct BlockEntityRef open.
+    pub fn open_block_menu(&mut self, conn: u32, pos: (i32, i32, i32)) -> MenuOpen {
+        let generation = self.common.world.block_entities.generation(&pos);
+        let name = &self
+            .common
+            .res
+            .facts()
+            .get(self.common.world.block(pos.0, pos.1, pos.2))
+            .name;
+        let block = name.to_string();
+        let (menu, slots) = match self.block_menu_kind(pos) {
+            Ok(kind) => kind,
+            Err(open) => return open,
         };
         // A physical ender chest must have its live block entity: a
         // positionless ender menu is the only one that may bypass the
@@ -102,12 +128,6 @@ impl crate::game::ServerGame<'_> {
         {
             return MenuOpen::Refused;
         }
-        // The block entity's createMenu: a shulker box opens a ShulkerBoxMenu
-        // (not a 9x3 ChestMenu), whose slots refuse shulker boxes.
-        let menu = match slots {
-            Slots::Block(_) => sunrise_level::containers::block_menu_type(name).unwrap_or(menu),
-            _ => menu,
-        };
         // BaseContainerBlockEntity.createMenu (and a double chest's own menu
         // provider, which asks both halves) refuses a locked container with
         // `sendChestLockedNotifications`: the action bar names it and everyone

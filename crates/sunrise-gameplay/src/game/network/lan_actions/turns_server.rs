@@ -900,6 +900,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(pos) = opened {
             self.lan_open_container(conn, pos);
         }
+        self.server.container_open_cleared = None;
         if let Some(station) = opened_station {
             self.lan_station_opened(conn, station);
         }

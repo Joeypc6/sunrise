@@ -160,6 +160,13 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let (uuid, name) = (guest.uuid, guest.name.clone());
+        // The block's use already asked, before it rolled loot or counted a stat.
+        if let Some(pos) = pos
+            && self.server.container_open_cleared == Some((uuid, (pos[0], pos[1], pos[2])))
+        {
+            self.server.container_open_cleared = None;
+            return Some(true);
+        }
         let hook = |game: &mut Self| {
             let mut cancel = false;
             game.native_container_opened(uuid, &name, kind, pos, &mut cancel);
@@ -171,6 +178,30 @@ impl crate::game::ServerGame<'_> {
         } else {
             self.as_guest(conn, hook)
         }
+    }
+    /// Whether the mods let the player whose turn it is open the block container at `key`
+    /// (`native_container_opened`), asked in the block's use before it rolls the
+    /// container's loot, counts the open or angers piglins, so a cancelled open leaves none
+    /// of them behind. True with no one to ask (no mod listens, or no guest's turn).
+    pub(in crate::game) fn block_use_may_open(&mut self, key: (i32, i32, i32)) -> bool {
+        if !mod_api::__private::listened(mod_api::HookId::ContainerOpened) {
+            return true;
+        }
+        let (Some(uuid), Some(name)) = (
+            self.server.lan_acting_uuid,
+            self.server.lan_acting_name.clone(),
+        ) else {
+            return true;
+        };
+        let Ok((kind, _)) = self.block_menu_kind(key) else {
+            return true;
+        };
+        let mut cancel = false;
+        self.native_container_opened(uuid, &name, kind, Some([key.0, key.1, key.2]), &mut cancel);
+        if !cancel {
+            self.server.container_open_cleared = Some((uuid, key));
+        }
+        !cancel
     }
     /// `AbstractContainerMenu.stillValid` of whatever menu the guest has open
     /// (a container or vehicle, a trade, the crafting table, a station, a

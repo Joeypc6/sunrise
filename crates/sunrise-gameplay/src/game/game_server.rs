@@ -812,6 +812,9 @@ impl crate::game::ServerGame<'_> {
             self.common.craft_size = 3;
             self.server.craft_table = Some(pos);
         } else if &*name == "minecraft:ender_chest" {
+            if !self.block_use_may_open(key) {
+                return;
+            }
             self.open_ender_chest(key);
             // EnderChestBlock.useWithoutItem
             self.award_custom_stat("open_enderchest", 1);
@@ -846,6 +849,10 @@ impl crate::game::ServerGame<'_> {
                 .world
                 .block_entities
                 .get_or_insert_with(key, || entity);
+            // A mod may refuse the open: no loot rolled, no stat, no piglin anger.
+            if !self.block_use_may_open(key) {
+                return;
+            }
             sunrise_level::spans::time("open_loot", || self.unpack_opened_loot(key, &name));
             let centre = [
                 f64::from(key.0) + 0.5,
