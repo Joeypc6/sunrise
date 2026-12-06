@@ -45,10 +45,12 @@ impl LevelAccess for GameLikeLevel {
     }
 }
 
-/// Median nanoseconds per `can_survive` call for crops and a vegetation plant, with no soil Part.
+/// With no soil Part over the game's own Part lookup, crops and a vegetation plant keep vanilla's
+/// answers. Prints the median nanoseconds per `can_survive` call: `SOIL_BENCH_CALLS` raises the
+/// call count for a timing run (`--release --ignored --exact --nocapture` on an idle machine).
 #[test]
-#[ignore = "timing"]
-fn soil_survival_timing() {
+#[ignore = "daily"]
+fn crops_without_a_soil_part_keep_vanilla_survival_and_report_their_time() {
     let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
@@ -59,38 +61,49 @@ fn soil_survival_timing() {
     ticks.add_empty_chunk(ChunkPos::new(0, 0)).unwrap();
     let pos = BlockPos::new(1, 2, 1);
     let ground = BlockPos::new(1, 1, 1);
+    // Label, plant, ground, sky light (None is full light), and vanilla's answer.
     let cases = [
-        ("wheat_lit", "minecraft:wheat", "minecraft:farmland", None),
+        (
+            "wheat_lit",
+            "minecraft:wheat",
+            "minecraft:farmland",
+            None,
+            true,
+        ),
         (
             "wheat_dark",
             "minecraft:wheat",
             "minecraft:farmland",
             Some(0),
+            false,
         ),
         (
             "pitcher_lit",
             "minecraft:pitcher_crop",
             "minecraft:farmland",
             None,
+            true,
         ),
         (
             "pitcher_dark",
             "minecraft:pitcher_crop",
             "minecraft:farmland",
             Some(0),
+            false,
         ),
         (
             "dandelion",
             "minecraft:dandelion",
             "minecraft:grass_block",
             None,
+            true,
         ),
     ];
     let calls: u32 = std::env::var("SOIL_BENCH_CALLS")
         .ok()
         .and_then(|calls| calls.parse().ok())
-        .unwrap_or(2_000_000);
-    for (label, plant, soil, sky) in cases {
+        .unwrap_or(20_000);
+    for (label, plant, soil, sky, survives) in cases {
         let plant = state(plant);
         level.set_raw(ground, state(soil));
         level.inner.sky_light = sky;
@@ -108,6 +121,7 @@ fn soil_survival_timing() {
             }
             runs.push(start.elapsed().as_nanos() as f64 / f64::from(calls));
         }
+        assert_eq!(alive, if survives { 5 * calls } else { 0 }, "{label}");
         runs.sort_by(f64::total_cmp);
         println!(
             "SOIL_BENCH case={label} median_ns={:.2} min_ns={:.2} alive={alive}",
