@@ -142,6 +142,7 @@ impl crate::game::ServerGame<'_> {
         }
     }
     pub fn guest_disconnected(&mut self, conn: u32) {
+        self.server.container_open_cleared = None;
         let hold = self.hold_menu_opens(conn);
         self.guest_remove_menus(conn, MenuRemoval::Disconnected, false);
         self.resume_menu_opens(hold);
@@ -193,6 +194,13 @@ impl crate::game::ServerGame<'_> {
         ) else {
             return true;
         };
+        // An open the handoff would refuse is not asked, and rolls and counts nothing.
+        let Some(conn) = self.server.lan_acting else {
+            return true;
+        };
+        if self.block_menu_refusal(conn, key).is_some() {
+            return false;
+        }
         let Ok((kind, _)) = self.block_menu_kind(key) else {
             return true;
         };

@@ -345,7 +345,29 @@ fn cancelled_block_open_rolls_nothing_and_asks_once() {
                 assert_eq!(asked.load(Relaxed), 2);
                 pending(g, POS);
 
+                // An open the handoff would refuse (here a guest the game does not simulate)
+                // is not asked, and rolls nothing.
                 cancel.store(false, Relaxed);
+                let set_kind = |g: &mut sunrise_gameplay::game::ServerGame<'_>, kind| {
+                    g.server
+                        .lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .guests
+                        .update(0, |guest| {
+                            guest.kind = kind;
+                        });
+                };
+                set_kind(g, sunrise_sim::lan::guest::GuestKind::Fake);
+                assert!(
+                    g.as_guest(12, |g| g.open_block_effect_menu([POS.0, POS.1, POS.2]))
+                        .is_some()
+                );
+                set_kind(g, sunrise_sim::lan::guest::GuestKind::Network);
+                assert_eq!(asked.load(Relaxed), 2, "a refused open is not asked");
+                pending(g, POS);
+
                 open(g, POS, 0.0);
                 assert_eq!(asked.load(Relaxed), 3);
                 consumed(g, POS);

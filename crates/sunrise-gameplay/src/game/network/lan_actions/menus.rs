@@ -72,6 +72,96 @@ impl crate::game::ServerGame<'_> {
         Ok((menu, slots))
     }
 
+    /// Why the block container at `pos` cannot open for guest `conn`, by the refusals that
+    /// need no mod and change nothing but the spectator's action-bar line: a block with no
+    /// menu, a positionless ender menu whose block entity is gone, slots the guest cannot
+    /// read, a spectator while a mod container's table waits
+    /// (`RandomizableContainerBlockEntity.canOpen`), a client without the menu type or its
+    /// `sunrise:menu_extra` layout. `None` when the open may go on to ask the mods.
+    pub(in crate::game) fn block_menu_refusal(
+        &self,
+        conn: u32,
+        pos: (i32, i32, i32),
+    ) -> Option<MenuOpen> {
+        let name = &self
+            .common
+            .res
+            .facts()
+            .get(self.common.world.block(pos.0, pos.1, pos.2))
+            .name;
+        let (menu, slots) = match self.block_menu_kind(pos) {
+            Ok(kind) => kind,
+            Err(open) => return Some(open),
+        };
+        // A physical ender chest must have its live block entity: a
+        // positionless ender menu is the only one that may bypass the
+        // identity check (`PlayerEnderChestContainer.activeChest`). Refuse
+        // before replacing the open menu, so a refusal keeps the old window.
+        if slots == Slots::Ender && self.common.world.block_entities.generation(&pos).is_none() {
+            return Some(MenuOpen::Stale);
+        }
+        match slots {
+            Slots::Block(k)
+                if sunrise_level::containers::default_name_key(name).is_none()
+                    && self.common.mod_menu_at(k).is_none() =>
+            {
+                return Some(MenuOpen::NoProvider);
+            }
+            Slots::Native => return Some(MenuOpen::NoProvider),
+            _ => {}
+        }
+        let Some(host) = self.server.lan.as_ref() else {
+            return Some(MenuOpen::Refused);
+        };
+        let Some(guest) = host.hub.guest(conn) else {
+            return Some(MenuOpen::Refused);
+        };
+        if !guest.participates_in_player_simulation()
+            || guest.disconnect_pending
+            || slots.read(&self.common.world, guest).is_none()
+        {
+            return Some(MenuOpen::Refused);
+        }
+        let loot = matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some()
+            && self.block_loot_pending(k));
+        if loot && guest.spectator() {
+            let message =
+                sunrise_game_data::text::Text::translate("container.spectatorCantOpen", &[])
+                    .with_color(sunrise_game_data::text::RED);
+            host.hub.send_to(
+                conn,
+                &C::SystemChat(play::SystemChat {
+                    content: sunrise_sim::lan::data::component_nbt(&message.component()),
+                    overlay: true,
+                }),
+            );
+            return Some(MenuOpen::Refused);
+        }
+        // A mod menu type only for a client that has it and negotiated the
+        // `sunrise:menu_extra` opening layout: as `ServerPlayer.openMenu` with
+        // no menu, nothing opens.
+        if !sunrise_level::containers::menu_reaches(&guest.brand, menu) {
+            return Some(MenuOpen::Refused);
+        }
+        let sends_menu_extra =
+            matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some());
+        let required_rev = if let Some(kind) = sunrise_level::containers::mod_menu_type(menu) {
+            if !kind.player_inventory || kind.slots == 0 {
+                sunrise_protocol::menu_extra::LIVE_DATA_REVISION
+            } else {
+                1
+            }
+        } else if sends_menu_extra || !menu.starts_with("minecraft:") {
+            1
+        } else {
+            0
+        };
+        if guest.sender.menu_extra_rev < required_rev {
+            return Some(MenuOpen::Refused);
+        }
+        None
+    }
+
     /// Install the block menu for a guest's use or a direct BlockEntityRef open.
     pub fn open_block_menu(&mut self, conn: u32, pos: (i32, i32, i32)) -> MenuOpen {
         let generation = self.common.world.block_entities.generation(&pos);
@@ -86,12 +176,10 @@ impl crate::game::ServerGame<'_> {
             Ok(kind) => kind,
             Err(open) => return open,
         };
-        // A physical ender chest must have its live block entity: a
-        // positionless ender menu is the only one that may bypass the
-        // identity check (`PlayerEnderChestContainer.activeChest`). Refuse
-        // before replacing the open menu, so a refusal keeps the old window.
-        if slots == Slots::Ender && generation.is_none() {
-            return MenuOpen::Stale;
+        // The refusals that need no mod and change nothing: shared with the block's use,
+        // which asks `container_opened` only for an open that gets this far.
+        if let Some(refusal) = self.block_menu_refusal(conn, pos) {
+            return refusal;
         }
         // The menu provider's getDisplayName: a container's custom name
         // (BaseContainerBlockEntity.getName) or its default name.
@@ -120,14 +208,6 @@ impl crate::game::ServerGame<'_> {
         let Some(host) = self.server.lan.as_ref() else {
             return MenuOpen::Refused;
         };
-        if host
-            .hub
-            .guest(conn)
-            .and_then(|g| slots.read(&self.common.world, g))
-            .is_none()
-        {
-            return MenuOpen::Refused;
-        }
         // BaseContainerBlockEntity.createMenu (and a double chest's own menu
         // provider, which asks both halves) refuses a locked container with
         // `sendChestLockedNotifications`: the action bar names it and everyone
@@ -150,24 +230,6 @@ impl crate::game::ServerGame<'_> {
         // a vanilla container's rolled in its block's use.
         let loot = matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some()
             && self.block_loot_pending(k));
-        // RandomizableContainerBlockEntity.canOpen: no spectator while a table waits, before
-        // the lock is asked; ServerPlayer.openMenu tells them in red on the action bar.
-        if loot && spectator {
-            let Some(host) = self.server.lan.as_ref() else {
-                return MenuOpen::Refused;
-            };
-            let message =
-                sunrise_game_data::text::Text::translate("container.spectatorCantOpen", &[])
-                    .with_color(sunrise_game_data::text::RED);
-            host.hub.send_to(
-                conn,
-                &C::SystemChat(play::SystemChat {
-                    content: sunrise_sim::lan::data::component_nbt(&message.component()),
-                    overlay: true,
-                }),
-            );
-            return MenuOpen::Refused;
-        }
         let mut locked = false;
         for key in halves.iter().flatten().copied() {
             let mut check = self.container_locked_for(key, spectator, hand.as_ref());
@@ -202,34 +264,6 @@ impl crate::game::ServerGame<'_> {
             };
             let name = "minecraft:block.chest.locked";
             self.send_level_sound(LevelSound::new(name, at, 1.0, 1.0), None);
-            return MenuOpen::Refused;
-        }
-        // A mod menu type only for a client that has it and negotiated the
-        // `sunrise:menu_extra` opening layout: as `ServerPlayer.openMenu` with
-        // no menu, nothing opens.
-        let Some(host) = self.server.lan.as_ref() else {
-            return MenuOpen::Refused;
-        };
-        let Some(guest) = host.hub.guest(conn) else {
-            return MenuOpen::Refused;
-        };
-        if !sunrise_level::containers::menu_reaches(&guest.brand, menu) {
-            return MenuOpen::Refused;
-        }
-        let sends_menu_extra =
-            matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some());
-        let required_rev = if let Some(kind) = sunrise_level::containers::mod_menu_type(menu) {
-            if !kind.player_inventory || kind.slots == 0 {
-                sunrise_protocol::menu_extra::LIVE_DATA_REVISION
-            } else {
-                1
-            }
-        } else if sends_menu_extra || !menu.starts_with("minecraft:") {
-            1
-        } else {
-            0
-        };
-        if guest.sender.menu_extra_rev < required_rev {
             return MenuOpen::Refused;
         }
         // The mods may stop the menu; the click is spent.
