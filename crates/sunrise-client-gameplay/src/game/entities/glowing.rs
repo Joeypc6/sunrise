@@ -60,7 +60,9 @@ impl crate::game::ClientGame<'_> {
     /// entities its renderer or layers nested in it (`BlockEntityDrawContext::entity`, recorded
     /// since `mark`): they take their own outline colour, none, as `LivingEntityRenderer.submit`
     /// submits each model with its own render state's `outlineColor` (`submitModel`), which
-    /// `EntityRenderDispatcher.submit` passes on unchanged.
+    /// `EntityRenderDispatcher.submit` passes on unchanged. Out of line: only a glowing entity
+    /// reaches it, and the stock entity draws that call it keep their own code as small as before.
+    #[inline(never)]
     pub(in crate::game::client_side) fn mark_entity_outline(
         &self,
         out: &[Vertex],

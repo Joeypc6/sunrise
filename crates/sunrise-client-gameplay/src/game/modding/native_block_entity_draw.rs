@@ -64,6 +64,8 @@ pub(in crate::game) struct AdditivePassRouted {
 }
 
 impl AdditivePassRouted {
+    /// Once a frame: out of line, so the entity pass's own code stays as small as before.
+    #[inline(never)]
     pub(in crate::game) fn enter() -> Self {
         let pass = ENTITY_PASS.replace(true);
         if !pass {
@@ -172,10 +174,18 @@ fn collapse_tagged(quad: &mut [Vertex; 4]) {
 /// occlusion-culled entity, kept for a pack's shadow pass or dropped, and a shadow-only block
 /// entity), so the frame moves none of them into the camera's additive pass: each is left as a
 /// quad of no area, untagged, and its reservation is given back.
+#[inline]
 pub(in crate::game) fn hide_additive(vertices: &mut [Vertex]) {
-    if ADDITIVE_QUADS.get() == 0 {
-        return;
+    if ADDITIVE_QUADS.get() != 0 {
+        hide_tagged_quads(vertices);
     }
+}
+
+/// [`hide_additive`] once a draw tagged a quad this frame: out of line, so the stock entity
+/// path that reaches it (every culled entity) keeps its own code as small as before.
+#[cold]
+#[inline(never)]
+fn hide_tagged_quads(vertices: &mut [Vertex]) {
     let mut hidden = 0;
     for quad in vertices.as_chunks_mut::<4>().0 {
         if quad[0].layer & ADDITIVE_PASS != 0 {
@@ -215,6 +225,7 @@ pub(in crate::game) fn release_additive(quads: usize) {
 /// gives back the reservation of the [`ADDITIVE_PASS`] quads it dropped. Nothing is read while
 /// no draw tagged a quad this frame. The nested-draw ranges past what is left are not read
 /// again: only the entity that took a mark before them reads them, and it already has.
+#[inline]
 pub(in crate::game) fn dropping_additive(
     out: &mut Vec<Vertex>,
     start: usize,
@@ -222,8 +233,15 @@ pub(in crate::game) fn dropping_additive(
 ) {
     if ADDITIVE_QUADS.get() == 0 {
         edit(out);
-        return;
+    } else {
+        dropping_tagged_quads(out, start, edit);
     }
+}
+
+/// [`dropping_additive`] once a draw tagged a quad this frame, out of line.
+#[cold]
+#[inline(never)]
+fn dropping_tagged_quads(out: &mut Vec<Vertex>, start: usize, edit: impl FnOnce(&mut Vec<Vertex>)) {
     let before = count_tagged_quads(&out[start.min(out.len())..]);
     let waiting = ADDITIVE_QUADS.get();
     edit(out);
