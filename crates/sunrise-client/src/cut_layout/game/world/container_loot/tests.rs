@@ -305,6 +305,7 @@ struct OpenGate {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     asked: Arc<std::sync::atomic::AtomicUsize>,
     lock: Arc<std::sync::atomic::AtomicBool>,
+    lock_checks: Arc<std::sync::atomic::AtomicUsize>,
     meddle: Arc<std::sync::atomic::AtomicBool>,
 }
 #[mod_api::__subscriptions]
@@ -314,6 +315,8 @@ impl mod_api::Hooks for OpenGate {
         _: &mut dyn mod_api::ServerHost,
         _: &mut mod_api::BlockLockCheckEvent<'_>,
     ) -> mod_api::Flow {
+        self.lock_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.lock.load(std::sync::atomic::Ordering::Relaxed) {
             mod_api::Flow::Cancel
         } else {
@@ -421,10 +424,11 @@ fn cancelled_block_open_rolls_nothing_and_asks_once() {
 fn block_open_gate_orders_locks_covers_containers_and_rechecks() {
     use std::sync::atomic::Ordering::Relaxed;
     let gate = OpenGate::default();
-    let (cancel, asked, lock, meddle) = (
+    let (cancel, asked, lock, lock_checks, meddle) = (
         gate.cancel.clone(),
         gate.asked.clone(),
         gate.lock.clone(),
+        gate.lock_checks.clone(),
         gate.meddle.clone(),
     );
     with_game(|g| {
@@ -442,10 +446,25 @@ fn block_open_gate_orders_locks_covers_containers_and_rechecks() {
                 place(g, POS, TABLE, 37);
                 open(g, POS, 0.0);
                 assert_eq!(asked.load(Relaxed), 0, "a locked chest is not asked");
+                assert_eq!(lock_checks.load(Relaxed), 1, "one refusal, one notice");
                 pending(g, POS);
-                assert_eq!(stat(g, "minecraft:open_chest"), 0);
+                // `ChestBlock.useWithoutItem` counts the use although the lock kept the menu.
+                assert_eq!(stat(g, "minecraft:open_chest"), 1);
                 assert!(!menu_open(g));
                 lock.store(false, Relaxed);
+
+                let keyed = (6, 64, 8);
+                assert!(g.run_command(&format!(
+                    "setblock 6 64 8 minecraft:chest{{lock:{{items:\"minecraft:diamond\"}},                     LootTable:\"{TABLE}\",LootTableSeed:37L}}"
+                )));
+                open(g, keyed, 0.0);
+                pending_seed(g, keyed, &[37]);
+                assert_eq!(
+                    stat(g, "minecraft:open_chest"),
+                    2,
+                    "a vanilla lock counts too"
+                );
+                assert!(!menu_open(g));
 
                 for (pos, block, counted) in [
                     ((10, 64, 8), "minecraft:barrel", "minecraft:open_barrel"),
@@ -491,7 +510,7 @@ fn block_open_gate_orders_locks_covers_containers_and_rechecks() {
                 place(g, taken, TABLE, 37);
                 meddle.store(true, Relaxed);
                 open(g, taken, 0.0);
-                assert_eq!(stat(g, "minecraft:open_chest"), 0);
+                assert_eq!(stat(g, "minecraft:open_chest"), 2, "no third use counted");
                 assert!(!menu_open(g), "the asked chest is gone");
             },
         );

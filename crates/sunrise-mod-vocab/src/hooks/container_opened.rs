@@ -21,7 +21,8 @@ pub trait Hooks {
     /// `PlayerRef::open_mod_menu`, and `player_container_open` only tells that the menu
     /// opened. With no listener nothing is asked. If a listener takes away or replaces
     /// the block, nothing opens even though it let the open through. A `block_lock_check`
-    /// that locks refuses first, without this being asked.
+    /// that locks refuses first, without this being asked; a lock, unlike a cancel here,
+    /// still counts the statistic and angers piglins, as vanilla does.
     /// The player's state is swapped in for the call, so `host.players().acting_player()`,
     /// `PlayerRef::tell` and the item helpers reach them. Not heard: a chest menu a mod
     /// opens itself (`PlayerRef::open_chest_menu`; the mod already decided), the inventory

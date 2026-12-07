@@ -7,6 +7,24 @@ struct BlockMenuRefusal {
     tell_spectator: bool,
 }
 
+/// Why `authorize_block_open` did not let the open through.
+enum BlockOpenStop {
+    /// A lock refused the menu, with its notifications sent. The block's use still happened.
+    Locked,
+    /// Nothing of the open happens.
+    Refused(MenuOpen),
+}
+
+/// What a block's use may do with its container.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::game) enum BlockUse {
+    Open,
+    /// No loot, no menu; the use still counts.
+    Locked,
+    /// Nothing of the open happens.
+    Stop,
+}
+
 impl crate::game::ServerGame<'_> {
     /// Finish the menu handoff after the guest's use. As in
     /// `ChestBlock.useWithoutItem`, the block has already decided its use
@@ -295,21 +313,23 @@ impl crate::game::ServerGame<'_> {
     /// that no use asked for: the refusals that need no mod, the locks, `container_opened`,
     /// and then that the container asked about is still the one there. Ok(the menu type);
     /// nothing of the open (loot, statistic, piglin anger, menu) may happen before it.
+    /// `Locked` still lets the use count its statistic and anger piglins.
     fn authorize_block_open(
         &mut self,
         conn: u32,
         pos: (i32, i32, i32),
         in_use: bool,
-    ) -> Result<&'static str, MenuOpen> {
+    ) -> Result<&'static str, BlockOpenStop> {
+        use BlockOpenStop::{Locked, Refused};
         if let Some(refusal) = self.block_menu_refusal(conn, pos, in_use) {
             if refusal.tell_spectator {
                 self.tell_spectator_cant_open(conn);
             }
-            return Err(refusal.open);
+            return Err(Refused(refusal.open));
         }
-        let (menu, slots) = self.block_menu_kind(pos)?;
+        let (menu, slots) = self.block_menu_kind(pos).map_err(Refused)?;
         if self.refuse_locked_block_menu(conn, pos, slots) {
-            return Err(MenuOpen::Refused);
+            return Err(Locked);
         }
         let identity = |game: &Self| {
             (
@@ -322,16 +342,16 @@ impl crate::game::ServerGame<'_> {
         // The mods may stop the menu; the click is spent.
         match self.guest_may_open(conn, menu, Some([pos.0, pos.1, pos.2])) {
             Some(true) => {}
-            Some(false) => return Err(MenuOpen::Cancelled),
-            None => return Err(MenuOpen::Refused),
+            Some(false) => return Err(Refused(MenuOpen::Cancelled)),
+            None => return Err(Refused(MenuOpen::Refused)),
         }
         // A listener may break or replace the block, or send the player away, and still
         // let the open through.
         if identity(self) != asked {
-            return Err(MenuOpen::Stale);
+            return Err(Refused(MenuOpen::Stale));
         }
         match self.block_menu_refusal(conn, pos, in_use) {
-            Some(refusal) => Err(refusal.open),
+            Some(refusal) => Err(Refused(refusal.open)),
             None => Ok(menu),
         }
     }
@@ -339,25 +359,28 @@ impl crate::game::ServerGame<'_> {
     /// A block's use is about to open its container: `authorize_block_open` before the use
     /// rolls the loot table, counts the statistic or angers piglins, kept with the turn for
     /// the menu install. With no `container_opened` or `block_lock_check` listener, or no
-    /// guest's turn, the install does all the asking and this says true.
-    pub(in crate::game) fn block_use_may_open(&mut self, key: (i32, i32, i32)) -> bool {
+    /// guest's turn, the install does all the asking and this says `Open`.
+    pub(in crate::game) fn block_use_may_open(&mut self, key: (i32, i32, i32)) -> BlockUse {
         use mod_api::HookId::{BlockLockCheck, ContainerOpened};
         if !mod_api::__private::listened(ContainerOpened)
             && !mod_api::__private::listened(BlockLockCheck)
         {
-            return true;
+            return BlockUse::Open;
         }
         let Some(conn) = self.server.lan_acting else {
-            return true;
+            return BlockUse::Open;
         };
         if self.block_menu_kind(key).is_err() {
-            return true;
+            return BlockUse::Open;
         }
-        let Ok(menu) = self.authorize_block_open(conn, key, true) else {
-            return false;
-        };
-        self.server.pending_guest_ui.block_open = Some((key, menu));
-        true
+        match self.authorize_block_open(conn, key, true) {
+            Ok(menu) => {
+                self.server.pending_guest_ui.block_open = Some((key, menu));
+                BlockUse::Open
+            }
+            Err(BlockOpenStop::Locked) => BlockUse::Locked,
+            Err(BlockOpenStop::Refused(_)) => BlockUse::Stop,
+        }
     }
 
     /// Install the block menu for a direct BlockEntityRef open, or for a use that was not
@@ -393,8 +416,11 @@ impl crate::game::ServerGame<'_> {
                 }
                 return refusal.open;
             }
-        } else if let Err(open) = self.authorize_block_open(conn, pos, false) {
-            return open;
+        } else if let Err(stop) = self.authorize_block_open(conn, pos, false) {
+            return match stop {
+                BlockOpenStop::Locked => MenuOpen::Refused,
+                BlockOpenStop::Refused(open) => open,
+            };
         }
         let Some(title) = self.block_menu_title(pos, slots) else {
             return MenuOpen::NoProvider;
