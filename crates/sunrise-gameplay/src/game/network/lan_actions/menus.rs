@@ -246,7 +246,8 @@ impl crate::game::ServerGame<'_> {
     /// `BaseContainerBlockEntity.createMenu` (and a double chest's own menu provider, which
     /// asks both halves): the vanilla lock, then `block_lock_check`. A locked container is
     /// refused with `sendChestLockedNotifications`: the action bar names it and everyone near
-    /// hears the locked chest. True when refused.
+    /// hears the locked chest. True when refused. Runs in the opener's turn: `hub.guest` then
+    /// holds the displaced inventory, so the hand and mode are the acting player's.
     fn refuse_locked_block_menu(&mut self, conn: u32, pos: (i32, i32, i32), slots: Slots) -> bool {
         let Some(guest) = self
             .server
@@ -262,20 +263,14 @@ impl crate::game::ServerGame<'_> {
             Slots::Block(k) => [Some(k), None],
             _ => [None, None],
         };
-        // In the opener's turn: `hub.guest` holds the displaced inventory while it runs.
-        let Some(locked) = self.as_guest_here(conn, |game| {
-            let hand = game.common.stack_in(game.common.selected).cloned();
-            let spectator = game.common.spectator();
-            let mut locked = false;
-            for key in halves.into_iter().flatten() {
-                let mut check = game.container_locked_for(key, spectator, hand.as_ref());
-                game.native_block_lock_check(uuid, &name, [key.0, key.1, key.2], &mut check);
-                locked |= check;
-            }
-            locked
-        }) else {
-            return true;
-        };
+        let hand = self.common.stack_in(self.common.selected).cloned();
+        let spectator = self.common.spectator();
+        let mut locked = false;
+        for key in halves.into_iter().flatten() {
+            let mut check = self.container_locked_for(key, spectator, hand.as_ref());
+            self.native_block_lock_check(uuid, &name, [key.0, key.1, key.2], &mut check);
+            locked |= check;
+        }
         if !locked {
             return false;
         }
@@ -338,15 +333,19 @@ impl crate::game::ServerGame<'_> {
             )
         };
         let asked = identity(self);
-        if self.refuse_locked_block_menu(conn, pos, slots) {
-            return Err(Locked);
-        }
-        // The mods may stop the menu; the click is spent.
-        match self.guest_may_open(conn, menu, Some([pos.0, pos.1, pos.2])) {
-            Some(true) => {}
-            Some(false) => return Err(Refused(MenuOpen::Cancelled)),
-            None => return Err(Refused(MenuOpen::Refused)),
-        }
+        // One turn for both asks, so nothing a turn's exit runs comes between them.
+        let answered = self.as_guest_here(conn, |game| {
+            if game.refuse_locked_block_menu(conn, pos, slots) {
+                return Err(Locked);
+            }
+            // The mods may stop the menu; the click is spent.
+            match game.guest_may_open(conn, menu, Some([pos.0, pos.1, pos.2])) {
+                Some(true) => Ok(()),
+                Some(false) => Err(Refused(MenuOpen::Cancelled)),
+                None => Err(Refused(MenuOpen::Refused)),
+            }
+        });
+        answered.unwrap_or(Err(Refused(MenuOpen::Refused)))?;
         // A listener of either hook may change the block or send the player away, and not refuse.
         if identity(self) != asked {
             return Err(Refused(MenuOpen::Stale));
