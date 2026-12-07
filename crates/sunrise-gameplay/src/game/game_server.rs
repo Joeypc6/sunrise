@@ -779,18 +779,13 @@ impl crate::game::ServerGame<'_> {
             // The use still succeeds, but no menu, stat or piglin anger.
             return;
         }
-        // BaseContainerBlockEntity.createMenu: a lock the opener cannot
-        // unlock refuses the menu with vanilla's action bar and sound.
-        if self.refuse_locked_container(key, &name) {
-            // A carrier fence is not a lock, and a shulker box with no room for its lid
-            // is not used at all.
-            if !self
-                .common
-                .world
-                .carrier_fences
-                .locks_cell(&[key.0, key.1, key.2])
-                && (!sunrise_gameplay_common::chests::is_shulker_box(&name)
-                    || self.shulker_can_open(pos))
+        let fences = &self.common.world.carrier_fences;
+        if fences.locks_cell(&[key.0, key.1, key.2]) {
+            return;
+        }
+        // A guest's lock is `authorize_block_open`'s to ask; with no guest's turn it is asked here.
+        if self.server.lan_acting.is_none() && self.refuse_locked_container(key, &name) {
+            if !sunrise_gameplay_common::chests::is_shulker_box(&name) || self.shulker_can_open(pos)
             {
                 self.count_container_use(&name);
             }

@@ -101,8 +101,7 @@ impl crate::game::ServerGame<'_> {
             };
             (menu, Slots::Block(pos))
         };
-        // The block entity's createMenu: a shulker box opens a ShulkerBoxMenu
-        // (not a 9x3 ChestMenu), whose slots refuse shulker boxes.
+        // `createMenu`: a shulker box opens a ShulkerBoxMenu, whose slots refuse shulker boxes.
         let menu = match slots {
             Slots::Block(_) => sunrise_level::containers::block_menu_type(name).unwrap_or(menu),
             _ => menu,
@@ -167,9 +166,7 @@ impl crate::game::ServerGame<'_> {
                 tell_spectator: true,
             });
         }
-        // A mod menu type only for a client that has it and negotiated the
-        // `sunrise:menu_extra` opening layout: as `ServerPlayer.openMenu` with
-        // no menu, nothing opens.
+        // A mod menu type needs a client that has it and negotiated the `sunrise:menu_extra` layout.
         if !sunrise_level::containers::menu_reaches(&guest.brand, menu) {
             return refused(MenuOpen::Refused);
         }
@@ -260,19 +257,25 @@ impl crate::game::ServerGame<'_> {
             return true;
         };
         let (uuid, name) = (guest.uuid, guest.name.clone());
-        let spectator = guest.spectator();
-        let hand = guest.inventory.get(guest.selected).cloned().flatten();
         let halves = match slots {
             Slots::Double(first, second) => [Some(first), Some(second)],
             Slots::Block(k) => [Some(k), None],
             _ => [None, None],
         };
-        let mut locked = false;
-        for key in halves.iter().flatten().copied() {
-            let mut check = self.container_locked_for(key, spectator, hand.as_ref());
-            self.native_block_lock_check(uuid, &name, [key.0, key.1, key.2], &mut check);
-            locked |= check;
-        }
+        // In the opener's turn: `hub.guest` holds the displaced inventory while it runs.
+        let Some(locked) = self.as_guest_here(conn, |game| {
+            let hand = game.common.stack_in(game.common.selected).cloned();
+            let spectator = game.common.spectator();
+            let mut locked = false;
+            for key in halves.into_iter().flatten() {
+                let mut check = game.container_locked_for(key, spectator, hand.as_ref());
+                game.native_block_lock_check(uuid, &name, [key.0, key.1, key.2], &mut check);
+                locked |= check;
+            }
+            locked
+        }) else {
+            return true;
+        };
         if !locked {
             return false;
         }
@@ -289,8 +292,7 @@ impl crate::game::ServerGame<'_> {
                 overlay: true,
             }),
         );
-        // `ChestBlock`: the double chest sounds between its halves, from
-        // the first one's centre plus half a block toward the other.
+        // `ChestBlock`: a double chest sounds midway between its halves' centres.
         let at = match slots {
             Slots::Double(first, second) => [
                 f64::from(first.0) + 0.5 + f64::from((second.0 - first.0).signum()) / 2.0,
@@ -328,9 +330,6 @@ impl crate::game::ServerGame<'_> {
             return Err(Refused(refusal.open));
         }
         let (menu, slots) = self.block_menu_kind(pos).map_err(Refused)?;
-        if self.refuse_locked_block_menu(conn, pos, slots) {
-            return Err(Locked);
-        }
         let identity = |game: &Self| {
             (
                 game.common.world.block(pos.0, pos.1, pos.2),
@@ -339,14 +338,16 @@ impl crate::game::ServerGame<'_> {
             )
         };
         let asked = identity(self);
+        if self.refuse_locked_block_menu(conn, pos, slots) {
+            return Err(Locked);
+        }
         // The mods may stop the menu; the click is spent.
         match self.guest_may_open(conn, menu, Some([pos.0, pos.1, pos.2])) {
             Some(true) => {}
             Some(false) => return Err(Refused(MenuOpen::Cancelled)),
             None => return Err(Refused(MenuOpen::Refused)),
         }
-        // A listener may break or replace the block, or send the player away, and still
-        // let the open through.
+        // A listener of either hook may change the block or send the player away, and not refuse.
         if identity(self) != asked {
             return Err(Refused(MenuOpen::Stale));
         }
@@ -358,15 +359,8 @@ impl crate::game::ServerGame<'_> {
 
     /// A block's use is about to open its container: `authorize_block_open` before the use
     /// rolls the loot table, counts the statistic or angers piglins, kept with the turn for
-    /// the menu install. With no `container_opened` or `block_lock_check` listener, or no
-    /// guest's turn, the install does all the asking and this says `Open`.
+    /// the menu install. With no guest's turn there is nobody to authorize: `Open`.
     pub(in crate::game) fn block_use_may_open(&mut self, key: (i32, i32, i32)) -> BlockUse {
-        use mod_api::HookId::{BlockLockCheck, ContainerOpened};
-        if !mod_api::__private::listened(ContainerOpened)
-            && !mod_api::__private::listened(BlockLockCheck)
-        {
-            return BlockUse::Open;
-        }
         let Some(conn) = self.server.lan_acting else {
             return BlockUse::Open;
         };
@@ -434,8 +428,7 @@ impl crate::game::ServerGame<'_> {
         else {
             return MenuOpen::Refused;
         };
-        // A mod container's table waits for `RandomizableContainerBlockEntity.createMenu`;
-        // a vanilla container's rolled in its block's use.
+        // A mod container's table rolls here (`createMenu`); a vanilla one's rolled in the use.
         let loot = matches!(slots, Slots::Block(k) if self.common.mod_menu_at(k).is_some()
             && self.block_loot_pending(k));
         let mut cancel = false;

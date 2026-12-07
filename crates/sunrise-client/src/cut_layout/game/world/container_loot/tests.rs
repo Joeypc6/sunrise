@@ -306,18 +306,28 @@ struct OpenGate {
     asked: Arc<std::sync::atomic::AtomicUsize>,
     lock: Arc<std::sync::atomic::AtomicBool>,
     lock_checks: Arc<std::sync::atomic::AtomicUsize>,
+    unlock: Arc<std::sync::atomic::AtomicBool>,
+    lock_meddle: Arc<std::sync::atomic::AtomicBool>,
     meddle: Arc<std::sync::atomic::AtomicBool>,
 }
 #[mod_api::__subscriptions]
 impl mod_api::Hooks for OpenGate {
+    #[listener(receive_cancelled)]
     fn block_lock_check(
         &self,
-        _: &mut dyn mod_api::ServerHost,
-        _: &mut mod_api::BlockLockCheckEvent<'_>,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::BlockLockCheckEvent<'_>,
     ) -> mod_api::Flow {
-        self.lock_checks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if self.lock.load(std::sync::atomic::Ordering::Relaxed) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.lock_checks.fetch_add(1, Relaxed);
+        if self.lock_meddle.load(Relaxed) {
+            take_block(host, event.pos);
+            event.cancelled = false;
+        }
+        if self.unlock.load(Relaxed) {
+            event.cancelled = false;
+        }
+        if self.lock.load(Relaxed) {
             mod_api::Flow::Cancel
         } else {
             mod_api::Flow::Continue
@@ -329,22 +339,10 @@ impl mod_api::Hooks for OpenGate {
         host: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::ContainerOpenedEvent<'_>,
     ) -> mod_api::Flow {
-        use mod_api::HostBlockStates as _;
         use std::sync::atomic::Ordering::Relaxed;
         self.asked.fetch_add(1, Relaxed);
         if self.meddle.load(Relaxed) {
-            let level = host.level("minecraft:overworld").unwrap();
-            let air = mod_api::BlockState::of(
-                &host.block_states(),
-                mod_api::__private::block_key("minecraft:air").unwrap(),
-                &[],
-            )
-            .unwrap();
-            let pos = event.pos.unwrap();
-            assert_eq!(
-                level.set_block(host, pos, air, mod_api::BlockUpdateFlags::NEIGHBORS),
-                Ok(true)
-            );
+            take_block(host, event.pos.unwrap());
         }
         if self.cancel.load(Relaxed) {
             mod_api::Flow::Cancel
@@ -352,6 +350,84 @@ impl mod_api::Hooks for OpenGate {
             mod_api::Flow::Continue
         }
     }
+}
+
+fn take_block(host: &mut dyn mod_api::ServerHost, pos: [i32; 3]) {
+    use mod_api::HostBlockStates as _;
+    let level = host.level("minecraft:overworld").unwrap();
+    let air = mod_api::BlockState::of(
+        &host.block_states(),
+        mod_api::__private::block_key("minecraft:air").unwrap(),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        level.set_block(host, pos, air, mod_api::BlockUpdateFlags::NEIGHBORS),
+        Ok(true)
+    );
+}
+
+/// A vanilla lock reads the opener's own hand and a mod may lift it, in the use and in a
+/// direct menu install; a lock listener that takes the block away opens nothing.
+fn block_lock_reads_the_openers_hand_and_a_mod_may_lift_it() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let gate = OpenGate::default();
+    let (unlock, lock_meddle) = (gate.unlock.clone(), gate.lock_meddle.clone());
+    with_game(|g| {
+        mod_platform::testing::with_mods(
+            vec![mod_api::ModEntry::new("gate", Box::new(gate))].into(),
+            || {
+                let menu_open = |g: &sunrise_gameplay::game::ServerGame<'_>| {
+                    g.server.lan.as_ref().unwrap().hub.guests[0].menu.is_some()
+                };
+                let opened = |g: &mut sunrise_gameplay::game::ServerGame<'_>| {
+                    g.as_guest(12, |g| g.stats.get("custom", "minecraft:open_chest"))
+                        .unwrap()
+                };
+                let keyed = |g: &mut sunrise_gameplay::game::ServerGame<'_>, x: i32| {
+                    assert!(g.run_command(&format!(
+                        "setblock {x} 64 8 minecraft:chest{{lock:{{items:\"minecraft:diamond\"}},                         LootTable:\"{TABLE}\",LootTableSeed:37L}}"
+                    )));
+                    (x, 64, 8)
+                };
+                let hold = |g: &mut sunrise_gameplay::game::ServerGame<'_>, key: bool| {
+                    g.as_guest(12, |g| {
+                        let at = g.selected;
+                        g.inventory[at] = key.then(|| ItemStack::new("minecraft:diamond", 1));
+                    })
+                    .unwrap();
+                };
+
+                hold(g, true);
+                let pos = keyed(g, 6);
+                open(g, pos, 0.0);
+                consumed(g, pos);
+                assert!(menu_open(g), "the key in hand opens the lock");
+                g.guest_close_all(12);
+                assert_eq!(
+                    g.open_block_menu(12, pos),
+                    sunrise_gameplay_common::game::lan_actions::MenuOpen::Opened
+                );
+                g.guest_close_all(12);
+
+                hold(g, false);
+                unlock.store(true, Relaxed);
+                let pos = keyed(g, 10);
+                open(g, pos, 0.0);
+                consumed(g, pos);
+                assert!(menu_open(g), "a mod lifted the vanilla lock");
+                g.guest_close_all(12);
+                unlock.store(false, Relaxed);
+
+                let before = opened(g);
+                let pos = keyed(g, 12);
+                lock_meddle.store(true, Relaxed);
+                open(g, pos, 0.0);
+                assert_eq!(opened(g), before);
+                assert!(!menu_open(g), "the asked chest is gone");
+            },
+        );
+    });
 }
 
 /// `container_opened` is asked in the block's use, before `unpackLootTable`: a cancelled open
@@ -381,8 +457,7 @@ fn cancelled_block_open_rolls_nothing_and_asks_once() {
                 assert_eq!(asked.load(Relaxed), 2);
                 pending(g, POS);
 
-                // An open the handoff would refuse (here a guest the game does not simulate)
-                // is not asked, and rolls nothing.
+                // An open the handoff would refuse (a guest not simulated) is not asked or rolled.
                 cancel.store(false, Relaxed);
                 let set_kind = |g: &mut sunrise_gameplay::game::ServerGame<'_>, kind| {
                     g.server
@@ -408,8 +483,7 @@ fn cancelled_block_open_rolls_nothing_and_asks_once() {
                 assert_eq!(asked.load(Relaxed), 3);
                 consumed(g, POS);
                 assert_eq!(count(g, POS, "minecraft:diamond"), 1);
-                // The use ends with the handoff that installs the menu: it does not ask
-                // for the same use again.
+                // The handoff that ends the use installs the menu without asking again.
                 assert!(menu_open(g), "an allowed use opens the menu");
                 assert_eq!(asked.load(Relaxed), 3, "one ask for one open");
             },
@@ -1602,6 +1676,10 @@ fn player_and_world_triggers() {
         (
             "block_open_gate_orders_locks_covers_containers_and_rechecks",
             block_open_gate_orders_locks_covers_containers_and_rechecks as fn(),
+        ),
+        (
+            "block_lock_reads_the_openers_hand_and_a_mod_may_lift_it",
+            block_lock_reads_the_openers_hand_and_a_mod_may_lift_it as fn(),
         ),
         (
             "comparator_first_read_unpacks_and_measures",

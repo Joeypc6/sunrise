@@ -462,7 +462,7 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
 - **`block_break_progress_update(player, name, pos, progress)`**: a guest's crack animation at `pos` reached
   progress stage 0 through 9.
 - **`block_lock_check(player, name, pos, locked)`**: a guest checks the lock on the container at `pos`;
-  `locked` starts with vanilla's result and may be changed. The guest's state is not swapped in.
+  `locked` starts with vanilla's result and may be changed. The guest's state is swapped in.
 - **`block_fade(dimension, pos, from, to, cancel)`** (on `GameLevel`): ice or snow melts, or coral dies. `from`
   and `to` are block state IDs. Set `cancel` to keep the old block.
 - **`block_form(dimension, pos, from, to, cancel)`** (on `GameLevel`): precipitation is about to place ice or
@@ -2391,7 +2391,7 @@ registration path.
 
 - Fire about to be placed: `block_ignite(dimension, player, pos, cause, cancel)` is heard for fire spread, lava, lightning and dispenser flint-and-steel. Set `cancel` to leave the position unchanged. Direct player flint-and-steel/fire-charge placement is not covered.
 
-- `block_lock_check(player, name, pos, locked)` runs when a guest checks the container at `pos`; `locked` starts with vanilla's result and may be changed. The guest's state is not swapped in.
+- `block_lock_check(player, name, pos, locked)` runs when a guest checks the container at `pos`; `locked` starts with vanilla's result and may be changed. The guest's state is swapped in.
 
 - A sculk sensor, calibrated sensor or shrieker received vibration event `event` at `pos`; `block` is its identifier. Set `cancel` to suppress the block's response.
 
