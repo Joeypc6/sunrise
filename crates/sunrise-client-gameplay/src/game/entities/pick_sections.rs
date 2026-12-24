@@ -641,8 +641,9 @@ impl crate::game::ClientGame<'_> {
                 storage.move_id(id, pos);
             }
         }
-        for (key, _) in lp.common.lv.bodies.armor_stands.iter() {
-            if riding.vehicle_of(ClientOccupant(key)).is_some()
+        for (key, _) in self.client.replica_store.view().iter_bases() {
+            if riding.is_passenger(ClientOccupant(key))
+                && !lp.common.lv.bodies.mobs.contains(key)
                 && let Some((id, pos)) = self.pick_at(key)
             {
                 storage.move_id(id, pos);
