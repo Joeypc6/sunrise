@@ -925,16 +925,20 @@ impl ClientGame<'_> {
     fn client_body_riders(&self, lp: &crate::game::ClientTurn) -> Vec<(EntityKey, u32)> {
         let view = self.client.replica_store.view();
         let graph = view.riding();
+        if !graph.has_entity_riders() {
+            return Vec::new();
+        }
         let me = self.client.replicas.local_id().map(|id| id.wire.get());
         let rows = self
             .client
             .remote
             .as_ref()
             .map(|remote| &remote.general.rows);
-        let mut riders: Vec<(usize, u32, EntityKey, u32)> = view
-            .iter_bases()
-            .filter_map(|(key, _)| {
-                let vehicle = graph.vehicle_of(ClientOccupant(key))?.key();
+        let mut riders: Vec<(usize, u32, EntityKey, u32)> = graph
+            .iter_entity_riders()
+            .filter_map(|(rider, vehicle)| {
+                let key = rider.key();
+                view.base(key)?;
                 let wire = self.client.replicas.wire_of_key(key)?.get();
                 if Some(wire) == me
                     || lp.common.lv.bodies.mobs.contains(key)
@@ -944,12 +948,10 @@ impl ClientGame<'_> {
                 {
                     return None;
                 }
-                let vehicle = self.client.replicas.wire_of_key(vehicle)?.get();
-                let depth = std::iter::successors(Some(ClientOccupant(key)), |&rider| {
-                    graph.vehicle_of(rider)
-                })
-                .take(64)
-                .count();
+                let vehicle = self.client.replicas.wire_of_key(vehicle.key())?.get();
+                let depth = std::iter::successors(Some(rider), |&r| graph.vehicle_of(r))
+                    .take(64)
+                    .count();
                 Some((depth, wire, key, vehicle))
             })
             .collect();

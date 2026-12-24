@@ -66,20 +66,26 @@ impl crate::game::ServerGame<'_> {
         // Resolve every passenger before any family is removed: whatever column holds it, it
         // leaves with its root's chunk (`getPassengersAndSelf` of the entities being unloaded).
         // LOOKUP
-        let riders: FxHashMap<u32, bool> = lp
-            .common
-            .lv
-            .store
-            .iter_live_bases()
-            .filter_map(|(_, base)| {
-                let id = base.id.get();
-                let root = self.riding_root(lp, self.vehicle_of(lp, id)?)?;
-                let root_at = object_memory::key_of_id(lp, root)
-                    .and_then(|key| lp.common.lv.store.base(key))
-                    .map_or(base.position(), EntityBase::position);
-                Some((id, !ridden_roots.contains(&root) && gone(root_at)))
-            })
-            .collect();
+        let riders: FxHashMap<u32, bool> = if lp.common.lv.store.riding().has_entity_riders() {
+            lp.common
+                .lv
+                .store
+                .riding()
+                .iter_entity_riders()
+                .filter_map(|(rider, _)| {
+                    let key = rider.entity_key()?;
+                    let base = lp.common.lv.store.base(key).filter(|b| !b.is_removed())?;
+                    let id = base.id.get();
+                    let root = self.riding_root(lp, self.vehicle_of(lp, id)?)?;
+                    let root_at = object_memory::key_of_id(lp, root)
+                        .and_then(|key| lp.common.lv.store.base(key))
+                        .map_or(base.position(), EntityBase::position);
+                    Some((id, !ridden_roots.contains(&root) && gone(root_at)))
+                })
+                .collect()
+        } else {
+            FxHashMap::default()
+        };
         let held = |base: &EntityBase| ridden_roots.contains(&base.id.get());
         let at = |base: &EntityBase| base.position();
         let lv = &lp.common.lv;
