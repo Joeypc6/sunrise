@@ -47,7 +47,7 @@ use sunrise_gameplay_common::game::api_values::block_edit::block_predicate_match
 use sunrise_protocol::packets::play::{self, Clientbound as C};
 use sunrise_sim::store::{
     base::BaseFlags, entity_store::SyncBits, key::EntityKey, occupant::ServerOccupant,
-    owner::ServerTarget, section_index::unpack_section,
+    owner::ServerTarget,
 };
 use sunrise_world::registry::BlockStateId;
 
@@ -259,54 +259,6 @@ impl crate::game::ServerGame<'_> {
             })
             .collect()
     }
-    /// [`level_candidates`](Self::level_candidates) in `EntityLookup.getEntities` order, the
-    /// order the entities were added to the level: a selector with no search box.
-    pub(in crate::game) fn global_selector_candidates(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
-        alive_only: bool,
-    ) -> Vec<Target> {
-        let mut candidates = self.level_candidates(lp, alive_only);
-        let added: FxHashMap<i32, usize> = lp // LOOKUP: each entity's place in the lookup
-            .common
-            .lv
-            .store
-            .iter_live_lookup_order()
-            .enumerate()
-            .map(|(at, (_, base))| (base.id.wire(), at))
-            .collect();
-        candidates.sort_by_cached_key(|target| {
-            target
-                .non_player_entity_id()
-                .and_then(|id| added.get(&id).copied())
-                .unwrap_or(usize::MAX)
-        });
-        candidates
-    }
-
-    /// [`level_candidates`](Self::level_candidates) in `EntitySectionStorage.getEntities` order, a
-    /// selector with a search box: sections by x, then by z and y as their packed keys sort
-    /// (negative after non-negative), each in the order its entities joined it.
-    pub(in crate::game) fn section_selector_candidates(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
-        alive_only: bool,
-    ) -> Vec<Target> {
-        let mut candidates = self.level_candidates(lp, alive_only);
-        let store = &lp.common.lv.store;
-        candidates.sort_by_cached_key(|target| {
-            target
-                .entity_id()
-                .and_then(|id| entity_key_of(store, id))
-                .and_then(|key| store.sections().section_of(ServerOccupant::Entity(key)))
-                .map_or((i32::MAX, u32::MAX, u32::MAX, u32::MAX), |seat| {
-                    let section = unpack_section(seat.section);
-                    (section.x, section.z as u32, section.y as u32, seat.at)
-                })
-        });
-        candidates
-    }
-
     /// `ServerLevel.getEntityOrPart` for a part: the `EnderDragonPart` of the
     /// level in place with this network id. `level_entity` does not find it,
     /// as `Level.getEntity` does not: no selector or command reaches a part.
