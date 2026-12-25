@@ -621,7 +621,7 @@ impl crate::game::ServerGame<'_> {
         Ok(())
     }
 
-    /// What the rider's own side does once the store seats it: a player's view and advancement, a mob's place on its seat and its lead.
+    /// What the rider's own side does once the store seats it: a player's seat, view and advancement, and a mob's lead. `Entity.startRiding` leaves a rider of any other entity where it was; its first `rideTick` moves it onto the seat.
     fn seated_rider(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -651,7 +651,15 @@ impl crate::game::ServerGame<'_> {
                 self.mounted_player(lp, vehicle_id);
             }
             Target::Mob(id) => {
-                self.seat_mob(lp, id);
+                // The level walk gives a player's riders no `rideTick`, so `entity_ride_player`'s mob sits now.
+                if matches!(vehicle, Target::Player | Target::Guest(_))
+                    && let (Some(vehicle), Some(rider)) = (
+                        self.riding_target_occupant(lp, vehicle),
+                        self.riding_target_occupant(lp, rider),
+                    )
+                {
+                    self.position_passenger(lp, vehicle, rider);
+                }
                 self.break_leash(lp, id, true, false);
             }
             _ => {}
@@ -2465,12 +2473,17 @@ pub mod tests {
                 for (rider, vehicle) in [(cart, boat), (pig, boat), (stand, cart)] {
                     assert!(game.entity_start_riding(lp, rider, vehicle, true).is_ok());
                 }
-                // Boarding immediately moves the pig to the second boat seat.
-                let [x, pig_y, z] = game.entity_position(lp, pig).unwrap();
-                assert_ne!([x, z], [2.5, 2.5]);
+                // No rider has ticked yet, so each is still where it boarded from.
+                for (rider, at) in [
+                    (cart, [2.75, 64.5, 2.7]),
+                    (pig, [2.1, 64.625, 2.2]),
+                    (stand, [3.0, 65.0, 3.0]),
+                ] {
+                    assert_eq!(game.entity_position(lp, rider), Some(at));
+                }
                 let expected = [
                     doubles(&[2.5, 64.5, 2.5]),
-                    doubles(&[2.5, pig_y, 2.5]),
+                    doubles(&[2.5, 64.625, 2.5]),
                     doubles(&[2.75, 65.0, 2.7]),
                 ];
                 for (rider, pos) in [cart, pig, stand].into_iter().zip(&expected) {

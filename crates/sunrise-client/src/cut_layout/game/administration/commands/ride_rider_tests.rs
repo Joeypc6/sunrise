@@ -29,6 +29,8 @@ const RIDERS: [(&str, &str); 5] = [
     ("minecraft:snowball", ""),
 ];
 
+const PIG: (&str, &str) = ("minecraft:pig", ",NoAI:1b");
+
 /// Each vehicle kind, its NBT and its `passengerAttachments` height (`EntityTypes`).
 const VEHICLES: [(&str, &str, f32); 3] = [
     ("minecraft:minecart", "", 0.1875),
@@ -137,6 +139,43 @@ fn a_non_living_rider_mounts_carts_and_pigs_and_gets_off() {
                 assert_eq!(vehicle_of(lp, r), None, "{case}: stays off");
             }
         }
+    });
+}
+
+/// `Entity.startRiding` links the rider without moving it; `Entity.rideTick`
+/// then has the vehicle position it. `ServerPlayer.startRiding` calls
+/// `positionRider` itself, so a player is seated at once.
+#[test]
+#[ignore = "daily"]
+fn a_rider_takes_its_seat_on_its_first_ride_tick_and_a_player_at_once() {
+    scene(|game, lp| {
+        let riders = [PIG, ("minecraft:marker", "")];
+        for (row, rider) in riders.into_iter().chain(RIDERS).enumerate() {
+            let n = 100 + 2 * row as u32;
+            let (v, r) = (n, n + 1);
+            let z = 1.5 + 2.0 * row as f64;
+            let pig = summon(game, lp, PIG, [1.5, 64.0, z], v);
+            let passenger = summon(game, lp, rider, [6.5, 66.0, z], r);
+            let command = format!("ride {passenger} mount {pig}");
+            assert!(game.run_command(lp, &command), "{}: mount", rider.0);
+            assert_eq!(vehicle_of(lp, r), find(lp, v), "{}: mounted", rider.0);
+            assert_eq!(
+                position(lp, r),
+                Vec3::new(6.5, 66.0, z),
+                "{}: moved before its ride tick",
+                rider.0
+            );
+            game.tick_entities_walk(lp, true).unwrap();
+            assert_seated(lp, r, v, 0.86875, rider.0);
+        }
+
+        let pig = summon(game, lp, PIG, [12.5, 64.0, 8.5], 1);
+        assert!(game.run_command(lp, &format!("ride @p mount {pig}")));
+        let at = lp.common.pl.player.as_ref().unwrap().position;
+        // The pig's passenger point less the player's own 0.6 vehicle attachment.
+        let y = 64.0 + f64::from(0.86875_f32) - 0.6;
+        assert_eq!((at.x, at.z), (12.5, 8.5));
+        assert!((at.y - y).abs() < 1e-6, "{} is not {y}", at.y);
     });
 }
 

@@ -527,7 +527,6 @@ impl crate::game::ServerGame<'_> {
                                 m.ai.nav.stop();
                             }
                             count = self.seated_passenger_count(lp, id);
-                            self.seat_mob(lp, mob_wire);
                             // Mob.startRiding drops its lead.
                             self.break_leash(lp, mob_wire, true, false);
                             self.vehicle_picked_up();
