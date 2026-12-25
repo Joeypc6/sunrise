@@ -844,6 +844,12 @@ impl crate::game::ClientGame<'_> {
                     );
                 }
             }
+            let scale = lp
+                .common
+                .pl
+                .player
+                .as_ref()
+                .map_or(1.0, |p| f64::from(p.scale));
             let view = self.client.replica_store.view();
             let place = self
                 .local_key()
@@ -856,7 +862,7 @@ impl crate::game::ClientGame<'_> {
                     cart,
                     base.position(),
                     base.yaw,
-                    CartRider::player(place, 1.0),
+                    CartRider::player(place, scale),
                 );
                 self.place_local_rider(lp, wire, seat, None, teleport);
             }
