@@ -731,7 +731,7 @@ pub fn decode_readonly_full(
                 if let Ok(blocks) =
                     PalettedContainer::from_packed(block_strategy(), palette, data.as_deref())
                 {
-                    target.blocks = blocks;
+                    target.blocks = blocks.into();
                 }
             }
             if let Some(b) = section.get("biomes")
@@ -837,7 +837,7 @@ fn decode_column(
             if let Ok(blocks) =
                 PalettedContainer::from_packed(block_strategy(), palette, data.as_deref())
             {
-                target.blocks = blocks;
+                target.blocks = blocks.into();
             }
         }
         if let Some(b) = section.get("biomes")
