@@ -2326,7 +2326,7 @@ fn mod_block_entity_round_trips() {
         r#"Items:{energy:5}"#,
         r#"Items:[1,2,3]"#,
         r#"Items:[{Slot:0b,id:"minecraft:air",count:1}]"#,
-        r#"Items:[{Slot:0b,id:"minecraft:stone",count:1,note:"mine"}]"#,
+        r#"Items:[{Slot:0b,note:"mine"}]"#,
     ] {
         let saved = sunrise_core::nbt::parse_snbt(&format!(
             r#"{{id:"gtmod:cable",x:0,y:0,z:0,{items},components:{{}},keepPacked:0b}}"#
@@ -2375,11 +2375,15 @@ fn mod_block_entity_round_trips() {
         block_entity_encode::encode(pos, &back, "gtmod:macerator", &Default::default()),
         reordered
     );
-    // A lossless slot is modeled even beside an opaque row. Duplicate
-    // slot indices stay opaque because the engine cannot model both stacks.
+    // A slot is modeled even beside an opaque row. The last stack of a repeated
+    // slot takes it (`ContainerHelper.loadAllItems`).
     let duplicate =
         r#"Items:[{Slot:1b,id:"minecraft:stone",count:1},{Slot:1b,id:"minecraft:dirt",count:1}]"#;
     let modeled = [Some(crate::items::ItemStack::new("minecraft:stone", 1))];
+    let replaced = [
+        None,
+        Some(crate::items::ItemStack::new("minecraft:dirt", 1)),
+    ];
     let parse = |items| {
         sunrise_core::nbt::parse_snbt(&format!(
             r#"{{id:"gtmod:cable",x:0,y:0,z:0,{items},components:{{}},keepPacked:0b}}"#
@@ -2389,11 +2393,15 @@ fn mod_block_entity_round_trips() {
     };
     for (input, output, slots) in [
         (
-            r#"Items:[{Slot:1b,id:"minecraft:stone",count:1,note:"mine"},{Slot:0b,id:"minecraft:stone",count:1}]"#,
-            r#"Items:[{Slot:0b,id:"minecraft:stone",count:1},{Slot:1b,id:"minecraft:stone",count:1,note:"mine"}]"#,
+            r#"Items:[{Slot:1b,note:"mine"},{Slot:0b,id:"minecraft:stone",count:1}]"#,
+            r#"Items:[{Slot:0b,id:"minecraft:stone",count:1},{Slot:1b,note:"mine"}]"#,
             modeled.as_slice(),
         ),
-        (duplicate, duplicate, &[]),
+        (
+            duplicate,
+            r#"Items:[{Slot:1b,id:"minecraft:dirt",count:1}]"#,
+            replaced.as_slice(),
+        ),
     ] {
         let (pos, back) = decode_block_entity(&parse(input)).expect("mod block entity");
         let crate::containers::BlockEntity::Mod(m) = &back else {
@@ -2471,18 +2479,22 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
     );
 
     // Rows outside the declared shape, slots past a byte, Int slots that are not the byte
-    // form, duplicates and slotless entries all remain opaque verbatim.
+    // form and slotless entries all remain opaque verbatim. The last row of slot 5 takes it.
     let mixed = parse(
         r#"{id:"test:vault",x:4,y:64,z:-2,Items:[{Slot:0b,id:"minecraft:stone",count:3},{Slot:256,id:"minecraft:dirt",count:7},{Slot:-1,id:"minecraft:coal",count:1},{Slot:1,id:"minecraft:sand",count:1},{Slot:5b,id:"minecraft:dirt",count:1},{Slot:5b,id:"minecraft:dirt",count:2},{Slot:9b,id:"minecraft:dirt",count:1},{raw:"no slot"}]}"#,
     );
     let bounded =
         decode_mod_block_entity("test:vault".into(), &mixed, 9, &[]).expect("bounded vault");
     assert_eq!(bounded.items[0].as_ref(), Some(&stone));
-    assert!(bounded.items.iter().skip(1).all(Option::is_none));
+    assert_eq!(
+        bounded.items[5].as_ref(),
+        Some(&ItemStack::new("minecraft:dirt", 2))
+    );
+    assert_eq!(bounded.items.iter().flatten().count(), 2);
     assert_eq!(
         bounded.nbt.get_str("Items"),
         Some(&parse(
-            r#"[{Slot:256,id:"minecraft:dirt",count:7},{Slot:-1,id:"minecraft:coal",count:1},{Slot:1,id:"minecraft:sand",count:1},{Slot:5b,id:"minecraft:dirt",count:1},{Slot:5b,id:"minecraft:dirt",count:2},{Slot:9b,id:"minecraft:dirt",count:1},{raw:"no slot"}]"#
+            r#"[{Slot:256,id:"minecraft:dirt",count:7},{Slot:-1,id:"minecraft:coal",count:1},{Slot:1,id:"minecraft:sand",count:1},{Slot:9b,id:"minecraft:dirt",count:1},{raw:"no slot"}]"#
         ))
     );
 
