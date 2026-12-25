@@ -146,6 +146,8 @@ Content {
         EntityType {
             id: "entity_type_minecart:bare_cart",
             template: "minecraft:hopper_minecart",
+            client_tracking_range: None,
+            update_interval: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,
@@ -179,6 +181,8 @@ Content {
         EntityType {
             id: "entity_type_minecart:coded_cart",
             template: "minecraft:hopper_minecart",
+            client_tracking_range: None,
+            update_interval: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,
@@ -212,6 +216,8 @@ Content {
         EntityType {
             id: "entity_type_minecart:sieve_cart",
             template: "minecraft:hopper_minecart",
+            client_tracking_range: None,
+            update_interval: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,

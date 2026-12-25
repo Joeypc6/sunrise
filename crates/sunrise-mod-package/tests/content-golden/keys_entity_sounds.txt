@@ -59,6 +59,8 @@ Content {
         EntityType {
             id: "keys_entity_sounds:listener",
             template: "minecraft:zombie",
+            client_tracking_range: None,
+            update_interval: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,
@@ -104,6 +106,8 @@ Content {
         EntityType {
             id: "keys_entity_sounds:walker",
             template: "minecraft:zombie",
+            client_tracking_range: None,
+            update_interval: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,

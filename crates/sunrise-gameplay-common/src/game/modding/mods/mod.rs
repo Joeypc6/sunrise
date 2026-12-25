@@ -1712,20 +1712,25 @@ pub fn validate_entity_type_families(
     Ok(())
 }
 
-/// the mods' entity types' templates, which the tracker reads their settings
-/// from, and their minecart, thrown and arrow types, as their mob effects: set once,
+/// the mods' entity types' templates and own tracking settings, which the tracker
+/// reads, and their minecart, thrown and arrow types, as their mob effects: set once,
 /// from the startup root. Living types are mobs, loaded with vanilla's from the
 /// content root's `entity-types.json`.
 pub(in crate::game) fn register_entity_types(mods: &[sunrise_sim::mod_content::ContentMod]) {
     use sunrise_sim::{lan::track, minecart_types, projectiles};
     let mut types = sunrise_sim::mod_content::entity_types(mods);
-    let templates = types.iter().map(|t| (t.id.clone(), t.template.clone()));
+    let templates = types
+        .iter()
+        .map(|t| (t.id.clone(), t.template.clone(), (*t).into()));
     let templates_set = track::register_templates(templates);
     let templates_changed = !templates_set
-        && track::templates()
+        && (track::templates()
             .iter()
             .copied()
-            .ne(types.iter().map(|t| (t.id.as_str(), t.template.as_str())));
+            .ne(types.iter().map(|t| (t.id.as_str(), t.template.as_str())))
+            || types
+                .iter()
+                .any(|&t| track::own_tracking(&t.id) != track::OwnTracking::from(t)));
     let carts = types.iter().copied().filter(|t| t.is_minecart());
     let set = minecart_types::register_minecart_types(carts.clone());
     let carts_changed = !set

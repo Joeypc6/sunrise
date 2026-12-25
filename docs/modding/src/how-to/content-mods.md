@@ -1069,6 +1069,16 @@ chunk, `/summon <id>:<name>` makes one, and it has its template's row in `entity
 it. A world opened without the
 mod keeps the saved ones as they are, frozen in place. A dispenser does not throw it.
 
+Any entity type may set how clients are told of it, as `EntityType.Builder` does:
+
+| Key | What it does | When omitted |
+| --- | --- | --- |
+| `client_tracking_range` | How many chunks away clients see it (`clientTrackingRange`), a whole number from 0 to 255. The player's view distance still caps it. 0 never shows it to a client. | the template's |
+| `update_interval` | The ticks between two position updates to clients (`updateInterval`), a whole number from 1. 2147483647 is `noUpdateInterval`: only a change the game sends at once goes out. | the template's |
+
+A Java type whose builder sets neither has a range of 5 and an interval of 3, not its superclass's values: a port of a
+cart on `EntityType.Builder.of(...)` alone declares `"client_tracking_range": 5`, where the hopper minecart has 8.
+
 An arrow type copies vanilla's `Arrow`. Its `item` is one of the mod's own items (one type per item): the ammo that
 shoots it, as a mod's `ArrowItem` makes its own arrow in `createArrow`, and what picking it up gives. `base_damage`
 (vanilla's 2.0 by default) is its `AbstractArrow.baseDamage`, which its speed multiplies on a hit. `onHitEntity` rounds
@@ -1181,7 +1191,7 @@ tamed wolf type's hits are its owner's, as a wolf's are. A parrot type rides a p
 as itself; drawing it there is its mod's (an [entity layer](client/entity-layers.md)), as vanilla draws only its own
 parrot there. A skeleton type draws and shoots the bow it holds, keeps out of the sun and flees wolves, and one that holds none
 fights in melee; a drowned type goes to water, swims, and throws a trident it holds or fights in melee, as a drowned
-does. Every living type is tracked to clients as far, and as often, as its template. It has no `item` or
+does. It is tracked to clients as far, and as often, as its template unless it says otherwise (above). It has no `item` or
 `damage`. `attributes`
 sets default attribute values that differ from its template's (`EntityAttributeCreationEvent`), by attribute id, and
 only for attributes the template has; one it lacks stops the content root's build:

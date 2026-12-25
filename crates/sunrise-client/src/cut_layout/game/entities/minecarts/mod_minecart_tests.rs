@@ -36,7 +36,8 @@ const FILES: [(&str, &str); 6] = [
         r#"{"template":"minecraft:hopper_minecart","item":"ruby:sorter_cart",
             "pick_item":"ruby:sorter_cart","placement":"bare","dispensable":true,
             "display_block":"minecraft:gold_block","display_block_fixed":true,
-            "display_offset":9,"title":"container.ruby.sorter"}"#,
+            "display_offset":9,"title":"container.ruby.sorter",
+            "client_tracking_range":5,"update_interval":2}"#,
     ),
     (
         "entity_type/relay.json",
@@ -44,7 +45,8 @@ const FILES: [(&str, &str); 6] = [
     ),
     (
         "entity_type/loose.json",
-        r#"{"template":"minecraft:hopper_minecart","item":"ruby:loose_cart","placement":"none"}"#,
+        r#"{"template":"minecraft:hopper_minecart","item":"ruby:loose_cart","placement":"none",
+            "client_tracking_range":0}"#,
     ),
 ];
 
@@ -255,6 +257,12 @@ fn a_mod_cart_keeps_its_type_and_display_through_commands_and_a_save() {
             let check = |game: &mut ServerGame<'_>, lp: &mut ServerTurn| {
                 let (id, key, kind) = only_cart(lp);
                 assert_eq!(kind, "ruby:sorter");
+                // Tracked as declared, where the hopper minecart has 8 chunks and 3 ticks.
+                let kind = lp.common.lv.store.base(key).unwrap().kind;
+                assert_eq!(
+                    sunrise_sim::lan::track::settings_for_kind(kind),
+                    (5, 2, true)
+                );
                 let cart = lp.common.lv.bodies.carts.get(key).unwrap();
                 assert_eq!(cart.items.len(), 5);
                 assert_eq!(cart.items[3], Some(ItemStack::new("minecraft:stone", 7)));
@@ -285,6 +293,25 @@ fn a_mod_cart_keeps_its_type_and_display_through_commands_and_a_save() {
             lp.common.lv.world.queue_entity_nbt((0, 0), saved);
             game.spawn_loaded_entities(lp);
             check(game, lp);
+        },
+    );
+}
+
+/// `SpectateCommand` refuses an entity whose type has a `clientTrackingRange` of 0.
+#[test]
+#[ignore = "daily"]
+fn a_cart_with_no_tracking_range_cannot_be_spectated() {
+    with_carts(
+        "a_cart_with_no_tracking_range_cannot_be_spectated",
+        |game, lp| {
+            lp.common.pl.creative = false;
+            assert!(game.run_command(lp, "gamemode spectator"));
+            for (kind, spectated) in [("loose", false), ("relay", true)] {
+                let summon = format!("summon ruby:{kind} 5.5 200 5.5 {{NoGravity:1b}}");
+                assert!(game.run_command(lp, &summon));
+                let spectate = format!("spectate @e[type=ruby:{kind},limit=1]");
+                assert_eq!(game.run_command(lp, &spectate), spectated, "{kind}");
+            }
         },
     );
 }

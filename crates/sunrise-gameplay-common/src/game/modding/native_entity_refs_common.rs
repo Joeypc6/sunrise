@@ -1658,11 +1658,18 @@ mod store_resolution_tests {
                     |_| None,
                 )
                 .unwrap();
-                assert!(sunrise_sim::lan::track::register_templates([
-                    ("ruby:bolt".into(), "minecraft:snowball".into()),
-                    ("ruby:dart".into(), "minecraft:arrow".into()),
-                    ("ruby:hound".into(), "minecraft:wolf".into()),
-                ]));
+                assert!(sunrise_sim::lan::track::register_templates(
+                    [
+                        ("ruby:bolt", "minecraft:snowball"),
+                        ("ruby:dart", "minecraft:arrow"),
+                        ("ruby:hound", "minecraft:wolf"),
+                    ]
+                    .map(|(id, template)| (
+                        id.into(),
+                        template.into(),
+                        Default::default()
+                    ))
+                ));
                 assert!(sunrise_sim::projectiles::register_thrown_types([(
                     "ruby:bolt".into(),
                     "minecraft:snowball".into(),
