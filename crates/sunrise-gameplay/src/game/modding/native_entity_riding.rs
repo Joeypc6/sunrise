@@ -209,10 +209,13 @@ impl crate::game::ServerGame<'_> {
             {
                 Some(self.boat_dismount_target(lp, key, f64::from(rider.mob.width()), rider_yaw))
             } else if let Some((mount, mount_base)) = vehicle {
-                Some(
-                    self.horse_dismount_mobs(lp, (mount, mount_base), (rider.mob, rider.synced))
-                        .unwrap_or_else(|| super::mounts::on_top(mount, mount_base)),
-                )
+                Some(self.standing_mount_dismount(
+                    lp,
+                    (mount, mount_base),
+                    [rider.mob.width(), rider.mob.height()],
+                    rider_yaw,
+                    rider.synced.main_arm_left(),
+                ))
             } else {
                 self.cart_dismount_mob(lp, vehicle_id, rider.mob)
             }
@@ -235,6 +238,13 @@ impl crate::game::ServerGame<'_> {
                         guest.body.body.motion()?,
                     ))
                 }
+                Target::Stand(id) => Some(self.standing_mount_dismount(
+                    lp,
+                    (mount, mount_base),
+                    self.stand_dismount_size(lp, id)?,
+                    lp.common.lv.store.base(self.riding_wire_key(lp, id)?)?.yaw,
+                    false,
+                )),
                 _ => None,
             }
         } else {
@@ -343,15 +353,10 @@ impl crate::game::ServerGame<'_> {
     }
     /// Where getting off this vehicle puts `passenger` as it stands now, riding it or not. This
     /// is the game's own placement, from the code `stop_riding` runs, so it can differ from
-    /// `Entity.getDismountLocationForPassenger`. A player leaves a boat ahead of them or on top
-    /// of it, a cart beside or on top of it, a strider by vanilla's search, a happy ghast on
-    /// top, and any other mob beside or on top of it. A mob leaves a boat as a player does, a
-    /// cart by vanilla's search, a horse, camel or llama at its side or feet, and any other mob
-    /// on top: vanilla's searches for `Animal` and the strider don't reach mobs yet, and those
-    /// for horses, `Animal` and the cart don't reach players. Nothing rides anything else, so
-    /// there it is the top of the box. Reads only: no `mob_ride` or dismount veto is asked and
-    /// the passenger's pose stays. `None` for a stale handle, a passenger other than a player
-    /// or a mob, a player with no motion state, or a vehicle whose box Sunrise does not keep.
+    /// Query `Entity.getDismountLocationForPassenger` for a player, mob or armor stand
+    /// without changing pose or firing ride hooks. Boats, carts and mounts apply their
+    /// own searches, other vehicles use the top of their box. Stale handles and
+    /// passengers without a body or vehicles without bounds have no answer.
     pub(in crate::game) fn entity_dismount_location(
         &self,
         lp: &crate::game::server_side::ServerTurn,
@@ -372,7 +377,13 @@ impl crate::game::ServerGame<'_> {
                     let yaw = lp.common.lv.store.base(key)?.yaw;
                     Some(self.standing_boat_dismount(lp, boat, width, height, yaw))
                 } else if let Some((_, mount, base)) = self.mob_and_base(lp, id) {
-                    self.standing_horse_dismount(lp, (mount, base), width, height, false)
+                    Some(self.standing_mount_dismount(
+                        lp,
+                        (mount, base),
+                        [width, height],
+                        lp.common.lv.store.base(key)?.yaw,
+                        false,
+                    ))
                 } else {
                     self.stand_cart_dismount(lp, id, width, height)
                 }
@@ -2504,16 +2515,111 @@ pub mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn riding_animals_search_for_all_living_passengers() {
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                lay_floor(game, lp);
+                let at = Vec3::new(0.5, 64.0, 0.5);
+                let guest = add_riding_guest(game, lp);
+                give_riding_body(game, lp, 1);
+                let riders = [
+                    guest_entity(game, lp, guest),
+                    add_mob(game, lp, 100, "minecraft:zombie", at),
+                    add_stand(game, lp, 101, at),
+                ];
+                let pig = add_mob(game, lp, 102, "minecraft:pig", at);
+                let strider = add_mob_facing(game, lp, 103, "minecraft:strider", at, 90.0);
+                for rider in riders {
+                    assert_eq!(get_off(game, lp, rider, pig), [-0.5, 64.0, 0.5]);
+                    assert_eq!(get_off(game, lp, rider, strider), [0.5, 64.0, 1.5]);
+                }
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                for x in -1..=1 {
+                    for z in -1..=1 {
+                        if (x, z) != (0, 0) && (x, z) != (0, 1) {
+                            for y in 64..=66 {
+                                lp.common.lv.world.set(x, y, z, stone).unwrap();
+                            }
+                        }
+                    }
+                }
+                // South is the eighth and last candidate for a south-facing animal.
+                for rider in riders {
+                    assert_eq!(get_off(game, lp, rider, pig), [0.5, 64.0, 1.5]);
+                }
+                for y in 64..=66 {
+                    lp.common.lv.world.set(0, y, 1, stone).unwrap();
+                }
+                for rider in riders {
+                    assert_near(get_off(game, lp, rider, pig), [0.5, 64.9, 0.5]);
+                    assert_near(get_off(game, lp, rider, strider), [0.5, 65.7, 0.5]);
+                }
+            })
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn riding_player_saves_boat_center_without_moving_the_second_seat() {
+        use sunrise_sim::save::doubles;
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                lay_floor(game, lp);
+                let at = Vec3::new(2.5, 64.0, 2.5);
+                let guest = add_riding_guest(game, lp);
+                give_riding_body(game, lp, 1);
+                let player = guest_entity(game, lp, guest);
+                let boat = add_boat(game, lp, 100, "oak", at, 45.0);
+                let other = add_guest(game, lp, 2, 456, Some(21));
+                give_riding_body(game, lp, 2);
+                let first = guest_entity(game, lp, other);
+                game.entity_start_riding(lp, first, boat, true).unwrap();
+                game.entity_start_riding(lp, player, boat, true).unwrap();
+                assert_eq!(
+                    collect_entity_visit(|visit| boat.visit_passengers(&game.at_ref(lp), visit)),
+                    Ok(vec![first, player])
+                );
+                let seat = game.server_boat_seat_of(lp, 100, player.id().get());
+                assert_ne!([seat.x, seat.z], [at.x, at.z]);
+                crate::game::native_guest_turn_tests::with_guest_body(game, 1, |parts| {
+                    parts.body.set_position([seat.x, seat.y, seat.z])
+                });
+                let expected = doubles(&[at.x, seat.y, at.z]);
+                let guest = &game.server.lan.as_ref().unwrap().hub.guests[0];
+                let position = game.riding_save_position(lp, &guest.dimension, guest.player);
+                assert_eq!(position, Some([at.x, seat.y, at.z]));
+                game.as_player(lp, 1, |game, lp| {
+                    game.sync_level(lp);
+                    assert_eq!(
+                        game.common.level.player_tag(game.res.items()).get("Pos"),
+                        Some(&expected)
+                    );
+                })
+                .unwrap();
+                assert_eq!(
+                    game.entity_position(lp, player),
+                    Some([seat.x, seat.y, seat.z])
+                );
+            })
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn a_mob_gets_off_where_the_query_says() {
         super::super::native_entity_refs::tests::with_game(|game| {
             game.with_turn(|game, lp| {
                 lay_floor(game, lp);
                 let at = Vec3::new(0.5, 64.0, 0.5);
                 let rider = add_mob(game, lp, 100, "minecraft:zombie", at);
-                // On top of every mob with no rule of its own, an `Animal` and a strider included.
+                let cow = add_mob(game, lp, 101, "minecraft:cow", at);
+                assert_eq!(get_off(game, lp, rider, cow), [-0.5, 64.0, 0.5]);
                 for (id, name, height) in [
-                    (101, "minecraft:cow", 1.4),
-                    (102, "minecraft:strider", 1.7),
                     (103, "minecraft:spider", 0.9),
                     (104, "minecraft:happy_ghast", 4.0),
                 ] {
@@ -2738,8 +2844,8 @@ pub mod tests {
                     assert!(!cow.detach_leash(&mut game.at(lp), false));
                     assert!(cow.leash_to(&mut game.at(lp), holder));
                     assert!(cow.detach_leash(&mut game.at(lp), true));
-                    // At the cow's feet, on top of the pig it was taken off.
-                    take_one_lead(game, lp, Vec3::new(0.5, 64.0 + f64::from(0.9_f32), 0.5));
+                    // At the cow's feet, to the right of the south-facing pig.
+                    take_one_lead(game, lp, Vec3::new(-0.5, 64.0, 0.5));
                     assert_eq!(*unleashed.lock().unwrap(), 2);
 
                     // A boat is leashable too, and a player is not.
