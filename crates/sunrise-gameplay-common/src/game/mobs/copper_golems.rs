@@ -1,12 +1,8 @@
 //! Copper golem constants and role-neutral item/shearing queries.
-use sunrise_items::items::ItemStack;
-use sunrise_sim::{
-    mobs::{
-        Mob,
-        transport_items::{held, set_held},
-    },
-    store::key::EntityKey,
-};
+use sunrise_sim::{mobs::Mob, store::key::EntityKey};
+
+/// CopperGolem.dropEquipment only drops preserved slots still occupied after custom death loot.
+pub use sunrise_sim::mobs::drops::drop_preserved_equipment as golem_preserved_equipment;
 
 /// `ContainerOpenersCounter.CHECK_TICK_DELAY`.
 pub const RECHECK_TICKS: i64 = 5;
@@ -27,23 +23,4 @@ impl crate::game::CommonGame<'_> {
                     .is_some_and(|t| t.contains(&*a.item))
             })
     }
-}
-
-/// `Mob.dropPreservedEquipment`: the guaranteed drops in `EquipmentSlot`
-/// order, the carried stack (main hand) then the antenna flower (saddle) a
-/// golem was given, taken off the golem. An antenna item without a guaranteed
-/// chance (a `/summon`'s) stays.
-pub fn golem_preserved_equipment(m: &mut Mob) -> Vec<ItemStack> {
-    let mut stacks = Vec::new();
-    if let Some(stack) = held(m).cloned() {
-        set_held(m, None);
-        stacks.push(stack);
-    }
-    if sunrise_sim::mobs::drops::is_preserved(m, "saddle")
-        && let Some(antenna) = m.saddle_item()
-    {
-        m.set_saddle(None);
-        stacks.push(antenna);
-    }
-    stacks
 }

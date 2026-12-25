@@ -522,6 +522,25 @@ mod tests {
             .any(|d| matches!(d, Drop::Item(s) if &*s.item == item))
     }
 
+    #[test]
+    fn copper_golem_death_leaves_no_second_carried_stack() {
+        use crate::mobs::transport_items::{held, set_held};
+        let mut golem = mob("minecraft:copper_golem", Species::CopperGolem);
+        let stack = ItemStack::new("minecraft:stone", 16);
+        set_held(&mut golem, Some(stack.clone()));
+        golem.set_guaranteed_drop(sunrise_items::equipment::MAINHAND);
+        let drops = dies(&mut golem, false, &mut Plain(None, Vec::new()));
+        assert!(matches!(drops.as_slice(), [Drop::Item(item)] if item == &stack));
+        // CopperGolem.dropEquipment checks the carried stack after custom death loot.
+        assert!(held(&golem).is_none());
+        assert!(drop_preserved_equipment(&mut golem).is_empty());
+
+        // Without a loot roll the preserved-equipment pass takes the stack itself.
+        set_held(&mut golem, Some(stack.clone()));
+        assert_eq!(drop_preserved_equipment(&mut golem), vec![stack]);
+        assert!(held(&golem).is_none());
+    }
+
     /// A wolf's armor is the body slot, with the durability it lost; a helmet beside it reads from the head slot.
     #[test]
     fn a_wolfs_slots_read_apart() {
