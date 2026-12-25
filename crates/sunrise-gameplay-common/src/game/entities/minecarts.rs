@@ -350,16 +350,34 @@ pub fn push_along(push: Vec3, movement: Vec3) -> Vec3 {
         push
     }
 }
-/// `Entity.positionRider` for a player in a minecart: the cart's passenger attachment added to the
-/// cart's place first (`getPassengerRidingPosition`), then `Avatar.DEFAULT_VEHICLE_ATTACHMENT`
-/// taken off, in that order, so the seat rounds as vanilla's does.
-pub fn player_cart_seat(cart: Vec3) -> Vec3 {
-    player_cart_seat_scaled(cart, 1.0)
+/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`: a player sits this far below its vehicle's passenger
+/// point, times its `minecraft:scale`.
+pub const PLAYER_VEHICLE_ATTACHMENT: f64 = 0.6;
+/// Who sits in a cart: its species when it is a mob, its place among the passengers, and its own
+/// vehicle attachment.
+#[derive(Clone, Copy, Debug)]
+pub struct CartRider {
+    pub species: Option<Species>,
+    pub seat: usize,
+    pub vehicle_attachment: f64,
 }
-/// `player_cart_seat` for a player of `minecraft:scale` `scale`: its vehicle attachment scales with it.
-pub fn player_cart_seat_scaled(cart: Vec3, scale: f64) -> Vec3 {
-    let at = cart_seat(cart, PASSENGER_Y);
-    Vec3::new(at.x, at.y - 0.6 * scale, at.z)
+impl CartRider {
+    /// A player of `minecraft:scale` `scale`.
+    pub fn player(seat: usize, scale: f64) -> Self {
+        Self {
+            species: None,
+            seat,
+            vehicle_attachment: PLAYER_VEHICLE_ATTACHMENT * scale,
+        }
+    }
+    /// An entity that is not living: `EntityAttachment.VEHICLE` falls back to its feet.
+    pub fn general(seat: usize) -> Self {
+        Self {
+            species: None,
+            seat,
+            vehicle_attachment: 0.0,
+        }
+    }
 }
 /// The placeholder container key under which an open cart's items live.
 pub const CART_KEY_Y: i32 = sunrise_sim::lan::menu::VEHICLE_KEY_Y;
@@ -398,15 +416,12 @@ pub fn can_ride_cart(species: Species, boarding_cooldown: i32) -> bool {
     boarding_cooldown <= 0 && !matches!(species, Species::Warden | Species::Wither)
 }
 
-/// `Entity.positionRider` on an `AbstractMinecart`: the seat offset
-/// (`cart_seat_offset`) above the cart.
-pub fn cart_seat(cart: Vec3, seat_offset: f64) -> Vec3 {
-    Vec3::new(cart.x, cart.y + seat_offset, cart.z)
-}
-
-/// A general rider's seat on a cart: the cart's passenger attachment with no vehicle attachment of its own.
-pub fn cart_general_seat(cart: Vec3) -> Vec3 {
-    cart_seat(cart, PASSENGER_Y)
+/// `Entity.positionRider` on an `AbstractMinecart` at `at`, facing `yaw`: the cart's passenger
+/// attachment added to its place first (`getPassengerRidingPosition`), then the rider's own vehicle
+/// attachment taken off, in that order, so the seat rounds as vanilla's does.
+pub fn cart_seat(cart: &Minecart, at: Vec3, yaw: f32, rider: CartRider) -> Vec3 {
+    let attachment = cart_attachment(cart.custom_type, rider.species, rider.seat);
+    riders::seat(attachment, rider.vehicle_attachment, at, yaw)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

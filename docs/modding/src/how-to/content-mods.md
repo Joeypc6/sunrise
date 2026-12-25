@@ -1079,6 +1079,18 @@ Any entity type may set how clients are told of it, as `EntityType.Builder` does
 A Java type whose builder sets neither has a range of 5 and an interval of 3, not its superclass's values: a port of a
 cart on `EntityType.Builder.of(...)` alone declares `"client_tracking_range": 5`, where the hopper minecart has 8.
 
+Any entity type may also set `display_name`, a translation key, as a class overriding `Entity.getDisplayName` does:
+
+```json
+{ "template": "minecraft:zombie", "display_name": "entity.ruby.warden_of_the_vault" }
+```
+
+That text, with no color, hover or click of its own, is then the entity's name wherever the game shows its display name:
+command messages (`/kill`, `/data get`, `/damage`, `/tp`, `/say` run as it), selectors in text, death messages, a mob's
+name tag and the title of the menu it opens. Its custom name and its team's color, prefix and suffix are not shown
+there, though the entity keeps both: `@e[name=...]`, `Entity.getName` and a drop's name still read the custom name.
+Without it the display name is vanilla's: the custom name, or `entity.<id>.<name>`, in the team's formatting.
+
 An arrow type copies vanilla's `Arrow`. Its `item` is one of the mod's own items (one type per item): the ammo that
 shoots it, as a mod's `ArrowItem` makes its own arrow in `createArrow`, and what picking it up gives. `base_damage`
 (vanilla's 2.0 by default) is its `AbstractArrow.baseDamage`, which its speed multiplies on a hit. `onHitEntity` rounds
@@ -1155,12 +1167,14 @@ the cart's custom name:
 | `display_block` | The block whose default state the cart carries (`getDefaultDisplayBlockState`). | the template's hopper |
 | `display_block_fixed` | `true` always shows `display_block`, as a class overriding `getDisplayBlockState` does: a `DisplayState` in the cart's data is saved but not shown. | `false` |
 | `display_offset` | The block's height in the cart, in sixteenths of a block (`getDefaultDisplayOffset`). | the template's 1 |
-| `title` | A translation key for the menu's title, whatever the cart is named. | the cart's own title |
+| `title` | A translation key for the menu's title alone, whatever the cart is named. It wins over `display_name` there and changes no other place the name shows. | `display_name`, else the cart's own title |
+| `passenger_attachments` | Where its riders sit, as for a living type ([below](#passenger-attachment-points)). | the top of its box, 0.7 above its feet: an `EntityType.Builder` that sets none has that, and only vanilla's own carts set 0.1875 |
 | `menu` | The menu the cart opens: `minecraft:hopper`, or one of the mod's own [menus](client/screens.md) with exactly five plain container slots and no `data_slots`, `crafting` or other link to a block. | `minecraft:hopper` |
 
 While `item` places the cart or a dispenser does, it must be one of the mod's own items, and one type per item. With
 `placement` `none` and no `dispensable` it is only the drop, and may be any item. The thrown, arrow and living types'
-own keys are refused on a minecart, and the keys in the table on any other type.
+own keys are refused on a minecart, and the keys in the table on any other type (a living type has
+`passenger_attachments` too).
 
 The cart is saved with its chunk under its own id, `/summon <id>:<name>` makes one, `@e[type=<id>:<name>]` finds it and
 `/data` reads and writes it as a hopper minecart. It has the hopper minecart's row in `entity-types.json` and its model
@@ -1285,11 +1299,12 @@ make it immune to ordinary fire.
 
 ##### Passenger attachment points
 
-An entity type can set `passenger_attachments` to seat offsets relative to its feet.
+A living type or a minecart can set `passenger_attachments` to seat offsets relative to its feet.
 A list of exactly three plain numbers is **one** `[x, y, z]` point, not three heights.
 For multiple seats use nested points, for example `[[1, 2, 3], [-1, 4, 5]]`.
 Seats follow passenger order; extra passengers use the last point. Offsets scale with
-the entity and rotate with its yaw.
+the entity and rotate with its yaw. The rider's own seat offset still applies (a player sits 0.6 lower), and a villager
+or wandering trader sits at any minecart's feet, as `AbstractMinecart.getPassengerAttachmentPoint` has it.
 
 #### Custom attributes
 

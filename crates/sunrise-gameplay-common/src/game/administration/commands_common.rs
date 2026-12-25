@@ -942,8 +942,25 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
         crate::game::Side::actor_name(self.side_state()).unwrap_or(PLAYER_NAME)
     }
 
+    /// The component a content type's own `Entity.getDisplayName` answers for `t`, whatever its
+    /// custom name and team; `None` when the type keeps vanilla's.
+    fn fixed_display_name(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        t: Target,
+    ) -> Option<Text> {
+        use sunrise_sim::entity_display_names;
+        if !entity_display_names::any() {
+            return None;
+        }
+        entity_display_names::display_name(&self.target_type(lp, t))
+    }
+
     /// Entity.getDisplayName.
     fn target_name(&self, lp: &crate::game::Turn<Self::TurnSide>, t: Target) -> Text {
+        if let Some(name) = self.fixed_display_name(lp, t) {
+            return name;
+        }
         match t {
             Target::Player => {
                 let name = self.acting_player_name(lp);

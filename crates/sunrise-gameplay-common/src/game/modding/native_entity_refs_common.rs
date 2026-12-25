@@ -1538,6 +1538,10 @@ pub trait NativeEntityRefsCommonGameExt7<'__sg>: crate::game::SideGame<'__sg> {
                 return Some(name.plain());
             }
         }
+        // A type's own `getDisplayName` leaves its `getName` as vanilla's.
+        if self.fixed_display_name(lp, t).is_some() {
+            return Some(self.target_base_name(lp, t).plain());
+        }
         Some(self.target_name(lp, t).plain())
     }
 

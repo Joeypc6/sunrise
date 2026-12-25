@@ -1305,6 +1305,15 @@ mod vehicle_menu_tests {
             opens(r#","title":"container.ruby.cart","menu":"ruby:cart""#),
             ("ruby:cart", "container.ruby.cart".to_owned())
         );
+        // The menu asks `getDisplayName`, unless the cart titles it itself.
+        assert_eq!(
+            opens(r#","display_name":"name.ruby.cart""#),
+            ("minecraft:hopper", "name.ruby.cart".to_owned())
+        );
+        assert_eq!(
+            opens(r#","display_name":"name.ruby.cart","title":"container.ruby.cart""#).1,
+            "container.ruby.cart"
+        );
         assert_eq!(vehicle_menu("minecraft:minecart", None), None);
     }
 }

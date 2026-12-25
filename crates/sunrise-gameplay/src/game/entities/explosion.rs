@@ -356,6 +356,9 @@ impl crate::game::ServerGame<'_> {
         id: u32,
         kind: &str,
     ) -> Text {
+        if let Some(name) = sunrise_sim::entity_display_names::display_name(kind) {
+            return name;
+        }
         self.common
             .persist_raw(&lp.common, id)
             .and_then(|r| r.get("CustomName"))

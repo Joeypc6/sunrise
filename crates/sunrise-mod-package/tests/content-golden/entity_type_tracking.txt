@@ -101,6 +101,7 @@ Content {
             update_interval: Some(
                 3,
             ),
+            display_name: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,
@@ -136,6 +137,7 @@ Content {
             update_interval: Some(
                 2147483647,
             ),
+            display_name: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,
@@ -171,6 +173,7 @@ Content {
                 255,
             ),
             update_interval: None,
+            display_name: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,
@@ -208,6 +211,7 @@ Content {
             update_interval: Some(
                 1,
             ),
+            display_name: None,
             allowed_in_peaceful: None,
             shadow_radius: None,
             shadow_strength: None,

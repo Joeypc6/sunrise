@@ -40,6 +40,11 @@ pub struct EntityType {
     /// least 1. `i32::MAX` is `noUpdateInterval`. Omitted inherits the template.
     #[serde(default, deserialize_with = "deserialize_update_interval")]
     pub update_interval: Option<u32>,
+    /// Translation key of a fixed `Entity.getDisplayName`: wherever the game shows the
+    /// entity's display name, this unstyled text stands in for its custom name and its
+    /// team's formatting. Omitted is vanilla's own answer.
+    #[serde(default)]
+    pub display_name: Option<String>,
     /// Whether a living type may spawn and remain in Peaceful. Omitted inherits the template.
     #[serde(default, deserialize_with = "deserialize_peaceful_setting")]
     pub allowed_in_peaceful: Option<bool>,
@@ -68,7 +73,9 @@ pub struct EntityType {
     /// when the content root builds.
     #[serde(default)]
     pub attributes: BTreeMap<String, f64>,
-    /// passenger attachment points (`passenger_attachments`).
+    /// a living type's or a minecart's passenger attachment points
+    /// (`passenger_attachments`). A living type that omits them has its template's, a
+    /// minecart the top of its box, as an `EntityType.Builder` that sets none.
     #[serde(default, deserialize_with = "deserialize_passenger_attachments")]
     pub passenger_attachments: Vec<[f32; 3]>,
     /// Omitted slots inherit the template selection.
@@ -100,7 +107,7 @@ pub struct EntityType {
     #[serde(default)]
     pub display_offset: Option<i32>,
     /// Translation key of a minecart's menu title, whatever the cart is named;
-    /// omitted is the title the template's menu has.
+    /// omitted is `display_name`, else the title the template's menu has.
     #[serde(default)]
     pub title: Option<String>,
     /// The menu a minecart opens: the template's (also when omitted), or one of the
@@ -179,6 +186,22 @@ impl EntityType {
 }
 
 impl EntityType {
+    /// Checks the keys every template takes.
+    pub(super) fn validate_shared_keys(&self, name: &str) -> Result<(), String> {
+        if self.display_name.as_deref() == Some("") {
+            return Err(format!("{name}: display_name is a translation key"));
+        }
+        if !self
+            .passenger_attachments
+            .iter()
+            .flatten()
+            .all(|f| f.is_finite())
+        {
+            return Err(format!("{name}: passenger attachments are finite numbers"));
+        }
+        Ok(())
+    }
+
     /// Refuses a minecart's keys on any other type.
     pub(super) fn validate_minecart_keys(&self, name: &str) -> Result<(), String> {
         let declared = [
@@ -312,7 +335,7 @@ impl EntityType {
                 "{name}: only a living type has renderer shadow overrides"
             ));
         }
-        if !self.passenger_attachments.is_empty() {
+        if !self.passenger_attachments.is_empty() && !self.is_minecart() {
             return Err(format!(
                 "{name}: only a living type has passenger attachments (its template is {})",
                 self.template

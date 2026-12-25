@@ -2243,6 +2243,7 @@ impl Content {
                     file.template
                 ));
             }
+            file.validate_shared_keys(&name)?;
             file.validate_minecart_keys(&name)?;
             if file.is_living() {
                 // a mob is spawned, not thrown: nothing throws it, and its
@@ -2264,11 +2265,6 @@ impl Content {
                     }
                     if !value.is_finite() {
                         return Err(format!("{name}: attribute {attribute} is a finite number"));
-                    }
-                }
-                for pt in &file.passenger_attachments {
-                    if !pt.iter().all(|f| f.is_finite()) {
-                        return Err(format!("{name}: passenger attachments are finite numbers"));
                     }
                 }
                 self.entity_types.push(EntityType { id: kind, ..file });
