@@ -10,7 +10,7 @@ use crate::store::entity_store::SyncBits;
 use crate::{blocks::Fluid, collisions::CursorSceneCollisions};
 use std::ops::ControlFlow;
 use sunrise_core::{
-    geometry::{Aabb, Axis, Vec3, trig},
+    geometry::{Aabb, Axis, Vec3, VoxelShape, trig},
     position::BlockPos,
     random::RandomSource,
 };
@@ -23,6 +23,7 @@ use sunrise_world::{
     entity_move::MoverType,
     fluid::{FluidKind, FluidState},
     fluid_flow::FluidFlowWorld,
+    level::portal_travel::{BorderBounds, find_free_position},
     move_gate::MoveGate,
     movement_restitution::{RestitutionInput, RestitutionWorld, restitute_movement},
     registry::BlockStateId,
@@ -169,7 +170,19 @@ pub fn player_body_yaw(
     body
 }
 
-/// `BlockState.getCollisionShape(level, pos)` of `state` with the empty collision context, as boxes in the world.
+/// `BlockState.getCollisionShape(level, pos)` of `state` with the empty collision context, in block coordinates.
+fn collision_shape_of(
+    scene: &mut CursorSceneCollisions<'_, '_, '_>,
+    collision: &sunrise_world::block_collision::BlockCollisionRegistry,
+    state: BlockStateId,
+    at: BlockPos,
+) -> Option<VoxelShape> {
+    let context = sunrise_world::collision_context::CollisionContext::empty(false);
+    collision
+        .collision_shape_with_context(scene, state, at, &context)
+        .ok()
+}
+/// [`collision_shape_of`] as boxes in the world.
 fn collision_boxes_of(
     scene: &mut CursorSceneCollisions<'_, '_, '_>,
     collision: &sunrise_world::block_collision::BlockCollisionRegistry,
@@ -178,11 +191,8 @@ fn collision_boxes_of(
     y: i32,
     z: i32,
 ) -> Vec<Aabb> {
-    let at = BlockPos::new(x, y, z);
-    let context = sunrise_world::collision_context::CollisionContext::empty(false);
     let offset = Vec3::new(f64::from(x), f64::from(y), f64::from(z));
-    collision
-        .collision_shape_with_context(scene, state, at, &context)
+    collision_shape_of(scene, collision, state, BlockPos::new(x, y, z))
         .map(|shape| shape.boxes().iter().map(|b| b.move_by(offset)).collect())
         .unwrap_or_default()
 }
@@ -259,6 +269,13 @@ impl MobWorld<'_> {
     pub fn block_collision_boxes(&self, x: i32, y: i32, z: i32) -> Vec<Aabb> {
         let mut scene = self.collision_scene(None);
         collision_boxes_of(&mut scene, self.collision, self.block_at(x, y, z), x, y, z)
+    }
+    /// [`Self::block_collision_boxes`] as one shape.
+    fn block_collision_shape(&self, at: BlockPos) -> Option<VoxelShape> {
+        let mut scene = self.collision_scene(None);
+        let state = self.block_at(at.x, at.y, at.z);
+        let offset = Vec3::new(f64::from(at.x), f64::from(at.y), f64::from(at.z));
+        collision_shape_of(&mut scene, self.collision, state, at).map(|shape| shape.moved(offset))
     }
     pub fn no_collision(&self, b: Aabb) -> bool {
         self.collision_scene(None).unobstructed(b).unwrap_or(false)
@@ -566,10 +583,11 @@ impl PassengerFallPause {
 }
 
 impl Mob {
-    /// `Entity.refreshDimensions` after growing from `old_w` by `old_h`:
-    /// `fudgePositionAfterSizeChange` moves the mob to the free spot nearest
-    /// its old centre where the bigger box fits (`findFreePosition`), or
-    /// failing that, one that fits at the old height.
+    /// `Entity.refreshDimensions` after a size change from `old_w` by `old_h`:
+    /// `fudgePositionAfterSizeChange` moves a mob that grew to the free spot
+    /// nearest its old centre where the bigger box fits (`findFreePosition`),
+    /// or failing that, one that fits at the old height. A cube stays:
+    /// `AbstractCubeMob.refreshDimensions` puts it back where it stood.
     pub fn fudge_position_after_size_change(
         &mut self,
         base: &mut EntityBase,
@@ -591,20 +609,22 @@ impl Mob {
     ) {
         let (new_w, new_h, _) = self.dims();
         let small = new_w <= 4.0 && new_h <= 4.0;
+        let cube = matches!(
+            self.species(),
+            super::Species::Slime | super::Species::MagmaCube | super::Species::SulfurCube
+        );
         if base.tick_count == 0
             || base.flags.contains(BaseFlags::NO_PHYSICS)
             || !small
             || !(new_w > old_w || new_h > old_h)
+            || cube
         {
             return;
         }
-        let center = Vec3::new(
-            base.position().x,
-            base.position().y + old_h / 2.0,
-            base.position().z,
-        );
-        let dw = (new_w - old_w).max(0.0) + 1.0e-6;
-        let dh = (new_h - old_h).max(0.0) + 1.0e-6;
+        let center = base.position().add_vector(Vec3::new(0.0, old_h / 2.0, 0.0));
+        // The dimensions are floats, and so is their difference.
+        let grown = |new: f64, old: f64| f64::from((new as f32 - old as f32).max(0.0)) + 1.0e-6;
+        let (dw, dh) = (grown(new_w, old_w), grown(new_h, old_h));
         let at = |allowed: Aabb, size_y: f64| free_position(boxes, allowed, center, new_w, size_y);
         if let Some(p) = at(Aabb::of_size(center, Vec3::new(dw, dh, dw)), new_h) {
             teleports::set_pos_with(self, base, Vec3::new(p.x, p.y - new_h / 2.0, p.z), observer);
@@ -621,6 +641,7 @@ impl Mob {
                 observer,
             );
         }
+
     }
     /// `LivingEntity.getScale`: the `minecraft:scale` the server sent on this
     /// living entity (`extra.model_scale`, 0 when none came), through the
@@ -2943,6 +2964,7 @@ fn free_position(
     let free = allowed_shape.join(&collisions, ShapeOp::ONLY_FIRST).ok()?;
     free.closest_point(preferred)
 }
+
 
 /// `Entity.doWaterSplashEffect` for a mob: its own random, its splash sound
 /// (`getSwimSplashSound`), particles for the client and the SPLASH game event.
