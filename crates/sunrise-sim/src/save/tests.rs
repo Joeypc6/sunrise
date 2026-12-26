@@ -2478,23 +2478,27 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
         encoded
     );
 
-    // Rows outside the declared shape, slots past a byte, Int slots that are not the byte
-    // form and slotless entries all remain opaque verbatim. The last row of slot 5 takes it.
+    // Rows outside the declared shape and rows of no item remain opaque verbatim. `Slot` is the
+    // low byte of any number, so 256 is slot 0 and -1 is slot 255.
     let mixed = parse(
         r#"{id:"test:vault",x:4,y:64,z:-2,Items:[{Slot:0b,id:"minecraft:stone",count:3},{Slot:256,id:"minecraft:dirt",count:7},{Slot:-1,id:"minecraft:coal",count:1},{Slot:1,id:"minecraft:sand",count:1},{Slot:5b,id:"minecraft:dirt",count:1},{Slot:5b,id:"minecraft:dirt",count:2},{Slot:9b,id:"minecraft:dirt",count:1},{raw:"no slot"}]}"#,
     );
     let bounded =
         decode_mod_block_entity("test:vault".into(), &mixed, 9, &[]).expect("bounded vault");
-    assert_eq!(bounded.items[0].as_ref(), Some(&stone));
+    assert_eq!(bounded.items[0].as_ref(), Some(&dirt));
+    assert_eq!(
+        bounded.items[1].as_ref(),
+        Some(&ItemStack::new("minecraft:sand", 1))
+    );
     assert_eq!(
         bounded.items[5].as_ref(),
         Some(&ItemStack::new("minecraft:dirt", 2))
     );
-    assert_eq!(bounded.items.iter().flatten().count(), 2);
+    assert_eq!(bounded.items.iter().flatten().count(), 3);
     assert_eq!(
         bounded.nbt.get_str("Items"),
         Some(&parse(
-            r#"[{Slot:256,id:"minecraft:dirt",count:7},{Slot:-1,id:"minecraft:coal",count:1},{Slot:1,id:"minecraft:sand",count:1},{Slot:9b,id:"minecraft:dirt",count:1},{raw:"no slot"}]"#
+            r#"[{Slot:-1,id:"minecraft:coal",count:1},{Slot:9b,id:"minecraft:dirt",count:1},{raw:"no slot"}]"#
         ))
     );
 

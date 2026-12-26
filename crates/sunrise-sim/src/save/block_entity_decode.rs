@@ -200,9 +200,6 @@ fn modeled_row_stack(
     slot_tag: Tag,
     stack: crate::items::ItemStack,
 ) -> Option<crate::items::ItemStack> {
-    if raw.get("Slot") != Some(&slot_tag) {
-        return None;
-    }
     if raw == &full_row(&stack, slot_tag) {
         return Some(stack);
     }
@@ -275,7 +272,7 @@ fn spell_out_modeled_rows(map: &mut Compound, slots: usize) {
 /// that `ItemStackWithSlot.CODEC` reads as a stack as modeled slots, the last one of each slot.
 /// Slotless holders (`mod_item_slots == 0`) keep `Items` verbatim in `nbt`,
 /// and rows outside `0..mod_item_slots`, invalid rows of a slot no stack takes,
-/// and slotless entries stay verbatim in `nbt`.
+/// and rows with neither a slot nor an item stay verbatim in `nbt`.
 /// A declared nested `items_path` is lifted to the top-level `Items` first.
 /// The game sizes the modeled vector to its declared container when the entity loads.
 pub(super) fn decode_mod_block_entity(
@@ -812,8 +809,8 @@ mod tests {
             r#"{Slot:0b,id:5}"#,
             r#"{Slot:0b,energy:5}"#,
             r#"{Slot:9b,id:"coal"}"#,
-            r#"{Slot:0,id:"coal"}"#,
-            r#"{id:"coal"}"#,
+            r#"{Slot:-1,id:"coal"}"#,
+            r#"{raw:"no slot"}"#,
         ] {
             let tag = vault(&format!("[{row}]"));
             let loaded = decode(&tag);
@@ -822,13 +819,17 @@ mod tests {
         }
         // No row is dropped when the slot's last item row is one the engine cannot model.
         for last in [
-            r#"{Slot:0,id:"stone"}"#,
+            r#"{id:"stone",count:100}"#,
             r#"{Slot:0b,id:"stone",count:100}"#,
         ] {
             let tag = vault(&format!(r#"[{{Slot:0b,id:"coal"}},{last}]"#));
             let loaded = decode(&tag);
             assert!(loaded.items.is_empty(), "{last}");
             assert_eq!(save(&loaded).get("Items"), tag.get("Items"), "{last}");
+            // A write to the slot replaces them all, so the next load finds the written stack.
+            let mut written = loaded;
+            *written.item_slot_mut(0) = Some(ItemStack::new("minecraft:dirt", 1));
+            assert_eq!(decode(&save(&written)).items, written.items, "{last}");
         }
     }
 
@@ -852,6 +853,14 @@ mod tests {
             (r#"{Slot:0b,id:"coal"},{Slot:0b,energy:5}"#, "coal", 1),
             (r#"{Slot:0b,id:"coal"},{Slot:0b,id:"air"}"#, "coal", 1),
             (r#"{Slot:0b,energy:5},{Slot:0b,id:"coal"}"#, "coal", 1),
+            (r#"{id:"coal",count:2}"#, "coal", 2),
+            (r#"{Slot:0,id:"coal"}"#, "coal", 1),
+            (r#"{Slot:256,id:"coal"}"#, "coal", 1),
+            (r#"{Slot:"x",id:"coal"}"#, "coal", 1),
+            (r#"{id:"coal"},{Slot:0b,id:"stone"}"#, "stone", 1),
+            (r#"{id:"coal"},{Slot:0,id:"stone"}"#, "stone", 1),
+            (r#"{Slot:0b,id:"stone"},{id:"coal"}"#, "coal", 1),
+            (r#"{Slot:0b,id:"stone"},{Slot:0.5d,id:"coal"}"#, "coal", 1),
         ] {
             let source = vault(&format!("[{rows}]"));
             let loaded = decode(&source);
