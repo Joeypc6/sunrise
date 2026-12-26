@@ -3,7 +3,7 @@ use super::{
     items::{Owner, Slot},
 };
 use crate::game::commands::compute::{command_facts, loan_failed, loot_failed};
-use crate::game::commands::items::{LAST_SLOT_ID, slot_id_name};
+use crate::game::commands::items::LAST_SLOT_ID;
 use crate::game::commands::terrain_cmds::holder;
 use crate::game::commands::terrain_cmds::num;
 use crate::game::loot_facts::{level_id_for_loan, loot_operands};
@@ -342,8 +342,7 @@ impl crate::game::ServerGame<'_> {
                 more_empty = self.loot_replace_block(lp, p, first, count, &drops, &mut used)?;
             } else {
                 for target in self.entities(lp, ctx, "entities", false)? {
-                    let owner = Owner::Entity(target);
-                    self.loot_replace_entity(lp, &owner, first, count, &drops, &mut used);
+                    self.loot_replace_entity(lp, target, first, count, &drops, &mut used);
                 }
             }
         }
@@ -465,17 +464,14 @@ impl crate::game::ServerGame<'_> {
     fn loot_replace_entity(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        owner: &Owner,
+        target: Target,
         first: i32,
         count: usize,
         drops: &[ItemStack],
         used: &mut Vec<ItemStack>,
     ) {
         for (i, id) in (first..=LAST_SLOT_ID).take(count).enumerate() {
-            let Some(name) = slot_id_name(id) else {
-                continue;
-            };
-            let Some(slot) = self.slots_named(lp, owner, &name).into_iter().next() else {
+            let Some(slot) = self.entity_slots(lp, target, &[id]).pop() else {
                 continue;
             };
             let item = drops.get(i).filter(|drop| drop.count > 0).cloned();

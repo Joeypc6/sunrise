@@ -280,7 +280,7 @@ fn loot_replace_kill_fills_an_accepting_slot_and_leaves_a_refusing_one() {
 }
 
 /// `with_prepared_game` with the world's tables loaded, so that `/loot` can roll.
-fn with_loot_game(check: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
+pub(super) fn with_loot_game(check: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
     let _publication = sunrise_sim::datapack_net::isolate_server_publication();
     with_prepared_game(|game| {
         game.with_turn(|game, lp| game.reload_datapacks(lp, true, &[]).unwrap());
@@ -301,7 +301,7 @@ fn drops(items: &[&str]) -> String {
 
 /// The message of `loot replace <target> loot <items>` and the result `execute store` kept: -7
 /// when the command ended without one.
-fn loot_replace(
+pub(super) fn loot_replace(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
     lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
     target: &str,
