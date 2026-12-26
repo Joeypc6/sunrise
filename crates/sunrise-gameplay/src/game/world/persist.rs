@@ -347,11 +347,9 @@ fn kind_saves_with_chunk(kind: &str) -> bool {
     mod_api::__private::resolved_entity_type_key(kind).is_none_or(super::seats::saves_with_chunk)
 }
 
-/// A vanilla entity type that saves with its chunk (`EntityType.canSerialize`).
-fn saved_vanilla_kind(kind: &str) -> bool {
-    kind.starts_with("minecraft:")
-        && sunrise_sim::lan::track::settings::kind_by_name(kind).is_some()
-        && kind_saves_with_chunk(kind)
+/// A vanilla or content mod entity type that saves with its chunk (`EntityType.canSerialize`).
+fn saved_kind(kind: &str) -> bool {
+    sunrise_sim::lan::track::settings::kind_by_name(kind).is_some() && kind_saves_with_chunk(kind)
 }
 
 fn pair_box((lo, hi): ([f64; 3], [f64; 3])) -> Aabb {
@@ -1253,13 +1251,17 @@ impl crate::game::ServerGame<'_> {
         entity_nbt::kind(passenger).is_some_and(|k| self.common.res.mob_types().contains_key(&k))
     }
 
-    /// Whether `load_passengers` seats a record of `kind`: a mob, a declared general type,
-    /// or any saved vanilla type (`EntityType.loadPassengersRecursive`).
-    fn loads_as_passenger(&self, kind: &str) -> bool {
+    /// Whether `load_passengers` seats a record of `kind` (`EntityType.loadPassengersRecursive`).
+    pub(in crate::game::server_side) fn loads_as_passenger(&self, kind: &str) -> bool {
+        super::general::general_type_catalog().slot(kind).is_some()
+            || self.loads_outside_general(kind)
+    }
+
+    /// Whether `load_passengers` seats a record of `kind` by another loader than the general types'.
+    pub(in crate::game::server_side) fn loads_outside_general(&self, kind: &str) -> bool {
         self.common.res.mob_types().contains_key(kind)
-            || super::general::general_type_catalog().slot(kind).is_some()
             || kind == "minecraft:lightning_bolt"
-            || saved_vanilla_kind(kind)
+            || saved_kind(kind)
     }
 
     /// Install each supported passenger in list order. Raw records for an unavailable
@@ -1273,31 +1275,9 @@ impl crate::game::ServerGame<'_> {
         let mut unknown = Vec::new();
         let mut after = None;
         for (ordinal, rider) in riders.into_iter().enumerate() {
-            if self.loads_as_mob_passenger(&rider) {
-                after = self
-                    .load_mob_passenger(lp, vehicle, rider, ordinal, after)
-                    .or(after);
-            } else if entity_nbt::kind(&rider).as_deref() == Some("minecraft:lightning_bolt") {
-                if let Some(key) = self.load_bolt(lp, rider, false)
-                    && let Some(bolt) = lp.common.lv.store.base(key).map(|base| base.id)
-                    && let Some(mount) = mod_api::EntityId::new(vehicle)
-                {
-                    after = Some(sunrise_sim::store::codec::SiblingMark::Live(bolt));
-                    let _ = self.start_riding_actor(
-                        lp,
-                        super::actors::ActorRef::Entity(bolt),
-                        super::actors::ActorRef::Entity(mount),
-                        true,
-                        super::ride_transitions::RideCause::Load,
-                    );
-                }
-            } else if entity_nbt::kind(&rider).is_some_and(|kind| saved_vanilla_kind(&kind)) {
-                match self.load_entity_passenger(lp, vehicle, rider) {
-                    Ok(id) => {
-                        after = id
-                            .map(sunrise_sim::store::codec::SiblingMark::Live)
-                            .or(after);
-                    }
+            if entity_nbt::kind(&rider).is_some_and(|kind| self.loads_outside_general(&kind)) {
+                match self.load_passenger(lp, vehicle, rider, ordinal, after) {
+                    Ok(mark) => after = mark.or(after),
                     Err(rider) => unknown.push(rider),
                 }
             } else {
@@ -1334,8 +1314,44 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// A passenger of another vanilla type: its record loads as a root's does, then it boards
-    /// `vehicle`. `Err` hands back a record the vehicle keeps: its UUID is held in the level.
+    /// One passenger record `loads_outside_general` takes, onto `vehicle`: its place among its siblings, or `Err` with a record the vehicle keeps.
+    pub(in crate::game::server_side) fn load_passenger(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        vehicle: u32,
+        rider: Tag,
+        ordinal: usize,
+        after: Option<sunrise_sim::store::codec::SiblingMark<mod_api::EntityId>>,
+    ) -> std::result::Result<Option<sunrise_sim::store::codec::SiblingMark<mod_api::EntityId>>, Tag>
+    {
+        use sunrise_sim::store::codec::SiblingMark;
+        if self.loads_as_mob_passenger(&rider) {
+            return Ok(self.load_mob_passenger(lp, vehicle, rider, ordinal, after));
+        }
+        if entity_nbt::kind(&rider).as_deref() != Some("minecraft:lightning_bolt") {
+            let id = self.load_entity_passenger(lp, vehicle, rider)?;
+            return Ok(id.map(SiblingMark::Live));
+        }
+        let Some(bolt) = self
+            .load_bolt(lp, rider, false)
+            .and_then(|key| lp.common.lv.store.base(key))
+            .map(|base| base.id)
+        else {
+            return Ok(None);
+        };
+        if let Some(mount) = mod_api::EntityId::new(vehicle) {
+            let _ = self.start_riding_actor(
+                lp,
+                super::actors::ActorRef::Entity(bolt),
+                super::actors::ActorRef::Entity(mount),
+                true,
+                super::ride_transitions::RideCause::Load,
+            );
+        }
+        Ok(Some(SiblingMark::Live(bolt)))
+    }
+
+    /// A passenger neither a mob nor a general type: its record loads as a root's does, then it boards `vehicle`. `Err` hands back a record whose UUID the level holds.
     fn load_entity_passenger(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,

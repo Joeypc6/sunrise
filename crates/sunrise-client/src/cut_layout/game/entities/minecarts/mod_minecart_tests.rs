@@ -289,6 +289,329 @@ fn a_mod_cart_keeps_its_type_and_display_through_commands_and_a_save() {
     );
 }
 
+/// A mod's cart, thrown item, arrow and general type beside each other.
+const RIDING_FILES: [(&str, &str); 6] = [
+    ("item/sorter_cart.json", r#"{"template":"minecraft:stick"}"#),
+    ("item/pebble.json", r#"{"template":"minecraft:stick"}"#),
+    ("item/shaft.json", r#"{"template":"minecraft:stick"}"#),
+    (
+        "entity_type/sorter.json",
+        r#"{"template":"minecraft:hopper_minecart","item":"ruby:sorter_cart"}"#,
+    ),
+    (
+        "entity_type/pebble.json",
+        r#"{"template":"minecraft:snowball","item":"ruby:pebble"}"#,
+    ),
+    (
+        "entity_type/dart.json",
+        r#"{"template":"minecraft:arrow","item":"ruby:shaft"}"#,
+    ),
+];
+
+struct RobotMod;
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for RobotMod {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        r.declare_general_entity(
+            "robot",
+            mod_api::GeneralEntityCategory::Misc,
+            0.8,
+            1.9,
+            None,
+            mod_api::GeneralSavePolicy::Save,
+            true,
+            false,
+            false,
+            None,
+            8,
+            3,
+            1,
+            &[],
+        )
+        .unwrap();
+    }
+}
+
+fn with_riding_types(test: &str, body: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn)) {
+    in_own_process(test, || {
+        mod_platform::__private::initialize().unwrap();
+        let _phase = mod_platform::__private::RegistrationGuard::open();
+        let mods: Mods = vec![ModEntry::new("robots", Box::new(RobotMod))].into();
+        let packages = ["ruby", "robots"].map(|id| {
+            mod_api::PackageInfo::new(
+                id.into(),
+                "1".into(),
+                mod_api::PackageKind::Code,
+                mod_api::Side::Both,
+                vec![id.into()],
+                vec![],
+            )
+        });
+        mod_platform::__private::with_test_package_inventory(packages.into(), || {
+            mod_platform::testing::with_registered_mods(mods, || {
+                crate::game::creatures::mod_arrow_tests::with_ruby_game(&RIDING_FILES, |game| {
+                    game.with_turn(body);
+                });
+            })
+        })
+        .unwrap();
+    });
+}
+
+/// The state each sorter cart below is summoned with, besides its UUID.
+const SORTER: &str = "CustomName:\"Bob\",DisplayState:{id:\"minecraft:gold_block\"},\
+     DisplayOffset:9,Items:[{Slot:3b,id:\"minecraft:stone\",count:7}]";
+
+fn uuid_number(tag: &Tag) -> i32 {
+    sunrise_sim::entity_nbt::uuid(tag).unwrap()[3]
+}
+
+/// The entity with UUID number `n`, when it lives.
+fn numbered(lp: &ServerTurn, n: i32) -> Option<EntityKey> {
+    let uuid = sunrise_sim::store::base::uuid_to_u128([7, 0, 0, n]);
+    lp.common.lv.store.by_uuid(uuid)?.entity_key()
+}
+
+/// Every live entity as `(UUID number, type, its vehicle's UUID number)`, by number.
+fn seating(lp: &ServerTurn) -> Vec<(i32, &'static str, Option<i32>)> {
+    use sunrise_sim::store::occupant::ServerOccupant;
+    let store = &lp.common.lv.store;
+    let mut rows: Vec<_> = store
+        .iter_live_bases()
+        .filter(|(_, base)| !base.is_removed())
+        .map(|(key, base)| {
+            let vehicle = store.riding().vehicle_of(ServerOccupant::Entity(key));
+            (
+                base.uuid[3],
+                sunrise_gameplay_common::game::native_entity_refs_common::store_kind_id(base.kind)
+                    .unwrap(),
+                vehicle.map(|v| store.base(v.entity_key().unwrap()).unwrap().uuid[3]),
+            )
+        })
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+/// Unloads chunk (0, 0) and gives the records it saved; nothing stays behind.
+fn unload(game: &mut ServerGame<'_>, lp: &mut ServerTurn) -> Vec<Tag> {
+    let mut chunks = game.entity_chunks(lp, &HashSet::from([(0, 0)]), true);
+    assert_eq!(seating(lp), []);
+    chunks.pop().map(|(_, tags)| tags).unwrap_or_default()
+}
+
+fn reload(game: &mut ServerGame<'_>, lp: &mut ServerTurn, saved: Vec<Tag>) {
+    lp.common.lv.world.queue_entity_nbt((0, 0), saved);
+    game.spawn_loaded_entities(lp);
+}
+
+/// Summons `kind` with UUID number `n` and the NBT fields `extra`.
+fn summon(game: &mut ServerGame<'_>, lp: &mut ServerTurn, n: i32, kind: &str, extra: &str) {
+    let nbt = format!("{{UUID:[I;7,0,0,{n}],NoGravity:1b,{extra}}}");
+    game.summon_with_nbt(lp, kind, [5.5, 210.0, 5.5], &nbt)
+        .unwrap();
+    assert!(numbered(lp, n).is_some(), "{kind} was not summoned");
+}
+
+fn mount(game: &mut ServerGame<'_>, lp: &mut ServerTurn, rider: i32, vehicle: i32) {
+    let id = |n: i32| format!("00000007-0000-0000-0000-{n:012x}");
+    let command = format!("ride {} mount {}", id(rider), id(vehicle));
+    assert!(game.run_command(lp, &command), "{rider} on {vehicle}");
+}
+
+/// The sorter cart with UUID number `n` holds all it was summoned with.
+fn assert_sorter(game: &mut ServerGame<'_>, lp: &mut ServerTurn, n: i32) {
+    let key = numbered(lp, n).unwrap();
+    let id = lp.common.lv.store.base(key).unwrap().id.get();
+    let cart = lp.common.lv.bodies.carts.get(key).unwrap();
+    assert_eq!(cart.id(), "ruby:sorter");
+    assert_eq!(cart.items[3], Some(ItemStack::new("minecraft:stone", 7)));
+    assert_eq!(cart.items.iter().flatten().count(), 1);
+    assert_eq!(display_offset(cart), 9.0);
+    let tag = game.entity_nbt_in_level(lp, Target::Cart(id)).unwrap();
+    assert_eq!(tag.get("CustomName"), Some(&Tag::String("Bob".into())));
+    assert_eq!(
+        tag.get("DisplayState").and_then(|state| state.get("id")),
+        Some(&Tag::String("minecraft:gold_block".into()))
+    );
+}
+
+/// `Entity.saveAsPassenger` and `EntityType.loadPassengersRecursive` filter no kinds.
+#[test]
+#[ignore = "daily"]
+fn a_mod_cart_reloads_riding_its_vehicle() {
+    with_riding_types("a_mod_cart_reloads_riding_its_vehicle", |game, lp| {
+        for vehicle in [
+            "minecraft:oak_boat",
+            "minecraft:minecart",
+            "minecraft:pig",
+            "minecraft:armor_stand",
+            "ruby:sorter",
+        ] {
+            summon(game, lp, 1, vehicle, "NoAI:1b");
+            summon(game, lp, 2, "ruby:sorter", SORTER);
+            mount(game, lp, 2, 1);
+            let seated = [(1, vehicle, None), (2, "ruby:sorter", Some(1))];
+            for _ in 0..2 {
+                assert_eq!(seating(lp), seated);
+                assert_sorter(game, lp, 2);
+                let saved = unload(game, lp);
+                assert_eq!(saved.len(), 1, "{vehicle}");
+                let Some(Tag::List(riders)) = saved[0].get("Passengers") else {
+                    panic!("{vehicle} saved without its passenger");
+                };
+                assert_eq!(riders.iter().map(uuid_number).collect::<Vec<_>>(), [2]);
+                reload(game, lp, saved);
+            }
+            assert_eq!(seating(lp), seated);
+            unload(game, lp);
+        }
+    });
+}
+
+/// `EntityType.loadEntityRecursive` seats each passenger on the one read before it, at any depth.
+#[test]
+#[ignore = "daily"]
+fn a_mod_cart_reloads_with_its_passengers() {
+    with_riding_types("a_mod_cart_reloads_with_its_passengers", |game, lp| {
+        summon(game, lp, 1, "minecraft:oak_boat", "");
+        summon(game, lp, 2, "ruby:sorter", SORTER);
+        summon(game, lp, 3, "minecraft:pig", "NoAI:1b");
+        summon(game, lp, 4, "minecraft:armor_stand", "");
+        summon(game, lp, 5, "ruby:sorter", SORTER);
+        summon(game, lp, 6, "ruby:pebble", "");
+        summon(game, lp, 7, "ruby:dart", "");
+        for (rider, vehicle) in [(2, 1), (3, 2), (4, 2), (5, 3), (6, 5), (7, 2)] {
+            mount(game, lp, rider, vehicle);
+        }
+        let seated = [
+            (1, "minecraft:oak_boat", None),
+            (2, "ruby:sorter", Some(1)),
+            (3, "minecraft:pig", Some(2)),
+            (4, "minecraft:armor_stand", Some(2)),
+            (5, "ruby:sorter", Some(3)),
+            (6, "ruby:pebble", Some(5)),
+            (7, "ruby:dart", Some(2)),
+        ];
+        assert_eq!(seating(lp), seated);
+        for _ in 0..2 {
+            let saved = unload(game, lp);
+            assert_eq!(saved.len(), 1);
+            reload(game, lp, saved);
+            assert_eq!(seating(lp), seated);
+            for cart in [2, 5] {
+                assert_sorter(game, lp, cart);
+            }
+        }
+    });
+}
+
+/// A general type's record holds riders its own loader does not read, and rides a mod's cart.
+#[test]
+#[ignore = "daily"]
+fn a_general_entity_and_a_mod_cart_reload_riding_each_other() {
+    with_riding_types(
+        "a_general_entity_and_a_mod_cart_reload_riding_each_other",
+        |game, lp| {
+            summon(game, lp, 1, "robots:robot", "Motion:[0d,0d,0d]");
+            summon(game, lp, 2, "ruby:sorter", SORTER);
+            summon(game, lp, 3, "robots:robot", "Motion:[0d,0d,0d]");
+            summon(game, lp, 4, "minecraft:minecart", "");
+            summon(game, lp, 5, "ruby:dart", "");
+            for (rider, vehicle) in [(2, 1), (3, 2), (4, 3), (5, 1)] {
+                mount(game, lp, rider, vehicle);
+            }
+            let seated = [
+                (1, "robots:robot", None),
+                (2, "ruby:sorter", Some(1)),
+                (3, "robots:robot", Some(2)),
+                (4, "minecraft:minecart", Some(3)),
+                (5, "ruby:dart", Some(1)),
+            ];
+            assert_eq!(seating(lp), seated);
+            for _ in 0..2 {
+                let saved = unload(game, lp);
+                assert_eq!(saved.len(), 1);
+                reload(game, lp, saved);
+                assert_eq!(seating(lp), seated);
+                assert_sorter(game, lp, 2);
+            }
+        },
+    );
+}
+
+/// `/summon` refuses a tree when a UUID in it is loaded, a mod cart's riders' too.
+#[test]
+#[ignore = "daily"]
+fn a_mod_carts_loaded_uuid_refuses_the_tree_that_carries_it() {
+    with_riding_types(
+        "a_mod_carts_loaded_uuid_refuses_the_tree_that_carries_it",
+        |game, lp| {
+            summon(game, lp, 2, "ruby:sorter", SORTER);
+            let live = [(2, "ruby:sorter", None)];
+            for (root, rider) in [
+                ("minecraft:oak_boat", "ruby:sorter"),
+                ("ruby:sorter", "minecraft:pig"),
+                ("minecraft:minecart", "ruby:dart"),
+            ] {
+                let nbt = format!(
+                    "{{UUID:[I;7,0,0,1],Passengers:[{{id:\"{rider}\",UUID:[I;7,0,0,2]}}]}}"
+                );
+                assert!(
+                    game.summon_with_nbt(lp, root, [5.5, 210.0, 5.5], &nbt)
+                        .is_err(),
+                    "{rider} on {root}"
+                );
+                assert_eq!(seating(lp), live);
+            }
+        },
+    );
+}
+
+/// A mod cart keeps a missing mod's record, and drops one its loaded mod has no type for.
+#[test]
+#[ignore = "daily"]
+fn an_unknown_passenger_never_loads_and_only_a_missing_mods_is_kept() {
+    with_riding_types(
+        "an_unknown_passenger_never_loads_and_only_a_missing_mods_is_kept",
+        |game, lp| {
+            summon(game, lp, 1, "ruby:sorter", SORTER);
+            let live = [(1, "ruby:sorter", None)];
+            let mut saved = unload(game, lp);
+            let rider = |id: &str, n: i32| {
+                Tag::compound([
+                    ("id", Tag::String(id.into())),
+                    ("UUID", Tag::IntArray(vec![7, 0, 0, n])),
+                    (
+                        "Pos",
+                        Tag::List(
+                            [5.5_f64, 210.0, 5.5]
+                                .map(|v| Tag::Double(v.to_bits()))
+                                .into(),
+                        ),
+                    ),
+                    ("cargo", Tag::Int(n)),
+                ])
+            };
+            let kept = rider("missing:cart", 10);
+            sunrise_sim::entity_nbt::add_passengers(
+                &mut saved[0],
+                vec![kept.clone(), rider("ruby:absent", 11)],
+            );
+            for _ in 0..2 {
+                reload(game, lp, saved);
+                assert_eq!(seating(lp), live);
+                saved = unload(game, lp);
+                assert_eq!(saved.len(), 1);
+                assert_eq!(
+                    saved[0].get("Passengers"),
+                    Some(&Tag::List(vec![kept.clone()]))
+                );
+            }
+        },
+    );
+}
+
 /// What the item rules were asked, and their answers: `minecraft:dirt` never goes in, nothing
 /// goes in slot 0, and slot 1 keeps what it holds.
 #[derive(Clone, Default)]
