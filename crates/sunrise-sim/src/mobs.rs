@@ -5520,12 +5520,17 @@ impl Mob {
             self.extra.hidden_effects.push(effect);
         }
         // `onEffectAdded` for a new effect, `onEffectUpdated(_, true, _)` for a
-        // changed one: the modifiers follow the active amplifier.
+        // changed one: the modifiers follow the active amplifier, and only the
+        // second resizes the mob at once.
         if changed {
             let def = active
                 .registry_index
                 .and_then(sunrise_game_data::potions::effect_by_index);
-            self.set_effect_modifiers(synced, effect, def, Some(active.amplifier));
+            let mut dirty = self.write_effect_modifiers(effect, def, Some(active.amplifier));
+            if index.is_none() {
+                dirty.defer_scale(self);
+            }
+            self.refresh_dirty_attributes(synced, dirty);
         }
         // Then `MobEffectInstance.onEffectStarted`, for every `addEffect`:
         // `AbsorptionMobEffect` raises the amount within the maximum the

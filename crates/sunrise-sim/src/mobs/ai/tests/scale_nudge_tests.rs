@@ -4,8 +4,8 @@ use std::sync::Arc;
 use sunrise_core::geometry::border::BorderGeometry;
 
 /// A zombie (0.6 by 1.95) whose side is on a wall at x = 4 is given an effect
-/// that makes it 1.5 times as big: the effect resizes it at once
-/// (`onEffectAdded`), and it ends its tick 0.45 from the wall. Outside a world
+/// that makes it 1.5 times as big: `onEffectAdded` only dirties the scale, and
+/// it ends its tick 1.5 times as big and 0.45 from the wall. Outside a world
 /// border the wall does not count (`findFreePosition` keeps the blocks
 /// `isWithinBounds` holds): the zombie only keeps to its old middle.
 #[test]
@@ -38,7 +38,7 @@ fn an_effects_scale_moves_a_mob_off_a_wall_inside_the_border() {
             synced.set_no_gravity(true);
             m.persistent = true;
             m.add_effect(&mut synced, stun, -1, 0);
-            assert!((m.dims().0 - width).abs() < 1.0e-6);
+            assert_eq!(m.dims().0, f64::from(0.6_f32));
             assert_eq!(base.position().x, 3.7);
             let old_pos = m.server_old().pos;
             let mut turn = MobTurn {
@@ -50,6 +50,13 @@ fn an_effects_scale_moves_a_mob_off_a_wall_inside_the_border() {
             tick(&mut turn, old_pos, w, &mut level.level(), &mut Vec::new());
             let x = base.position().x;
             assert!((x - expected).abs() < 1.0e-5, "{x}, not {expected}");
+            assert!((m.dims().0 - width).abs() < 1.0e-6);
+
+            // `onEffectUpdated` and `onEffectsRemoved` refresh at once.
+            m.add_effect(&mut synced, stun, -1, 1);
+            assert!((m.dims().0 - f64::from(0.6_f32 * 2.0)).abs() < 1.0e-6);
+            m.retain_effects(&mut synced, |_| false);
+            assert_eq!(m.dims().0, f64::from(0.6_f32));
         }
     });
 }

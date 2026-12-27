@@ -765,9 +765,9 @@ pub enum ScaleRefresh {
     /// Nothing is owed.
     #[default]
     Clean,
-    /// An attribute write dirtied it: the box follows at the end of the tick.
+    /// A write, a load or a new effect dirtied it: the box follows at the end of the tick.
     Dirty,
-    /// An effect resized the box, which was `width` by `height`: the nudge is left.
+    /// A changed or removed effect resized the box, which was `width` by `height`: the nudge is left.
     Resized { width: f64, height: f64 },
 }
 /// `AttributeMap.onAttributeModified` of the scale: the box keeps its size
@@ -865,6 +865,12 @@ impl DirtyAttributes {
         self.max_health |= other.max_health;
         self.max_absorption |= other.max_absorption;
         self.scale |= other.scale;
+    }
+    /// Leaves the scale to the end of the mob's tick, as `onEffectAdded` does.
+    pub fn defer_scale(&mut self, m: &mut Mob) {
+        if std::mem::take(&mut self.scale) {
+            dirty_scale(m);
+        }
     }
 }
 /// What a mob's attribute maps held of one attribute that declared effect
@@ -1086,7 +1092,8 @@ impl Mob {
     /// synced as any other, and a read derives nothing from the effect list.
     ///
     /// `Some(amplifier)` is vanilla's `LivingEntity.onEffectAdded` (a new
-    /// effect) and `onEffectUpdated(instance, true, _)` (an `addEffect` whose
+    /// effect, which refreshes nothing: [`DirtyAttributes::defer_scale`])
+    /// and `onEffectUpdated(instance, true, _)` (an `addEffect` whose
     /// `MobEffectInstance.update` changed the active instance, or a hidden
     /// instance taking over in `tickServer`): `MobEffect.addAttributeModifiers`
     /// removes each of the effect's modifiers (`minecraft:effect.<name>`, see

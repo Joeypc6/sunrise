@@ -188,14 +188,14 @@ fn mob_from_nbt_at(
             kind.attributes.contains_key(id)
                 && !Attr::ALL.iter().any(|a| *a != Attr::Armor && a.id() == id)
         });
-        // A saved scale (an effect's modifier, `/attribute`) sizes the mob
-        // as `onAttributeUpdated(SCALE)` does once the load dirtied it.
+        // A saved scale only dirties the attribute: the mob keeps its normal
+        // box until its first tick ends.
         if let Some(Tag::List(list)) = tag.get("attributes")
             && list
                 .iter()
                 .any(|entry| text(entry.get("id")).as_deref() == Some("minecraft:scale"))
         {
-            crate::mobs::finalize::scale_changed(&mut m);
+            crate::mobs::finalize::dirty_scale(&mut m);
         }
     }
     synced.set_health(loaded_health(&m, fields.health.map(f64::from)));

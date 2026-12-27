@@ -93,6 +93,51 @@ fn assert_near(at: [f64; 3], expected: [f64; 3]) {
     assert!(near, "{at:?}, not {expected:?}");
 }
 
+/// Summons, then loads from its saved compound, a `mob` of `scale` at `at`: it keeps its normal
+/// box until its first tick ends, whose state `check` gets.
+fn arrives(blocks: &[&str], mob: &str, at: Vec3, scale: f64, check: impl Fn(State)) {
+    let nbt = |scaled: bool| {
+        let base = if scaled { scale } else { 1.0 };
+        format!(
+            "NoAI:1b,NoGravity:1b,Tags:[\"t\"],attributes:[{{id:\"minecraft:scale\",base:{base}d}}]"
+        )
+    };
+    let [x, y, z] = at.components();
+    for loaded in [false, true] {
+        let mut boxes = Vec::new();
+        for scaled in [false, true] {
+            with_game(|game| {
+                game.with_turn(|game, lp| {
+                    run(game, lp, blocks);
+                    let nbt = nbt(scaled);
+                    if loaded {
+                        let saved = format!(
+                            "{{id:\"minecraft:{mob}\",Pos:[{x}d,{y}d,{z}d],UUID:[I;1,2,3,4],{nbt}}}"
+                        );
+                        let saved = sunrise_core::nbt::parse_snbt(&saved).unwrap().0;
+                        game.load_mob(lp, saved, None).unwrap();
+                    } else {
+                        run(
+                            game,
+                            lp,
+                            &[&format!("summon minecraft:{mob} {x} {y} {z} {{{nbt}}}")],
+                        );
+                    }
+                    let (key, _) = lp.common.lv.bodies.mobs.iter().next().expect("the mob");
+                    let before = state(game, lp, key);
+                    assert_eq!(before.at, at.components());
+                    boxes.push(before.bounds);
+                    if scaled {
+                        game.tick_creature_entities(lp).unwrap();
+                        check(state(game, lp, key));
+                    }
+                });
+            });
+        }
+        assert_eq!(boxes[0], boxes[1], "loaded: {loaded}");
+    }
+}
+
 const FLOOR: &str = "fill 0 63 0 8 63 8 stone";
 const WALL: &str = "fill 4 64 0 4 68 8 stone";
 
@@ -124,6 +169,27 @@ fn a_mob_that_grows_in_the_air_keeps_its_middle() {
     resized(&[], ("cow", ""), at, 2.0, |_, after| {
         assert_near(after.at, [2.5, 100.0 - f64::from(1.4_f32) / 2.0, 2.5]);
         assert_eq!([after.at[0], after.at[2]], [2.5, 2.5]);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_mob_that_arrives_scaled_in_the_air_grows_about_its_middle() {
+    let at = Vec3::new(2.5, 100.0, 2.5);
+    arrives(&[], "cow", at, 2.0, |after| {
+        assert_near(after.at, [2.5, 100.0 - f64::from(1.4_f32) / 2.0, 2.5]);
+        let height = after.bounds.max_position().y - after.bounds.min_position().y;
+        assert!((height - 2.8).abs() < 1.0e-5, "{height}");
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_mob_that_arrives_scaled_beside_a_wall_moves_off_it() {
+    let at = Vec3::new(4.0 - f64::from(0.9_f32) / 2.0, 64.0, 2.5);
+    arrives(&[FLOOR, WALL], "cow", at, 2.0, |after| {
+        assert_near(after.at, [4.0 - f64::from(1.8_f32) / 2.0, 64.0, 2.5]);
+        assert_eq!(after.health, 10.0);
     });
 }
 
