@@ -7242,7 +7242,9 @@ impl crate::game::ServerGame<'_> {
             return Ok(());
         }
         self.restore_mob_leash(lp, key);
-        self.mob_turn(lp, key)
+        self.mob_pushes_boats(lp, key);
+        self.mob_turn(lp, key)?;
+        Ok(())
     }
     /// Advance every mob one tick, then apply their events.
     pub fn tick_creatures(&mut self, lp: &mut crate::game::server_side::ServerTurn) -> Result<()> {

@@ -280,8 +280,12 @@ fn an_old_cart_meets_boats_mobs_and_carts_in_level_order() {
     let cart = ("minecart", 1.75, "");
     let golem = ("iron_golem", 1.95, "");
     let first = |others: &[(&str, f64, &str)]| met(MOVING, "minecart", others)[0].clone();
-    let (motion, aboard, _) = first(&[pig, boat]);
-    assert_eq!((motion, aboard), (0.192, Some(0)));
+    let (motion, aboard, others) = first(&[pig, boat]);
+    // The boat takes its push from the seated cart and from the pig's own turn.
+    assert_eq!(
+        (motion, aboard, others[1]),
+        (0.192, Some(0), 0.11749999996274707)
+    );
     let (motion, aboard, _) = first(&[boat, pig]);
     assert_eq!((motion, aboard), (0.192, Some(0)));
     let (motion, aboard, others) = first(&[boat, raft]);
