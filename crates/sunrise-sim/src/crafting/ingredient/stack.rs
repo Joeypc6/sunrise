@@ -25,6 +25,13 @@ pub(super) fn with_ingredient_stack<R>(
             .and_then(component_int)
             .map(|damage| damage as u32)
     };
+    // The view lends its components, so read the shared ones before it opens.
+    let shared: Vec<_> = stack
+        .data()
+        .into_iter()
+        .flat_map(|data| data.shared().iter())
+        .map(|value| (value.id().clone(), value.value()))
+        .collect();
     read(__private::ingredient_stack(
         &stack.item,
         __private::item_key(&stack.item),
@@ -40,7 +47,10 @@ pub(super) fn with_ingredient_stack<R>(
             if id.starts_with('!') {
                 return None;
             }
-            stack.data().and_then(|data| data.saved_other(id))
+            match shared.iter().find(|(key, _)| key.as_str() == id) {
+                Some((_, value)) => Some(value),
+                None => stack.data()?.saved_other(id),
+            }
         },
     ))
 }

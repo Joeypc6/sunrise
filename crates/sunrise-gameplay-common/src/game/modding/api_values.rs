@@ -957,7 +957,11 @@ pub fn project_stack(
     #[cfg(any(test, feature = "test-support"))]
     STACK_PROJECTIONS.set(STACK_PROJECTIONS.get() + 1);
     let patch = sunrise_items::item_data::live_component_patch(stack, false);
-    projected_stack(metadata, patch)
+    let mut result = projected_stack(metadata, patch)?;
+    if let Some(data) = stack.data() {
+        mod_api::__private::set_shared_components(&mut result, data.shared());
+    }
+    Ok(result)
 }
 
 /// Build either a full or filtered projection with the same checked damage normalization.
@@ -1040,7 +1044,8 @@ pub fn encode_stack(value: &ApiStack, item: Arc<str>) -> Result<EngineStack, Sta
     Ok(stack)
 }
 
-/// Decode the record's component overrides without changing their saved keys.
+/// Decode the record's component overrides without changing their saved keys. The stack holds the
+/// record's shared values, not copies of them.
 pub fn decode_stack_record(value: &ApiStack, item: Arc<str>) -> EngineStack {
     if value.components().is_none() && value.damage_component() != Some(0) {
         return EngineStack {
@@ -1050,7 +1055,7 @@ pub fn decode_stack_record(value: &ApiStack, item: Arc<str>) -> EngineStack {
             extra: None,
         };
     }
-    let (_, extra) = if value.damage_component() == Some(0) {
+    let (_, mut extra) = if value.damage_component() == Some(0) {
         let mut patch = value
             .components()
             .map(|patch| patch.as_nbt().clone())
@@ -1063,6 +1068,9 @@ pub fn decode_stack_record(value: &ApiStack, item: Arc<str>) -> EngineStack {
     } else {
         (0, None)
     };
+    if let Some(data) = &mut extra {
+        data.adopt_shared(mod_api::__private::shared_components(value));
+    }
     EngineStack {
         item,
         count: value.count(),

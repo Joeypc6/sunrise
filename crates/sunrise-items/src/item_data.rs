@@ -64,10 +64,15 @@ pub fn modifier_rows(tag: &Tag) -> Vec<ModifierRow> {
         })
         .collect()
 }
+use mod_vocab::__private::{SharedComponents, has_shared_components, new_shared_component};
+use mod_vocab::SharedComponent;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Enchantment id and level, in insertion order.
 pub type Levels = Vec<(Arc<str>, u32)>;
+#[cfg(test)]
+mod shared_component_tests;
 pub mod trim;
 pub use trim::Trim;
 
@@ -159,6 +164,8 @@ pub struct StackData {
     /// Components Sunrise does not model, in key order. Custom data is decoded
     /// on insertion; malformed loaded values remain opaque for lossless fallback.
     other: Vec<(String, Tag)>,
+    /// Values registered with `ComponentType::shared_value`, which copies of this stack share.
+    shared: SharedComponents,
     /// What the server sent for this stack, for sending it back unchanged.
     pub wire: Wire,
 }
@@ -216,6 +223,7 @@ impl StackData {
             stew_effects,
             map_post_processing,
             other: preserved,
+            shared,
             wire,
         } = self;
         let effective_enchantments = if overlay_enchantments.is_empty() {
@@ -226,8 +234,9 @@ impl StackData {
         let effective_trim = overlay_trim.or(trim.as_ref());
         let preserved_eq = if skip_instance_identity {
             preserved_eq_ignoring_instance_identity(preserved, &other.other)
+                && stacking_shared(shared).eq(stacking_shared(&other.shared))
         } else {
-            preserved == &other.other && wire == &other.wire
+            preserved == &other.other && shared == &other.shared && wire == &other.wire
         };
         damage_set == &other.damage_set
             && banner_patterns_set == &other.banner_patterns_set
@@ -306,6 +315,7 @@ impl StackData {
             stew_effects,
             map_post_processing,
             other: preserved,
+            shared,
             wire: _,
         } = self;
         damage_set.hash(state);
@@ -358,8 +368,14 @@ impl StackData {
             {
                 entry.hash(state);
             }
+            for value in stacking_shared(shared) {
+                (value.id(), value.value()).hash(state);
+            }
         } else {
             preserved.hash(state);
+            for value in shared.iter() {
+                (value.id(), value.value()).hash(state);
+            }
         }
     }
 }
@@ -440,6 +456,13 @@ fn preserved_eq_ignoring_instance_identity(a: &[(String, Tag)], b: &[(String, Ta
             _ => return false,
         }
     }
+}
+
+/// The shared values that stack-merging equality compares.
+fn stacking_shared(shared: &SharedComponents) -> impl Iterator<Item = &SharedComponent> {
+    shared
+        .iter()
+        .filter(|value| !is_instance_identity_component(value.id().as_str()))
 }
 
 /// Hashes enchantments as `enchantments_equal` compares them: as a multiset.
@@ -534,12 +557,14 @@ impl Wire {
     }
 
     pub fn from_network(
-        decoded: ItemStack,
+        mut decoded: ItemStack,
         patch: Arc<[u8]>,
         effect_mapping: Option<Arc<()>>,
         admitted_effects: Arc<[Admitted]>,
         effect_refused: bool,
     ) -> Self {
+        // A later in-place change must show as a difference from what the server sent.
+        decoded.detach_shared();
         Self(Some(Arc::new(WireData {
             decoded,
             patch,
@@ -719,11 +744,28 @@ impl StackData {
             })
     }
 
-    /// Borrow preserved components without bypassing their insertion codecs.
+    /// Borrow preserved components without bypassing their insertion codecs. Those registered with
+    /// `ComponentType::shared_value` are in [`Self::shared`] instead.
     pub fn preserved_components(&self) -> &[(String, Tag)] {
         &self.other
     }
-    /// A preserved component's saved value.
+    /// The values this stack shares with its copies.
+    pub fn shared(&self) -> &SharedComponents {
+        &self.shared
+    }
+    /// Hold the values of `shared` in place of this stack's own of the same components.
+    pub fn adopt_shared(&mut self, shared: &SharedComponents) {
+        self.shared.adopt(shared);
+    }
+    /// A preserved or shared component's value now, for an id that a mod may have registered.
+    pub fn value(&self, id: &str) -> Option<Cow<'_, Tag>> {
+        match self.shared.get(id) {
+            Some(shared) => Some(Cow::Owned(shared.value())),
+            None => self.saved_other(id).map(Cow::Borrowed),
+        }
+    }
+    /// A preserved component's saved value. One registered with `ComponentType::shared_value`
+    /// has none: read it with [`Self::value`].
     pub fn other(&self, id: &str) -> Option<&Tag> {
         if id == "minecraft:custom_name" {
             return self.custom_name.as_ref();
@@ -763,7 +805,7 @@ impl StackData {
     /// components `components_tag` saves, plus the transient ones it leaves out
     /// (`map_post_processing`), without encoding anything.
     pub fn sets_component(&self, id: &str) -> bool {
-        if self.other.iter().any(|(key, _)| key == id) {
+        if self.other.iter().any(|(key, _)| key == id) || self.shared.get(id).is_some() {
             return true;
         }
         match id {
@@ -862,6 +904,14 @@ impl StackData {
     /// This setter deliberately remains infallible. Invalid custom data and opaque
     /// effect payloads refuse replacement without changing the previous value or cache.
     pub fn set_other(&mut self, id: &str, value: Option<Tag>) {
+        self.shared.remove(id);
+        if let Some(shared) = value
+            .as_ref()
+            .and_then(|value| new_shared_component(id, value))
+        {
+            self.shared.insert(shared);
+            return;
+        }
         if matches!(id, cooking_fuel::ID | cooking_fuel::REMOVED) {
             if value.is_some() {
                 let opposite = if id == cooking_fuel::ID {
@@ -1165,6 +1215,12 @@ impl StackData {
         data.other
             .extend(replacement.other.into_iter().filter(|(key, _)| edited(key)));
         data.other.sort_by(|a, b| a.0.cmp(&b.0));
+        data.shared.retain(|key| !edited(key));
+        for value in replacement.shared.iter() {
+            if edited(value.id().as_str()) {
+                data.shared.insert(value.clone());
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1740,12 +1796,30 @@ impl ItemStack {
         let before = data.other.len();
         data.other
             .retain(|(k, _)| !is_instance_identity_component(k));
-        if data.other.len() != before {
+        let shared = data.shared.retain(|id| !is_instance_identity_component(id));
+        if data.other.len() != before || shared {
             data.wire = Wire::default();
             if *data == StackData::default() {
                 self.extra = None;
             }
         }
+    }
+    /// Give this stack, and those inside it, shared values of their own.
+    fn detach_shared(&mut self) {
+        if !has_shared_components() {
+            return;
+        }
+        let Some(data) = self.extra.as_deref_mut() else {
+            return;
+        };
+        data.shared.detach();
+        let decorations = data.pot_decorations.iter_mut();
+        let nested = data.container.iter_mut().map(|(_, stack)| stack);
+        nested
+            .chain(&mut data.charged)
+            .chain(&mut data.bundle_contents)
+            .chain(decorations.flat_map(|sides| sides.iter_mut().flatten()))
+            .for_each(Self::detach_shared);
     }
     /// Compare live component identity as `PatchedDataComponentMap.fromPatch` does:
     /// ignore sets equal to the prototype and removals of absent defaults. This
@@ -2645,6 +2719,9 @@ fn components_tag_inner(
             out.entry(JavaString::from(k.as_str()))
                 .or_insert_with(|| canonical_other_component(k, v));
         }
+        for value in d.shared.iter().filter(|v| selector(v.id().as_str())) {
+            out.insert(JavaString::from(value.id().as_str()), value.value());
+        }
     }
     (!out.is_empty()).then_some(Tag::Compound(out))
 }
@@ -2957,6 +3034,7 @@ fn decode_components_map(
         bundle_selected: BundleSelected::default(),
         bundle_weight: Default::default(),
         other: Vec::new(),
+        shared: SharedComponents::new(),
         wire: Wire::default(),
     };
     // DataComponentPatch.CODEC visits NbtOps' compound entries in Java map
@@ -3008,6 +3086,8 @@ fn decode_components_map(
         {
             data.other
                 .push((key, Tag::compound(Vec::<(&str, Tag)>::new())));
+        } else if let Some(shared) = new_shared_component(&key, v) {
+            data.shared.insert(shared);
         } else if !MODELLED.contains(&key.as_str()) {
             // Loading has no error channel: keep malformed source values opaque,
             // but never leave a valid flattened custom-data compound undecoded.
@@ -4704,6 +4784,7 @@ mod tests {
             bundle_selected: BundleSelected::default(),
             bundle_weight: Default::default(),
             other: Vec::new(),
+            shared: SharedComponents::new(),
             wire: Wire::default(),
         };
         if let Tag::Compound(map) = c {

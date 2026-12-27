@@ -6,6 +6,7 @@ use super::{
 };
 use crate::game::native_equipment_read::with_equipment_view;
 use mod_api::__private::game::{ComponentEdit, ItemComponentEdits, edit_item_components};
+use mod_api::__private::{is_shared_component, set_shared_components};
 use mod_api::{ItemComponentEditor, ItemPlaceEditError, StackWriteError};
 use sunrise_core::nbt::{Compound, JavaString, Tag};
 use sunrise_sim::mobs::finalize::EquipmentRead;
@@ -67,7 +68,10 @@ pub fn prepare_component_edit(
                 .as_ref()
                 .and_then(|patch| patch.get(&format!("!{id}")));
             match edit {
-                ComponentEdit::Value(value) => current != Some(value) || removed.is_some(),
+                // A set shared value is a new identity, even where it equals the last one.
+                ComponentEdit::Value(value) => {
+                    current != Some(value) || removed.is_some() || is_shared_component(id)
+                }
                 ComponentEdit::Remove => {
                     current.is_some()
                         || !matches!(removed, Some(Tag::Compound(marker)) if marker.is_empty())
@@ -122,6 +126,7 @@ pub fn prepare_component_edit(
         record
             .set_components(patch)
             .map_err(|reason| StackWriteError::InvalidComponents { reason })?;
+        set_shared_components(&mut record, edits.shared());
     }
     let mut fields = decode_stack_record(&record, id.clone());
     validate_decoded_components(|name| match edits.component(name) {

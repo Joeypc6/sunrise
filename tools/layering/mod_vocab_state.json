@@ -104,6 +104,16 @@
     "category": "set-once socket",
     "reason": "Frozen sorted list of custom component IDs registered with per_stack_instance_identity, installed once during register_components so mod_api::ItemStack::split strips them on a partial split."
   },
+  "item/shared_component.rs::SHARED_COMPONENTS": {
+    "type": "OnceLock<Vec<ComponentId>>",
+    "category": "set-once socket",
+    "reason": "Frozen sorted list of custom component IDs registered with shared_value, installed once during register_components so that setting or reading one on a stack makes a shared value."
+  },
+  "item/shared_component.rs::TEST_SHARED": {
+    "type": "std::cell::RefCell<Option<Vec<ComponentId>>>",
+    "category": "test-support",
+    "reason": "Per-thread stand-in for SHARED_COMPONENTS while with_shared_components runs a test."
+  },
   "parts/attachment_types.rs::attachment_sync_projection::COMPONENTS": {
     "type": "std::cell::RefCell<[String;2]>",
     "category": "scratch buffer",

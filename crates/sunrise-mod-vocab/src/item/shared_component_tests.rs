@@ -1,0 +1,177 @@
+use super::*;
+use crate::__private::game::edit_item_components;
+use crate::testing::FakeHost;
+use crate::wire::{Reader, Writer};
+use crate::{Components, ItemKey, ItemResource, ItemStack, ItemStackView};
+use std::hash::{BuildHasher, RandomState};
+use sunrise_core::nbt::Compound;
+
+struct Int(&'static str);
+impl Component for Int {
+    type Value = i32;
+    fn id(&self) -> &str {
+        self.0
+    }
+    fn decode(&self, value: &Tag) -> Option<i32> {
+        match value {
+            Tag::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+    fn encode(&self, value: i32) -> Tag {
+        Tag::Int(value)
+    }
+}
+
+const CHARGE: Int = Int("test:charge");
+const PLAIN: Int = Int("test:plain");
+
+fn charged(value: i32) -> ItemStack {
+    let mut stack = ItemStack::of(ItemKey(3));
+    stack.set(&CHARGE, value).unwrap();
+    stack
+}
+
+fn set_in_place(stack: &ItemStack, value: i32) {
+    let shared = stack.shared(&CHARGE).expect("a shared value");
+    shared
+        .mutate(&mut FakeHost::new(), &CHARGE, |charge| *charge = value)
+        .unwrap();
+}
+
+#[test]
+fn copies_share_a_value_changed_in_place() {
+    with_shared_components(&["test:charge"], || {
+        let stack = charged(1);
+        let copy = stack.clone();
+        let equal = charged(1);
+        set_in_place(&copy, 2);
+        assert_eq!(stack.get(&CHARGE), Some(2));
+        assert_eq!(copy, stack);
+        assert_eq!(equal.get(&CHARGE), Some(1), "an equal value is its own");
+        assert_ne!(equal, stack);
+
+        let mut anew = stack.clone();
+        anew.set(&CHARGE, 2).unwrap();
+        assert_eq!(anew, stack);
+        assert!(
+            !anew
+                .shared(&CHARGE)
+                .unwrap()
+                .is_same(&stack.shared(&CHARGE).unwrap())
+        );
+        set_in_place(&stack, 3);
+        assert_eq!(anew.get(&CHARGE), Some(2));
+    });
+}
+
+#[test]
+fn a_component_that_did_not_opt_in_copies_by_value() {
+    with_shared_components(&["test:charge"], || {
+        let mut stack = charged(1);
+        stack.set(&PLAIN, 5).unwrap();
+        assert!(stack.shared(&PLAIN).is_none());
+        let mut copy = stack.clone();
+        copy.set(&PLAIN, 6).unwrap();
+        assert_eq!(stack.get(&PLAIN), Some(5));
+        copy.set(&PLAIN, 5).unwrap();
+        assert_eq!(copy, stack);
+    });
+    with_shared_components(&[], || assert!(charged(1).shared(&CHARGE).is_none()));
+}
+
+#[test]
+fn mutate_refuses_another_components_descriptor_and_a_value_it_cannot_decode() {
+    with_shared_components(&["test:charge"], || {
+        let mut stack = ItemStack::of(ItemKey(3));
+        let patch: Compound = [("test:charge".into(), Tag::Byte(1))].into_iter().collect();
+        stack.set_components(patch).unwrap();
+        let shared = stack.shared(&CHARGE).unwrap();
+        for descriptor in [PLAIN, CHARGE] {
+            assert_eq!(
+                shared.mutate(&mut FakeHost::new(), &descriptor, |_| panic!("no value")),
+                Err(StackError::InvalidComponent {
+                    id: ComponentId::new("test:charge").unwrap()
+                })
+            );
+        }
+        assert_eq!(shared.value(), Tag::Byte(1));
+    });
+}
+
+#[test]
+fn copying_and_editing_a_component_keeps_or_replaces_the_shared_value() {
+    with_shared_components(&["test:charge"], || {
+        let source = charged(1);
+        let shared = source.shared(&CHARGE).unwrap();
+        let mut copied = ItemStack::of(ItemKey(4));
+        copied.copy_component_from(&source, "test:charge");
+        assert!(copied.shared(&CHARGE).unwrap().is_same(&shared));
+        let view = ItemStackView::from_stack(&copied);
+        assert!(view.shared(&CHARGE).unwrap().is_same(&shared));
+
+        let edit = |stack: &ItemStack, edit: &dyn Fn(&mut crate::ItemComponentEditor<'_>)| {
+            let read = |id: &str| stack.component_value(id).map(std::borrow::Cow::into_owned);
+            let edits = edit_item_components(ItemStackView::from_stack(stack), &read, |editor| {
+                edit(editor);
+            });
+            let mut edited = stack.clone();
+            edits.apply_to(&mut edited);
+            edited
+        };
+        let plain = ItemStack::of(ItemKey(5));
+        let edited = edit(&plain, &|editor| {
+            editor.copy_component_from(&source, "test:charge");
+            assert_eq!(editor.get(&CHARGE), Some(1));
+        });
+        assert!(edited.shared(&CHARGE).unwrap().is_same(&shared));
+        let edited = edit(&source, &|editor| editor.set(&CHARGE, 1).unwrap());
+        assert_eq!(edited, source);
+        assert!(!edited.same_shared(&source));
+        let edited = edit(&source, &|editor| editor.remove(&CHARGE));
+        assert!(edited.shared(&CHARGE).is_none() && edited.components().is_none());
+
+        copied.remove(&CHARGE);
+        assert!(copied.shared(&CHARGE).is_none());
+        assert_eq!(source.get(&CHARGE), Some(1));
+    });
+}
+
+#[test]
+fn every_read_of_a_stack_sees_the_value_as_it_is_now() {
+    with_shared_components(&["test:charge"], || {
+        let mut stack = charged(1);
+        stack.set(&PLAIN, 5).unwrap();
+        set_in_place(&stack, 2);
+        let mut expected = Compound::new();
+        expected.insert("test:charge".into(), Tag::Int(2));
+        expected.insert("test:plain".into(), Tag::Int(5));
+        assert_eq!(Compound::from(stack.components().unwrap()), expected);
+
+        let mut out = Writer::new();
+        out.put(stack.components().unwrap());
+        let bytes = out.into_bytes();
+        let received = Reader::decode::<Components>(&bytes).unwrap();
+        assert_eq!(Compound::from(&received), expected);
+        assert_eq!(&received, stack.components().unwrap());
+
+        let mut read = ItemStack::of(ItemKey(3));
+        read.set_components(expected).unwrap();
+        assert_eq!(read, stack);
+        assert!(!read.same_shared(&stack));
+
+        let resource = ItemResource::of(&stack);
+        assert_eq!(
+            resource.component(&ComponentId::new("test:charge").unwrap()),
+            Some(Tag::Int(2))
+        );
+        let hasher = RandomState::new();
+        assert_eq!(
+            hasher.hash_one(&resource),
+            hasher.hash_one(ItemResource::of(&read))
+        );
+        let mut kinds = std::collections::HashMap::from([(resource, 7)]);
+        set_in_place(&stack, 3);
+        assert_eq!(kinds.remove(&ItemResource::of(&stack)), Some(7));
+    });
+}

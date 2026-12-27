@@ -44,6 +44,7 @@ pub(crate) mod potions;
 pub mod recipe_book;
 pub(crate) mod recipe_filter;
 pub(crate) mod recipe_rule;
+pub(crate) mod shared_component;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod stations;

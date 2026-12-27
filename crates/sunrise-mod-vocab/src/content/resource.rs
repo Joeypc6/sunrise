@@ -218,10 +218,8 @@ impl ItemResource {
                 .map(crate::item::item_stack::unsigned_tag);
         }
         self.0
-            .components()?
-            .as_nbt()
-            .get(&JavaString::from(id.as_str()))
-            .cloned()
+            .component_value(id.as_str())
+            .map(std::borrow::Cow::into_owned)
     }
     /// This item's value of component `id` (`ItemResource.get`): its own, else the item's default
     /// (`host.item_default_component`), none where it has the component removed or the item
@@ -230,13 +228,13 @@ impl ItemResource {
         self.value_id(host, id.as_str())
     }
     pub(crate) fn value_id(&self, host: &dyn Host, id: &str) -> Option<Tag> {
-        if let Some(patch) = self.0.components().map(|patch| patch.as_nbt()) {
-            if let Some(own) = patch.get(&JavaString::from(id)) {
-                return Some(own.clone());
-            }
-            if patch.contains_key(&JavaString::from(format!("!{id}").as_str())) {
-                return None;
-            }
+        if let Some(own) = self.0.component_value(id) {
+            return Some(own.into_owned());
+        }
+        if let Some(patch) = self.0.components().map(|patch| patch.as_nbt())
+            && patch.contains_key(&JavaString::from(format!("!{id}").as_str()))
+        {
+            return None;
         }
         if id == "minecraft:damage"
             && let Some(damage) = self.0.damage_component()
@@ -553,12 +551,13 @@ impl PartialEq for ItemResource {
 impl Eq for ItemResource {}
 
 /// By what [`PartialEq`] compares: the item, its damage and its component patch, so a resource
-/// keys a map (a store's kinds) without a count ever entering the key.
+/// keys a map (a store's kinds) without a count ever entering the key. Shared component values are
+/// compared but not hashed, so changing one in place never loses a map's entry.
 impl std::hash::Hash for ItemResource {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.0.item().hash(state);
         self.0.damage_component().hash(state);
-        self.0.components().map(|c| c.as_nbt()).hash(state);
+        self.0.components().map(|c| c.unshared_nbt()).hash(state);
     }
 }
 

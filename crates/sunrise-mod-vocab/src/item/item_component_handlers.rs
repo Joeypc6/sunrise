@@ -231,10 +231,7 @@ impl ItemComponentFluidTank {
                 content.insert("amount".into(), Tag::Int(stack.amount as i32));
                 let has_components = stack.has_components();
                 if let Some(components) = stack.components.filter(|_| has_components) {
-                    content.insert(
-                        "components".into(),
-                        Tag::Compound(components.as_nbt().clone()),
-                    );
+                    content.insert("components".into(), Tag::Compound((*components).into()));
                 }
                 Some(Tag::Compound(content))
             }

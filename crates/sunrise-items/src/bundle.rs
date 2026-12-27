@@ -10,6 +10,7 @@
 use crate::item_data::{BundleSelected, StackData};
 use crate::items::{ItemStack, Items};
 use crate::properties::ItemBar;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use sunrise_core::{fast_hash::FxHashSet, nbt::Tag};
 use sunrise_world::bundle_weight::{ExcessiveWeight, Fraction};
@@ -256,10 +257,10 @@ fn try_custom_contents_of(
     }
     let tag = stack
         .data()
-        .and_then(|d| d.other(component))
-        .or_else(|| info.and_then(|i| i.custom_components.get(component)));
+        .and_then(|d| d.value(component))
+        .or_else(|| Some(Cow::Borrowed(info?.custom_components.get(component)?)));
     match tag {
-        Some(tag) => try_decode_custom_tag(items, tag).map(Some),
+        Some(tag) => try_decode_custom_tag(items, &tag).map(Some),
         None => Ok(Some(Vec::new())),
     }
 }

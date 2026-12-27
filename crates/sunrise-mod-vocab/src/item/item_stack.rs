@@ -5,7 +5,11 @@ mod text;
 mod wear;
 
 use crate::ItemKey;
+use crate::item::shared_component::{
+    SharedComponent, SharedComponents, has_shared_components, new_shared_component,
+};
 use component_edits::{ComponentEdit, ItemComponentEdits};
+use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
@@ -25,31 +29,122 @@ pub trait Component {
 }
 
 /// An owned component patch, independent of the engine's component representation.
-#[derive(sunrise_mod_api_macros::Wire, Clone, Debug, Default, PartialEq, Eq)]
+// A shared component has its value in `shared` and an entry in `patch` that `live_nbt` refreshes.
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct Components {
     patch: Compound,
+    shared: SharedComponents,
 }
 
 impl Components {
-    /// Borrow the raw component patch at an NBT boundary.
+    /// Borrow the raw component patch at an NBT boundary. A component registered with
+    /// [`ComponentType::shared_value`](crate::ComponentType::shared_value) reads here as it was
+    /// when it was set or this stack was read; [`ItemStack::get`] reads it as it is now, and so
+    /// does converting this to a [`Compound`].
     pub fn as_nbt(&self) -> &Compound {
         &self.patch
     }
 
-    pub(crate) fn into_nbt(self) -> Compound {
-        self.patch
+    /// The patch with every shared value as it is now.
+    pub(crate) fn live_nbt(&self) -> Cow<'_, Compound> {
+        if self.shared.is_empty() {
+            return Cow::Borrowed(&self.patch);
+        }
+        let mut patch = self.patch.clone();
+        for shared in self.shared.iter() {
+            patch.insert(JavaString::from(shared.id().as_str()), shared.value());
+        }
+        Cow::Owned(patch)
+    }
+
+    /// The patch without shared values, for a hash that a change in place leaves alone.
+    pub(crate) fn unshared_nbt(&self) -> Cow<'_, Compound> {
+        if self.shared.is_empty() {
+            return Cow::Borrowed(&self.patch);
+        }
+        let mut patch = self.patch.clone();
+        for shared in self.shared.iter() {
+            patch.remove(&JavaString::from(shared.id().as_str()));
+        }
+        Cow::Owned(patch)
+    }
+
+    pub(crate) fn value(&self, id: &str) -> Option<Cow<'_, Tag>> {
+        match self.shared.get(id) {
+            Some(shared) => Some(Cow::Owned(shared.value())),
+            None => self.patch.get(&JavaString::from(id)).map(Cow::Borrowed),
+        }
+    }
+
+    fn remove_entry(&mut self, key: &JavaString) {
+        self.patch.remove(key);
+        if !self.shared.is_empty() {
+            self.shared.remove(&key.to_string_lossy());
+        }
     }
 }
 impl From<Compound> for Components {
     fn from(patch: Compound) -> Self {
-        Self { patch }
+        let mut shared = SharedComponents::default();
+        if has_shared_components() {
+            for (id, value) in &patch {
+                if let Some(value) = new_shared_component(&id.to_string_lossy(), value) {
+                    shared.insert(value);
+                }
+            }
+        }
+        Self { patch, shared }
+    }
+}
+impl From<Components> for Compound {
+    fn from(value: Components) -> Self {
+        if value.shared.is_empty() {
+            return value.patch;
+        }
+        value.live_nbt().into_owned()
     }
 }
 impl From<&Components> for Compound {
     fn from(value: &Components) -> Self {
-        value.patch.clone()
+        value.live_nbt().into_owned()
     }
+}
+impl PartialEq for Components {
+    fn eq(&self, other: &Self) -> bool {
+        if self.shared.is_empty() && other.shared.is_empty() {
+            return self.patch == other.patch;
+        }
+        self.shared == other.shared
+            && self.patch.len() == other.patch.len()
+            && self.patch.iter().all(|(id, value)| {
+                self.shared.get(&id.to_string_lossy()).is_some()
+                    || other.patch.get(id) == Some(value)
+            })
+    }
+}
+impl Eq for Components {}
+
+/// The patch with every shared value as it is now, for the engine's conversions.
+pub fn live_components(components: &Components) -> Cow<'_, Compound> {
+    components.live_nbt()
+}
+
+/// The shared values an API stack holds, for the engine stack made from it to hold too.
+pub fn shared_components(stack: &ItemStack) -> &SharedComponents {
+    const NONE: &SharedComponents = &SharedComponents::new();
+    stack
+        .components()
+        .map_or(NONE, |components| &components.shared)
+}
+
+/// Hold the shared values of the engine stack this API stack was projected from. One whose
+/// component the projection left out is ignored.
+pub fn set_shared_components(stack: &mut ItemStack, shared: &SharedComponents) {
+    let Some(components) = stack.components.as_mut().filter(|_| !shared.is_empty()) else {
+        return;
+    };
+    Arc::make_mut(components).shared.adopt(shared);
 }
 
 /// A nonempty, owned item value. Maxima are checked when the game accepts a write,
@@ -216,6 +311,16 @@ impl<'a> ItemStackView<'a> {
         }
     }
 
+    /// The shared value of a component registered with
+    /// [`ComponentType::shared_value`](crate::ComponentType::shared_value), as
+    /// [`ItemStack::shared`]. This may project an owned stack.
+    pub fn shared<C: Component>(&self, component: &C) -> Option<SharedComponent> {
+        match self.projection {
+            StackProjection::Borrowed(stack) => stack.shared(component),
+            _ => self.project()?.shared(component),
+        }
+    }
+
     /// Copy this stack into an owned API value, including its normalized component patch.
     /// Returns `None` if the source cannot be represented as an owned [`ItemStack`].
     pub fn project(&self) -> Option<ItemStack> {
@@ -317,6 +422,9 @@ impl<'a> ItemComponentEditor<'a> {
         if id == "minecraft:damage" {
             return component.decode(&unsigned_tag(self.damage_component()?));
         }
+        if let Some(shared) = self.edits.shared.get(id) {
+            return shared.get(component);
+        }
         match self.edits.components.get(id) {
             Some(ComponentEdit::Value(value)) => component.decode(value),
             Some(ComponentEdit::Remove | ComponentEdit::Inherit) => None,
@@ -336,14 +444,10 @@ impl<'a> ItemComponentEditor<'a> {
                 validate_damage_removal(&value)?;
                 self.clear_damage();
             } else {
-                self.edits
-                    .components
-                    .insert(id.into(), ComponentEdit::Remove);
+                self.edits.stage(id, ComponentEdit::Remove);
             }
         } else {
-            self.edits
-                .components
-                .insert(id.into(), ComponentEdit::Value(value));
+            self.edits.stage(id, ComponentEdit::Value(value));
         }
         Ok(())
     }
@@ -354,9 +458,7 @@ impl<'a> ItemComponentEditor<'a> {
         if id == "minecraft:damage" {
             self.edits.damage = Some(ComponentEdit::Inherit);
         } else {
-            self.edits
-                .components
-                .insert(id.into(), ComponentEdit::Inherit);
+            self.edits.stage(id, ComponentEdit::Inherit);
         }
     }
 
@@ -378,29 +480,34 @@ impl<'a> ItemComponentEditor<'a> {
     pub fn apply_components(&mut self, patch: &Compound) -> Result<(), StackError> {
         visit_component_patch(patch, |edit| match edit {
             PatchEdit::Component(id, edit) => {
-                self.edits
-                    .components
-                    .insert(id.into(), edit.map(Tag::clone));
+                self.edits.stage(id, edit.map(Tag::clone));
             }
             PatchEdit::Damage(edit) => self.edits.damage = Some(edit),
         })
     }
 
-    /// Stage the source's own value or explicit removal, or inherit when it has neither.
+    /// Stage the source's own value or explicit removal, or inherit when it has neither. A
+    /// shared value is shared with the source, not copied.
     /// An id that is not a namespaced component id changes nothing.
     pub fn copy_component_from(&mut self, other: &ItemStack, id: &str) {
         if id == "minecraft:damage" {
             self.edits.damage = Some(other.damage_override());
         } else if crate::ComponentId::new(id).is_some() {
-            self.edits
-                .components
-                .insert(id.into(), other.component_override(id).map(Tag::clone));
+            match shared_components(other).get(id) {
+                Some(shared) => self.edits.stage_shared(shared.clone()),
+                None => self
+                    .edits
+                    .stage(id, other.component_override(id).map(Tag::clone)),
+            }
         }
     }
 }
 
 pub(crate) mod component_edits {
-    use super::{ItemComponentEditor, ItemStack, ItemStackView, Tag};
+    use super::{
+        ItemComponentEditor, ItemStack, ItemStackView, SharedComponent, SharedComponents, Tag,
+        new_shared_component,
+    };
     use std::collections::BTreeMap;
 
     /// One staged operation on an override; removal and inheritance are distinct.
@@ -429,10 +536,32 @@ pub(crate) mod component_edits {
     // exhaustive: the editor alone normalizes the named operations and damage into this private game input.
     pub struct ItemComponentEdits {
         pub(super) components: BTreeMap<String, ComponentEdit<Tag>>,
+        pub(super) shared: SharedComponents,
         pub(super) damage: Option<ComponentEdit<u32>>,
     }
 
     impl ItemComponentEdits {
+        pub(super) fn stage(&mut self, id: &str, edit: ComponentEdit<Tag>) {
+            self.shared.remove(id);
+            if let ComponentEdit::Value(value) = &edit
+                && let Some(shared) = new_shared_component(id, value)
+            {
+                self.shared.insert(shared);
+            }
+            self.components.insert(id.into(), edit);
+        }
+
+        pub(super) fn stage_shared(&mut self, shared: SharedComponent) {
+            let edit = ComponentEdit::Value(shared.value());
+            self.components.insert(shared.id().as_str().into(), edit);
+            self.shared.insert(shared);
+        }
+
+        /// The staged values of shared components, which the edited stack is to hold.
+        pub fn shared(&self) -> &SharedComponents {
+            &self.shared
+        }
+
         /// The damage operation, or `None` when the editor left damage alone.
         pub fn damage(&self) -> Option<ComponentEdit<u32>> {
             self.damage
@@ -469,7 +598,10 @@ pub(crate) mod component_edits {
         /// Apply the batch to an API-owned value, as used for exchange and by the test host.
         pub(crate) fn apply_to(self, stack: &mut ItemStack) {
             for (id, edit) in self.components {
-                stack.apply_component_edit(&id, edit);
+                match self.shared.get(&id) {
+                    Some(shared) => stack.put_shared(shared.clone()),
+                    None => stack.apply_component_edit(&id, edit),
+                }
             }
             if let Some(edit) = self.damage {
                 stack.apply_damage_edit(edit);
@@ -490,6 +622,7 @@ pub(crate) mod component_edits {
             read_override,
             edits: ItemComponentEdits {
                 components: BTreeMap::new(),
+                shared: SharedComponents::default(),
                 damage: None,
             },
         };
@@ -922,10 +1055,20 @@ impl ItemStack {
                 .damage
                 .and_then(|damage| component.decode(&unsigned_tag(damage)));
         }
-        component.decode(self.component_value(component.id())?)
+        component.decode(&*self.component_value(component.id())?)
     }
-    pub(crate) fn component_value(&self, id: &str) -> Option<&Tag> {
-        self.components()?.patch.get(&JavaString::from(id))
+    /// The value this stack shares with its copies, for a component registered with
+    /// [`ComponentType::shared_value`](crate::ComponentType::shared_value). None where the stack
+    /// has no override of it: an item's default is not shared.
+    pub fn shared<C: Component>(&self, component: &C) -> Option<SharedComponent> {
+        shared_components(self).get(component.id()).cloned()
+    }
+    /// Whether both stacks hold the same shared values, not only equal ones.
+    pub(crate) fn same_shared(&self, other: &Self) -> bool {
+        shared_components(self).is_same(shared_components(other))
+    }
+    pub(crate) fn component_value(&self, id: &str) -> Option<Cow<'_, Tag>> {
+        self.components()?.value(id)
     }
     /// Replace a component value. Only stacks with a patch allocate component storage.
     /// Raw `minecraft:damage` uses vanilla's numeric-to-int codec and rejects negative
@@ -947,9 +1090,23 @@ impl ItemStack {
         Ok(())
     }
     fn put_component_value(&mut self, id: &str, value: Tag) {
+        if let Some(shared) = new_shared_component(id, &value) {
+            return self.put_shared(shared);
+        }
         let patch = &mut Arc::make_mut(self.components.get_or_insert_with(Default::default)).patch;
         patch.remove(&JavaString::from(format!("!{id}").as_str()));
         patch.insert(JavaString::from(id), value);
+    }
+    fn put_shared(&mut self, shared: SharedComponent) {
+        let id = shared.id().as_str();
+        let components = Arc::make_mut(self.components.get_or_insert_with(Default::default));
+        components
+            .patch
+            .remove(&JavaString::from(format!("!{id}").as_str()));
+        components
+            .patch
+            .insert(JavaString::from(id), shared.value());
+        components.shared.insert(shared);
     }
     fn apply_component_edit(&mut self, id: &str, edit: ComponentEdit<Tag>) {
         match edit {
@@ -975,10 +1132,11 @@ impl ItemStack {
         }
         let removed = JavaString::from(format!("!{id}").as_str());
         if removal {
-            let patch =
-                &mut Arc::make_mut(self.components.get_or_insert_with(Default::default)).patch;
-            patch.remove(&JavaString::from(id));
-            patch.insert(removed, Tag::Compound(Compound::new()));
+            let components = Arc::make_mut(self.components.get_or_insert_with(Default::default));
+            components.remove_entry(&JavaString::from(id));
+            components
+                .patch
+                .insert(removed, Tag::Compound(Compound::new()));
             return;
         }
         self.remove_patch_entries(&[JavaString::from(id), removed]);
@@ -992,11 +1150,11 @@ impl ItemStack {
         if !keys.iter().any(|key| components.patch.contains_key(key)) {
             return;
         }
-        let patch = &mut Arc::make_mut(components).patch;
+        let components = Arc::make_mut(components);
         for key in keys {
-            patch.remove(key);
+            components.remove_entry(key);
         }
-        if patch.is_empty() {
+        if components.patch.is_empty() {
             self.components = None;
         }
     }
@@ -1016,14 +1174,20 @@ impl ItemStack {
         })
     }
     /// Copy this component's own value or explicit removal from `other`, without
-    /// consulting item defaults. If `other` inherits it, clear this stack's override too.
+    /// consulting item defaults. If `other` inherits it, clear this stack's override too. A
+    /// value of a component registered with
+    /// [`ComponentType::shared_value`](crate::ComponentType::shared_value) is then shared by both
+    /// stacks.
     /// An `id` that is not a namespaced component id (`Damage`, or a removal marker such as
     /// `!minecraft:damage`) changes nothing.
     pub fn copy_component_from(&mut self, other: &Self, id: &str) {
         if id == "minecraft:damage" {
             self.apply_damage_edit(other.damage_override());
         } else if crate::ComponentId::new(id).is_some() {
-            self.apply_component_edit(id, other.component_override(id).map(Tag::clone));
+            match shared_components(other).get(id) {
+                Some(shared) => self.put_shared(shared.clone()),
+                None => self.apply_component_edit(id, other.component_override(id).map(Tag::clone)),
+            }
         }
     }
     fn component_override(&self, id: &str) -> ComponentEdit<&Tag> {
@@ -1107,10 +1271,7 @@ impl ItemStack {
         let mut value = Compound::new();
         value.insert(JavaString::from("id"), Tag::String(id.into()));
         value.insert(JavaString::from("count"), unsigned_tag(self.count()));
-        let mut patch = self
-            .components()
-            .map(|patch| patch.as_nbt().clone())
-            .unwrap_or_default();
+        let mut patch = self.components().map(Compound::from).unwrap_or_default();
         if let Some(damage) = self.damage {
             patch.insert(JavaString::from("minecraft:damage"), unsigned_tag(damage));
         }
@@ -1261,7 +1422,7 @@ mod tests {
         let reads = std::cell::RefCell::new(Vec::new());
         let read_override = |id: &str| {
             reads.borrow_mut().push(id.to_owned());
-            before.component_value(id).cloned()
+            before.component_value(id).map(Cow::into_owned)
         };
         let view = ItemStackView::resident(before.read_metadata(), &|_| {
             panic!("component reads must not project the stack")

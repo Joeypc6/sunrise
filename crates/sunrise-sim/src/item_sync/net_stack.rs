@@ -1054,6 +1054,9 @@ pub(crate) fn network_stack_projecting(
                 encode_saved(name, value);
             }
         }
+        for value in d.shared().iter() {
+            encode_saved(value.id().as_str(), &value.value());
+        }
         if let Some(sunrise_core::nbt::Tag::Compound(entries)) =
             crate::item_data::encode_extra_components_matching(s, |name| {
                 matches!(

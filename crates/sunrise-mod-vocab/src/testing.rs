@@ -64,6 +64,7 @@ mod scratch;
 mod services;
 
 /// An item forward reference missing from a fake's load-owned catalog.
+pub use crate::item::shared_component::with_shared_components;
 pub use crate::parts::ItemKeyError;
 pub use journal::FakeJournal;
 pub use level::{
@@ -1305,7 +1306,7 @@ impl crate::prelude::ItemsBackendMut for FakeHost {
             .slots
             .get_mut(&slot)
             .ok_or(ItemPlaceEditError::NotHeld)?;
-        let read_override = |id: &str| held.component_value(id).cloned();
+        let read_override = |id: &str| held.component_value(id).map(std::borrow::Cow::into_owned);
         let edits = edit_item_components(ItemStackView::from_stack(held), &read_override, edit);
         edits.apply_to(held);
         Ok(())

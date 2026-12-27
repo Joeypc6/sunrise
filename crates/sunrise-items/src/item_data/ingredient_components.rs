@@ -24,6 +24,9 @@ pub fn visit_components(stack: &ItemStack, mut visit: impl FnMut(&str)) {
                 visit(id);
             }
         }
+        for value in data.shared().iter() {
+            visit(value.id().as_str());
+        }
     }
 }
 
@@ -352,6 +355,14 @@ pub fn component_equal(id: &str, a: &ItemStack, b: &ItemStack) -> bool {
     }
 }
 
+fn opaque_value<'a>(stack: &'a ItemStack, id: &str) -> Option<Cow<'a, Tag>> {
+    let data = stack.data()?;
+    match data.shared().get(id) {
+        Some(shared) => Some(Cow::Owned(shared.value())),
+        None => data.other(id).map(Cow::Borrowed),
+    }
+}
+
 /// `MapId.CODEC`: compare the borrowed boxed-number value or the modelled id.
 fn map_id(stack: &ItemStack) -> Option<i32> {
     let data = stack.data()?;
@@ -428,7 +439,7 @@ pub fn stored_component_equal(id: &str, a: &ItemStack, b: &ItemStack) -> bool {
         return a.damage == b.damage;
     }
     if !MODELLED.contains(&id) {
-        return a.data().and_then(|d| d.other(id)) == b.data().and_then(|d| d.other(id));
+        return opaque_value(a, id) == opaque_value(b, id);
     }
     let raw_a = a.data().and_then(|data| {
         data.preserved_components()

@@ -882,11 +882,11 @@ impl ItemPlace {
             .with_stack(host, |stack| stack.project())
             .flatten()
             .ok_or(ItemPlaceEditError::NotHeld)?;
-        let read_override = |id: &str| before.component_value(id).cloned();
+        let read_override = |id: &str| before.component_value(id).map(std::borrow::Cow::into_owned);
         let edits = edit_item_components(ItemStackView::from_stack(&before), &read_override, edit);
         let mut stack = before.clone();
         edits.apply_to(&mut stack);
-        if stack == before {
+        if stack == before && stack.same_shared(&before) {
             return Ok(());
         }
         let count = stack.count();

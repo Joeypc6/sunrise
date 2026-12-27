@@ -117,6 +117,9 @@ fn to_api(stack: &ItemStack) -> Option<mod_api::ItemStack> {
     if let Some(Tag::Compound(patch)) = crate::item_data::encode_extra_components(stack) {
         out.set_components(patch).ok()?;
     }
+    if let Some(data) = stack.data() {
+        mod_api::__private::set_shared_components(&mut out, data.shared());
+    }
     Some(out)
 }
 fn from_api(stack: mod_api::ItemStack) -> Option<ItemStack> {
@@ -131,7 +134,10 @@ fn from_api(stack: mod_api::ItemStack) -> Option<ItemStack> {
             .insert("minecraft:damage".into(), Tag::Int(0));
     }
     let patch = patch.map(Tag::Compound);
-    let (_, extra) = crate::item_data::decode_components(patch.as_ref());
+    let (_, mut extra) = crate::item_data::decode_components(patch.as_ref());
+    if let Some(data) = &mut extra {
+        data.adopt_shared(mod_api::__private::shared_components(&stack));
+    }
     Some(ItemStack {
         item: item.into(),
         count: stack.count(),

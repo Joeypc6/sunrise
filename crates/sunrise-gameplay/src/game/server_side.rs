@@ -408,6 +408,9 @@ pub(in crate::game) mod orphaned_work;
 pub(in crate::game) mod respawn_scope;
 #[path = "entities/ride_transitions.rs"]
 pub mod ride_transitions;
+#[cfg(test)]
+#[path = "modding/shared_component_tests.rs"]
+mod shared_component_tests;
 
 #[path = "modding/native_hanging.rs"]
 pub(in crate::game) mod native_hanging;

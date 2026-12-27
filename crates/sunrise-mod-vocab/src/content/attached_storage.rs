@@ -374,10 +374,7 @@ pub const ITEM_STACKS: AttachmentCodec<StackList<ItemResource>> = AttachmentCode
                 Tag::String(ctx.item_key_id(stack.item())?.into()),
             );
             saved.insert("count".into(), Tag::Int(i32::try_from(amount).ok()?));
-            let mut patch = stack
-                .components()
-                .map(|patch| patch.as_nbt().clone())
-                .unwrap_or_default();
+            let mut patch = stack.components().map(Compound::from).unwrap_or_default();
             if let Some(damage) = stack.damage_component() {
                 patch.insert("minecraft:damage".into(), Tag::Int(damage as i32));
             }
@@ -426,7 +423,7 @@ pub const FLUID_STACKS: AttachmentCodec<StackList<FluidResource>> = AttachmentCo
             {
                 saved.insert(
                     "components".into(),
-                    Tag::Compound(components.as_nbt().clone()),
+                    Tag::Compound(Compound::from(&**components)),
                 );
             }
             Some(saved)

@@ -1113,6 +1113,11 @@ pub fn is_instance_identity_component(id: &str) -> bool {
     crate::item::item_stack::is_instance_identity_component(id)
 }
 
+/// Install the component ids registered with `shared_value`, before any stack is read.
+pub fn install_shared_components(ids: Vec<crate::ComponentId>) {
+    crate::item::shared_component::install_shared_components(ids);
+}
+
 /// Construct a fluid state from load-resolved data supplied by the engine boundary.
 pub fn fluid_state(
     fluid: crate::FluidKey,

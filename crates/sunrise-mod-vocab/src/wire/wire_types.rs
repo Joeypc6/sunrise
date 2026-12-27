@@ -230,6 +230,17 @@ impl Wire for sunrise_core::nbt::JavaString {
     }
 }
 
+impl Wire for crate::Components {
+    layout_fields!("patch" => crate::Compound);
+    const MIN: usize = <crate::Compound as Wire>::MIN;
+    fn put(&self, out: &mut Writer) {
+        out.record(|out| out.put(&*self.live_nbt()));
+    }
+    fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        input.record(|input| input.take::<crate::Compound>().map(Self::from))
+    }
+}
+
 impl Wire for crate::ItemStack {
     layout_fields!("item" => crate::ItemKey, "count" => u32, "damage" => Option<u32>, "components" => Option<crate::Components>);
     const MIN: usize = 10;
@@ -251,7 +262,7 @@ impl Wire for crate::ItemStack {
         if let Some(components) = input.take::<Option<crate::Components>>()? {
             input.charge_with(|budget| budget.arc::<crate::Components>(1))?;
             stack
-                .set_components(components.into_nbt())
+                .set_components(components.into())
                 .map_err(|_| WireError::Invalid("invalid item components"))?;
         }
         Ok(stack)

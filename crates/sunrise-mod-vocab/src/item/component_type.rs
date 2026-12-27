@@ -5,6 +5,8 @@
 /// Use [`ComponentType::new`] (or `id.into()`) for an ordinary component type, and
 /// [`ComponentType::per_stack_instance_identity`] when the component carries a per-stack
 /// instance identifier that must not prevent stacking or duplicate across split/clone copies.
+/// [`ComponentType::shared_value`] is for a value that copies of a stack share and a mod changes
+/// in place.
 #[derive(Clone, Debug, PartialEq, Eq, sunrise_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub struct ComponentType {
@@ -21,6 +23,16 @@ pub struct ComponentType {
     ///   sync and hashed-stack verification so an ID assigned without a count change reaches
     ///   the client.
     pub per_stack_instance_identity: bool,
+    /// Opt-in shared mutable values, as a Java component value is one object that copies of a
+    /// stack refer to:
+    /// - **Identity:** setting the component, or reading it from a save or a packet, makes a new
+    ///   value; every copy of that stack shares it, including the server's record of what each
+    ///   client was last sent. Read it with [`ItemStack::shared`](crate::ItemStack::shared).
+    /// - **In-place change:** [`SharedComponent::mutate`](crate::SharedComponent::mutate) changes
+    ///   it for all of them at once, and by itself sends no slot update.
+    /// - **Equality:** stacks still compare by value, so a newly set value is sent where it
+    ///   differs from the last one sent.
+    pub shared_value: bool,
 }
 
 impl ComponentType {
@@ -29,12 +41,19 @@ impl ComponentType {
         Self {
             id: id.into(),
             per_stack_instance_identity: false,
+            shared_value: false,
         }
     }
 
     /// Mark this component type as a per-stack instance identity.
     pub fn per_stack_instance_identity(mut self) -> Self {
         self.per_stack_instance_identity = true;
+        self
+    }
+
+    /// Share this component type's values between copies of a stack.
+    pub fn shared_value(mut self) -> Self {
+        self.shared_value = true;
         self
     }
 }

@@ -88,6 +88,16 @@ impl Hooks for MyMod {
 
 For a component that holds a per-stack instance identifier (such as an animation ID) that should not prevent identical stacks from merging, register it with `ComponentType::new("mymod:id").per_stack_instance_identity()`: it is ignored by stack-merging equality, stripped only from the new stack on partial splits and creative clones, and still synced across slots and equipment.
 
+A Java mod may keep a mutable object in a component and change it in place. Every copy of the stack refers to that object, including the server's record of what each client was sent, so the change shows in all of them and sends no slot update. Register such a component with `ComponentType::new("mymod:charge").shared_value()`, then change the value through its handle:
+
+```rust,ignore
+if let Some(charge) = stack.shared(&CHARGE) {
+    charge.mutate(host, &CHARGE, |charge| charge.energy -= 1)?;
+}
+```
+
+`ItemStack::set` and `ItemComponentEditor::set` make a new value instead, which the copies do not share and the clients are sent. Loading a stack, or receiving one, also makes a new value.
+
 Define one shared `BundleConfig` for the container's component id, capacity multiplier (`1` =
 64 normal items, `4` = 256, `8` = 512, etc.), and optional item tag filter:
 

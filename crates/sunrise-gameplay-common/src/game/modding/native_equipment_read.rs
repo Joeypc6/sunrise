@@ -38,8 +38,14 @@ pub fn with_equipment_view<R>(
         };
         patch.remove(&JavaString::from(id))
     };
-    let project =
-        |metadata| projected_stack(metadata, stack.extra_components_matching(|_| true)).ok();
+    let project = |metadata| {
+        let mut projected =
+            projected_stack(metadata, stack.extra_components_matching(|_| true)).ok()?;
+        if let Some(data) = stack.base().data() {
+            mod_api::__private::set_shared_components(&mut projected, data.shared());
+        }
+        Some(projected)
+    };
     read(
         ItemStackView::resident_with_components(metadata, &project, &read_override),
         &read_override,
