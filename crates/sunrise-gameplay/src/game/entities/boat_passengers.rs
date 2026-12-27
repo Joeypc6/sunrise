@@ -477,6 +477,12 @@ impl crate::game::ServerGame<'_> {
             }
         });
         let outside = self.players_outside(lp, id);
+        let root = lp
+            .common
+            .lv
+            .store
+            .riding()
+            .root_of(ServerOccupant::Entity(key));
         // (mob, touched by the boat's sweep, its own pushEntities reaches the boat)
         let (mobs, players) = {
             let at = crate::game::server_side::ServerAtRef { g: self, lp: &*lp };
@@ -486,8 +492,9 @@ impl crate::game::ServerGame<'_> {
                 .into_iter()
                 .filter_map(|k| {
                     let (m, mbase, synced) = live_mob(lp, k)?;
+                    let riding = lp.common.lv.store.riding();
                     if !pushable(m, mbase, synced, &rides)
-                        || self.mob_root_vehicle(lp, k) == Some(id)
+                        || riding.root_of(ServerOccupant::Entity(k)) == root
                     {
                         return None;
                     }
@@ -589,7 +596,11 @@ impl crate::game::ServerGame<'_> {
             let Some((other_id, other_pos, ob, _, _)) = boat_facts(lp, other) else {
                 continue;
             };
-            if other == key || !ob.intersects(area) || !boat_pushes(bb, ob, true) {
+            let riding = lp.common.lv.store.riding();
+            if riding.root_of(ServerOccupant::Entity(other)) == root
+                || !ob.intersects(area)
+                || !boat_pushes(bb, ob, true)
+            {
                 continue;
             }
             let Some(v) = push_impulse(pos, other_pos) else {
@@ -611,7 +622,11 @@ impl crate::game::ServerGame<'_> {
             };
             let (cart_id, cart_pos) = (base.id.get(), base.position());
             let cb = c.bounds_at(cart_pos);
-            if !cb.intersects(area) || !boat_pushes(bb, cb, false) {
+            let riding = lp.common.lv.store.riding();
+            if riding.root_of(ServerOccupant::Entity(cart)) == root
+                || !cb.intersects(area)
+                || !boat_pushes(bb, cb, false)
+            {
                 continue;
             }
             let Some(v) = push_impulse(pos, cart_pos) else {

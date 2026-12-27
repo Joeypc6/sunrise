@@ -10,6 +10,7 @@ use sunrise_core::{
     random::RandomSource,
 };
 use sunrise_game_data::scoreboard::pushable_by;
+use sunrise_gameplay_common::game::boats_common::{boat_pushes, push_impulse};
 use sunrise_gameplay_common::game::commands_common::Target;
 use sunrise_gameplay_common::game::minecarts::CART_KEY_Y;
 use sunrise_gameplay_common::game::minecarts::CartKind;
@@ -88,6 +89,12 @@ fn cart_velocity(lp: &ServerTurn, key: EntityKey) -> Vec3 {
         .store
         .base(key)
         .map_or(Vec3::ZERO, |base| base.velocity)
+}
+
+/// `Entity.isPassengerOfSameVehicle`.
+fn same_vehicle(lp: &ServerTurn, a: EntityKey, b: EntityKey) -> bool {
+    let riding = lp.common.lv.store.riding();
+    riding.root_of(ServerOccupant::Entity(a)) == riding.root_of(ServerOccupant::Entity(b))
 }
 
 /// The cart whose wire id is `wire`, while it is in the level.
@@ -1681,7 +1688,7 @@ impl crate::game::ServerGame<'_> {
         lp.pl.open_container_slots = None;
         self.server_set_acting_use(lp, false);
     }
-    /// The mobs, and for `Both` the carts, in `hitbox` that rideable cart `key` meets, in the level's order, as `meet` says: each eligible mob boards it (`startRiding`) and the others get `Entity.push(cart)`. True when a mob boarded (`Pickup`) or one was pushed (`Push`), as `NewMinecartBehavior` counts them.
+    /// What rideable cart `key` meets in `hitbox`, as `meet` says: the mobs, and for `Both` the players, then mobs, boats and carts together in the level's order. Each eligible mob or boat boards it (`startRiding`) and the others get `Entity.push(cart)`. True when a mob boarded (`Pickup`) or one was pushed (`Push`), as `NewMinecartBehavior` counts them.
     fn cart_meets(
         &mut self,
         lp: &mut ServerTurn,
@@ -1695,13 +1702,18 @@ impl crate::game::ServerGame<'_> {
         let pos = cart_position(lp, key);
         let cart_at = ServerOccupant::Entity(key);
         let mut occupied = self.has_seated_passengers(lp, id);
+        if meet == Meet::Both {
+            self.push_cart_from_players(lp, key, id, hitbox, occupied);
+        }
         let mut near = Vec::new();
         lp.common.lv.store.visit(
             hitbox,
             QueryRoute::Typed {
                 test: &|base: &EntityBase| {
                     FamilyTest(Family::Mob).matches(base)
-                        || meet == Meet::Both && FamilyTest(Family::Cart).matches(base)
+                        || meet == Meet::Both
+                            && (FamilyTest(Family::Cart).matches(base)
+                                || FamilyTest(Family::Boat).matches(base))
                 },
                 max: 0,
             },
@@ -1732,7 +1744,8 @@ impl crate::game::ServerGame<'_> {
                 near.iter()
                     .copied()
                     .filter(|&mob| {
-                        if lp.common.lv.bodies.carts.contains(mob) {
+                        let bodies = &lp.common.lv.bodies;
+                        if bodies.carts.contains(mob) || bodies.boats.contains(mob) {
                             let team = cart_id(lp, mob)
                                 .and_then(|id| self.team_with_owner(lp, id, || None));
                             return pushable_by(own, team, true);
@@ -1757,6 +1770,10 @@ impl crate::game::ServerGame<'_> {
         for mob in candidates {
             if lp.common.lv.bodies.carts.contains(mob) {
                 self.push_cart_from(lp, mob, key, false);
+                continue;
+            }
+            if lp.common.lv.bodies.boats.contains(mob) {
+                occupied |= self.cart_meets_boat(lp, key, mob, occupied);
                 continue;
             }
             let Some(m) = lp.common.lv.bodies.mobs.get(mob) else {
@@ -1802,11 +1819,10 @@ impl crate::game::ServerGame<'_> {
                 continue;
             }
             met = true;
-            if !takes_push_from_cart(species) {
+            if !takes_push_from_cart(species) || same_vehicle(lp, mob, key) {
                 continue;
             }
-            let Some(v) = sunrise_gameplay_common::game::boats_common::push_impulse(pos, other)
-            else {
+            let Some(v) = push_impulse(pos, other) else {
                 continue;
             };
             if !occupied {
@@ -1828,6 +1844,109 @@ impl crate::game::ServerGame<'_> {
             }
         }
         met
+    }
+    /// `boat.startRiding(cart)` for an empty cart and a boat that rides nothing, else `boat.push(cart)`. True when the boat boarded.
+    fn cart_meets_boat(
+        &mut self,
+        lp: &mut ServerTurn,
+        cart: EntityKey,
+        boat: EntityKey,
+        occupied: bool,
+    ) -> bool {
+        let store = &lp.common.lv.store;
+        let (Some(cart_base), Some(boat_base), Some(cart_box), Some(boat_box)) = (
+            store.base(cart),
+            store.base(boat).filter(|b| !b.is_removed()),
+            store.bounds(cart),
+            store.bounds(boat),
+        ) else {
+            return false;
+        };
+        let riding = store.riding();
+        let rides = riding.vehicle_of(ServerOccupant::Entity(boat)).is_some();
+        if !occupied && !rides {
+            let (rider, vehicle) = (boat_base.id, cart_base.id);
+            return self
+                .start_riding_actor(
+                    lp,
+                    super::actors::ActorRef::Entity(rider),
+                    super::actors::ActorRef::Entity(vehicle),
+                    false,
+                    super::ride_transitions::RideCause::VehiclePickup,
+                )
+                .is_ok();
+        }
+        if same_vehicle(lp, boat, cart) || !boat_pushes(boat_box, cart_box, false) {
+            return false;
+        }
+        let Some(v) = push_impulse(cart_base.position(), boat_base.position()) else {
+            return false;
+        };
+        let boat_carries = riding.has_passengers(ServerOccupant::Entity(boat));
+        let (cart_velocity, boat_velocity) = (cart_base.velocity, boat_base.velocity);
+        if !occupied {
+            self.put_body_velocity(lp, cart, cart_velocity.subtract(v));
+        }
+        if !boat_carries {
+            self.put_body_velocity(lp, boat, boat_velocity.add_vector(v));
+        }
+        false
+    }
+    /// `player.push(cart)` from each player in `hitbox` that `pushableBy(cart)` lets through: not one who climbs or sleeps.
+    fn push_cart_from_players(
+        &mut self,
+        lp: &mut ServerTurn,
+        cart: EntityKey,
+        id: u32,
+        hitbox: Aabb,
+        occupied: bool,
+    ) {
+        let met: Vec<(Vec3, bool)> = self
+            .players_outside(lp, id)
+            .into_iter()
+            .filter(|(bounds, target, player)| {
+                hitbox.intersects(*bounds)
+                    && self.cart_pushes_player(lp, (cart, id), target, *player)
+            })
+            .map(|(bounds, target, _)| (bounds.center(), target == Target::Player))
+            .collect();
+        for (at, own) in met {
+            let Some(v) = push_impulse(cart_position(lp, cart), at) else {
+                continue;
+            };
+            if !occupied {
+                let now = cart_velocity(lp, cart);
+                self.put_body_velocity(lp, cart, now.subtract(v));
+            }
+            if own && let Some(p) = lp.common.pl.player.as_mut() {
+                p.velocity = p.velocity.add_vector(v);
+            }
+        }
+    }
+    fn cart_pushes_player(
+        &self,
+        lp: &ServerTurn,
+        (cart, cart_id): (EntityKey, u32),
+        target: &Target,
+        player: u32,
+    ) -> bool {
+        let team = match target {
+            Target::Guest(conn) => self
+                .command_guest_read(lp, *conn)
+                .and_then(|g| self.common.score.board.players_team(&g.name)),
+            _ => self.player_team(lp),
+        };
+        let own = self.team_with_owner(lp, cart_id, || None);
+        let living = self.effect_living_ref(lp, Some(player as i32));
+        let is = |read: Option<bool>| read.unwrap_or(false);
+        let riding = lp.common.lv.store.riding();
+        let aboard = self
+            .level_occupant(lp, player)
+            .is_some_and(|at| riding.root_of(at) == riding.root_of(ServerOccupant::Entity(cart)));
+        !aboard
+            && !is(living.and_then(|l| self.living_is_climbing(lp, l)))
+            && !is(living.and_then(|l| self.living_is_sleeping(lp, l)))
+            && pushable_by(own, team, true)
     }
     /// `NewMinecartBehavior.pushAndPickupEntities` for cart `key`, in `AbstractMinecart::move` after its first `Entity.move`: an empty rideable cart takes the first mob it can in its box grown 0.2 sideways (no speed needed); only a cart that `collided` pushes, the carts and the mobs it cannot take in its box grown 1.0E-7. True when the move goes on: a mob boarded and nothing was pushed.
     fn push_and_pickup_new(
@@ -2291,7 +2410,7 @@ impl crate::game::ServerGame<'_> {
             );
         }
     }
-    /// `OldMinecartBehavior.pushAndPickupEntities`, at the end of cart `key`'s own tick: a rideable cart that is moving then meets the mobs and carts in its box in one pass, any other cart pushes the carts only. The speed is read once, so no push of the pass changes who is met.
+    /// `OldMinecartBehavior.pushAndPickupEntities`, at the end of cart `key`'s own tick: a rideable cart that is moving then meets the players, mobs, boats and carts in its box in one pass, any other cart pushes the carts only. The speed is read once, so no push of the pass changes who is met.
     pub fn push_from_cart(&mut self, lp: &mut ServerTurn, key: EntityKey, index: &mut CartIndex) {
         let Some(bounds) = lp.common.lv.store.bounds(key) else {
             return;
@@ -2902,3 +3021,9 @@ use sunrise_gameplay_common::game::pick_ray::PickRayGameExt1 as _;
 use sunrise_gameplay_common::game::scoreboard_common::CommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::minecarts::MinecartRailGameExt as _;
+
+use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
+
+use sunrise_gameplay_common::game::native_hooks::ModGameExt1 as _;
+
+use sunrise_gameplay_common::game::native_living_body::NativeLivingBodyGameExt4 as _;
