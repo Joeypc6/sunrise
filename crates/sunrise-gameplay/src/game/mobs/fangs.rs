@@ -112,6 +112,7 @@ impl ServerGame<'_> {
             "minecraft:evoker_fangs",
             Some("discarded")
         );
+        self.unseat_passengers(lp, key);
         self.edit_server(lp).remove(key, RemovalReason::Discarded);
         lp.common.lv.bodies.fangs.remove(key);
         self.common

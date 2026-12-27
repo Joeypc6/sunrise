@@ -128,6 +128,7 @@ impl crate::game::ServerGame<'_> {
             .filter(|b| !b.is_removed())?
             .id
             .get();
+        self.unseat_passengers(lp, key);
         self.edit_server(lp).remove(key, RemovalReason::Discarded);
         let eye = lp.common.lv.bodies.eyes.remove(key)?;
         crate::game::record_departure!(

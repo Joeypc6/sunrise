@@ -23,6 +23,7 @@ use sunrise_items::items::ItemStack;
 use sunrise_sim::entities::ItemEntity;
 use sunrise_sim::store::{
     base::RemovalReason as StoreRemoval, entity_store::RuntimeBits, family::Family, key::EntityKey,
+    occupant::ServerOccupant,
 };
 
 impl crate::game::ServerGame<'_> {
@@ -437,6 +438,62 @@ impl crate::game::ServerGame<'_> {
             .edit_server_direct(self.server.levels.0.directory_mut(), pin);
         f(&mut edit, &mut lv.persist)
     }
+    /// The wire id and height of row `key`, for one that is still in the level with passengers aboard.
+    fn ridden_row(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        key: EntityKey,
+    ) -> Option<(u32, f64)> {
+        let store = &lp.common.lv.store;
+        if !store.riding().has_passengers(ServerOccupant::Entity(key)) {
+            return None;
+        }
+        let base = store.base(key).filter(|base| !base.is_removed())?;
+        Some((base.id.get(), base.position().y))
+    }
+    /// `Entity.setRemoved`'s `getPassengers().forEach(Entity::stopRiding)` for row `key`, called before the store drops it: the passengers get off in the vehicle's own turn, from its last height.
+    pub(in crate::game) fn unseat_passengers(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+    ) {
+        let Some((id, y)) = self.ridden_row(lp, key) else {
+            return;
+        };
+        let told = lp
+            .common
+            .lv
+            .store
+            .life(key)
+            .is_some_and(|bits| bits & RuntimeBits::DESTROYING != 0);
+        if !told {
+            self.edit_server(lp)
+                .set_life_bits(key, RuntimeBits::DESTROYING);
+            self.dismount_removed_passengers(lp, id, y);
+        }
+        self.set_down_passengers(lp, key);
+        self.server.ordered.invalidate_all();
+    }
+    /// Sets down the mobs still aboard row `key` once every passenger was asked: the store takes their seat with the row, even from one whose dismount a mod canceled.
+    pub(in crate::game) fn set_down_passengers(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+    ) {
+        let Some((_, y)) = self.ridden_row(lp, key) else {
+            return;
+        };
+        let store = &lp.common.lv.store;
+        let riders: Vec<u32> = store
+            .riding()
+            .passengers_of(ServerOccupant::Entity(key))
+            .iter()
+            .filter_map(|rider| Some(store.base(rider.entity_key()?)?.id.get()))
+            .collect();
+        for rider in riders {
+            self.dismount_mob_with_cart(lp, rider, None, Some(y), true);
+        }
+    }
     /// Removes `keys` from the store in one journaled edit; false when the level cannot be pinned.
     fn commit_removals(
         &mut self,
@@ -447,6 +504,7 @@ impl crate::game::ServerGame<'_> {
             return true;
         }
         for &key in keys {
+            self.set_down_passengers(lp, key);
             if let Some(id) = lp.common.lv.store.base(key).map(|base| base.id.get()) {
                 self.release_living_departure(lp, key, id);
                 resident_memory::release_score_destroyed(

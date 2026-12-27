@@ -1,5 +1,7 @@
 # /ride: every type that takes a passenger, the types that take none, a forced rider on a full vehicle, and getting off.
 sunrise-client cut_layout::game::ride_vehicle_tests::a_mob_leaves_an_item_it_rides_and_one_that_despawns lib daily resources
+sunrise-client cut_layout::game::ride_vehicle_tests::a_mob_that_sits_below_its_vehicles_feet_gets_off_at_their_height lib daily resources
+sunrise-client cut_layout::game::ride_vehicle_tests::an_older_rider_gets_off_in_the_tick_its_vehicle_goes lib daily resources
 sunrise-client cut_layout::game::ride_vehicle_tests::the_ride_command_is_refused_by_the_types_that_take_no_passenger lib daily resources
 sunrise-client cut_layout::game::ride_vehicle_tests::the_ride_command_mounts_a_mob_on_every_type_that_takes_a_passenger lib daily resources
 sunrise-client cut_layout::game::ride_vehicle_tests::the_ride_command_seats_a_second_rider_on_a_full_vehicle_and_a_plain_mount_does_not lib daily resources

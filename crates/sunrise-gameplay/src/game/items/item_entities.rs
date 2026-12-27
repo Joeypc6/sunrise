@@ -517,6 +517,7 @@ impl crate::game::ServerGame<'_> {
             .filter(|b| !b.is_removed())?
             .id
             .get();
+        self.unseat_passengers(lp, key);
         self.edit_server(lp).remove(key, RemovalReason::Discarded);
         let item = lp.common.lv.bodies.items.remove(key)?;
         crate::game::record_departure!(lp.common.lv.dim(), id, "minecraft:item", Some(reason));
@@ -540,6 +541,7 @@ impl crate::game::ServerGame<'_> {
             .filter(|b| !b.is_removed())?
             .id
             .get();
+        self.unseat_passengers(lp, key);
         self.edit_server(lp).remove(key, RemovalReason::Discarded);
         let orb = lp.common.lv.bodies.orbs.remove(key)?;
         crate::game::record_departure!(

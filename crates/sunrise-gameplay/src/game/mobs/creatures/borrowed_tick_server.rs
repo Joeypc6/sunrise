@@ -1673,6 +1673,7 @@ impl crate::game::ServerGame<'_> {
         key: EntityKey,
         reason: sunrise_sim::store::base::RemovalReason,
     ) {
+        self.set_down_passengers(lp, key);
         let id = lp.common.lv.store.base(key).map(|b| b.id.get());
         let _ = self.edit_server(lp).remove(key, reason);
         let mobs = &lp.common.lv.bodies.mobs;

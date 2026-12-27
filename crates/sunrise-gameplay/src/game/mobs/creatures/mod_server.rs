@@ -2038,6 +2038,7 @@ impl crate::game::ServerGame<'_> {
             .base(arrow_key)
             .is_some_and(|b| !b.is_removed())
         {
+            self.unseat_passengers(lp, arrow_key);
             let mut edit = self.edit_server(lp);
             edit.remove(
                 arrow_key,
@@ -7022,6 +7023,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         self.clear_living_died(lp, id);
+        self.unseat_passengers(lp, key);
         self.remove_mob_row(lp, key, sunrise_sim::store::base::RemovalReason::Discarded);
     }
     /// The listened `MobDespawn` path: the mob leaves its column so the hook and the check see the full world.

@@ -164,6 +164,7 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
     ) {
+        self.unseat_passengers(lp, key);
         self.forget_dragon_sidecars_before_discard(lp, key);
         let mut edit = self.edit_server(lp);
         edit.remove(key, RemovalReason::Discarded);

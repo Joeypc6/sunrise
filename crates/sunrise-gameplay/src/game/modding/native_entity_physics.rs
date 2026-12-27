@@ -187,6 +187,7 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
     ) -> Option<Projectile> {
+        self.unseat_passengers(lp, key);
         let id = lp.common.lv.store.base(key)?.id.get();
         let p = lp.common.lv.bodies.projectiles.remove(key)?;
         crate::game::record_departure!(lp.common.lv.dim(), id, p.entity_type(), None);
@@ -197,6 +198,7 @@ impl crate::game::ServerGame<'_> {
 
     /// Takes `key` out of the level's store; its body column row is the caller's to drop.
     fn discard_stored(&mut self, lp: &mut crate::game::server_side::ServerTurn, key: EntityKey) {
+        self.unseat_passengers(lp, key);
         self.ensure_host_store_scope(lp);
         let Ok(pin) = self
             .server

@@ -72,6 +72,7 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let _id = base.id.wire() as u32;
+        self.unseat_passengers(lp, key);
         let mut edit = self.edit_server(lp);
         edit.remove(key, RemovalReason::Discarded);
         drop(edit);

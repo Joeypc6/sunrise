@@ -2368,6 +2368,7 @@ impl crate::game::ServerGame<'_> {
             .store
             .base(key)
             .and_then(|base| store_family(base.kind));
+        self.unseat_passengers(lp, key);
         let removed = self
             .edit_server(lp)
             .remove(key, sunrise_sim::store::base::RemovalReason::Killed)

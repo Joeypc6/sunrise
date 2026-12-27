@@ -355,6 +355,7 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<u32> {
         let base = lp.common.lv.store.base(key).filter(|b| !b.is_removed())?;
         let (id, uuid) = (base.id.get(), base.uuid);
+        self.unseat_passengers(lp, key);
         self.edit_server(lp).remove(key, reason);
         self.common
             .score

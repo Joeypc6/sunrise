@@ -334,6 +334,7 @@ impl ServerGame<'_> {
         players.clear();
         self.server.level_players_scratch.set(players);
         for key in expired {
+            self.unseat_passengers(lp, key);
             self.remove_mob_row(lp, key, sunrise_sim::store::base::RemovalReason::Discarded);
         }
         for id in sprung {

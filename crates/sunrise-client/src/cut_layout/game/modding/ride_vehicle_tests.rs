@@ -202,6 +202,15 @@ fn the_ride_command_seats_a_second_rider_on_a_full_vehicle_and_a_plain_mount_doe
     }
 }
 
+/// Entity `n`'s own mark that it is a passenger, which it drops as it gets off.
+fn is_passenger(lp: &ServerTurn, n: i32) -> bool {
+    let key = key(lp, n).expect("a live mob");
+    let passenger = lp.common.lv.bodies.mobs.get(key).unwrap().extra.passenger;
+    let graph = lp.common.lv.store.riding();
+    assert_eq!(passenger, graph.is_passenger(ServerOccupant::Entity(key)));
+    passenger
+}
+
 /// `Entity.setRemoved` stops its passengers' ride; `getDismountLocationForPassenger` sets one that
 /// gets off down on top of the vehicle's box.
 #[test]
@@ -216,18 +225,75 @@ fn a_mob_leaves_an_item_it_rides_and_one_that_despawns() {
             if despawns {
                 game.tick_entities_walk(lp, true).unwrap();
                 assert!(key(lp, VEHICLE).is_none(), "the item despawned");
-                // The pig's own turn comes before the item's, so it settles in the next one.
-                game.tick_entities_walk(lp, true).unwrap();
-                assert!(position(lp, RIDER).y >= 70.0);
             } else {
                 assert!(game.run_command(lp, "ride @e[type=pig,limit=1] dismount"));
-                assert_eq!(position(lp, RIDER), Vec3::new(8.5, 70.25, 8.5));
             }
-            let pig = key(lp, RIDER).expect("the pig");
-            let graph = lp.common.lv.store.riding();
-            assert!(!graph.is_passenger(ServerOccupant::Entity(pig)));
-            let mob = lp.common.lv.bodies.mobs.get(pig).unwrap();
-            assert!(!mob.extra.passenger, "despawned: {despawns}");
+            assert_eq!(position(lp, RIDER), Vec3::new(8.5, 70.25, 8.5));
+            assert!(!is_passenger(lp, RIDER), "despawned: {despawns}");
+        });
+    }
+}
+
+/// The vehicle's turn sets its rider down, though the rider is the older entity, whose slot in the
+/// tick is already past.
+#[test]
+#[ignore = "daily"]
+fn an_older_rider_gets_off_in_the_tick_its_vehicle_goes() {
+    for (kind, nbt) in [
+        ("item", "Age:5990s,Item:{id:\"minecraft:stone\",count:1}"),
+        ("experience_orb", "Age:5990s,Value:1s"),
+        (
+            "falling_block",
+            "BlockState:{Name:\"minecraft:sand\"},Time:590",
+        ),
+        ("firework_rocket", "LifeTime:10"),
+        ("eye_of_ender", ""),
+        ("evoker_fangs", "Warmup:5"),
+        ("area_effect_cloud", "Duration:20,WaitTime:0"),
+    ] {
+        scene(|game, lp| {
+            summon(game, lp, VEHICLE, kind, nbt);
+            assert!(ride(game, lp, RIDER));
+            for _ in 0..100 {
+                assert!(is_passenger(lp, RIDER), "aboard the {kind}");
+                game.tick_entities_walk(lp, true).unwrap();
+                if key(lp, VEHICLE).is_none() {
+                    break;
+                }
+            }
+            assert!(key(lp, VEHICLE).is_none(), "the {kind} is gone");
+            assert!(!is_passenger(lp, RIDER), "off the {kind} at once");
+        });
+    }
+}
+
+/// `LivingEntity.dismountVehicle` starts from `Math.max(getY(), vehicle.getY())`: a zombie sits 0.7
+/// below the top of its vehicle's box, so below the feet of a low one.
+#[test]
+#[ignore = "daily"]
+fn a_mob_that_sits_below_its_vehicles_feet_gets_off_at_their_height() {
+    let seat = |lp: &ServerTurn| position(lp, SECOND).y;
+    scene(|game, lp| {
+        let nbt = "Age:5999s,Item:{id:\"minecraft:stone\",count:1}";
+        summon(game, lp, VEHICLE, "item", nbt);
+        summon(game, lp, SECOND, "zombie", "NoAI:1b,IsBaby:0b");
+        assert!(ride(game, lp, SECOND));
+        assert!((seat(lp) - 69.55).abs() < 1.0e-6, "{}", seat(lp));
+        game.tick_entities_walk(lp, true).unwrap();
+        assert!(key(lp, VEHICLE).is_none(), "the item despawned");
+        assert_eq!(position(lp, SECOND), Vec3::new(8.5, 70.0, 8.5));
+    });
+    // `/kill` only starts the dragon's death.
+    for &(kind, nbt, _) in VEHICLES.iter().filter(|row| row.0 != "ender_dragon") {
+        scene(|game, lp| {
+            summon(game, lp, VEHICLE, kind, nbt);
+            summon(game, lp, SECOND, "zombie", "NoAI:1b,IsBaby:0b");
+            assert!(ride(game, lp, SECOND));
+            let from = seat(lp).max(position(lp, VEHICLE).y);
+            assert!(game.run_command(lp, &format!("kill @e[type={kind}]")));
+            assert!(key(lp, VEHICLE).is_none(), "the {kind} is gone");
+            assert!(!is_passenger(lp, SECOND), "off the {kind}");
+            assert_eq!(seat(lp), from, "off the {kind}");
         });
     }
 }

@@ -1977,6 +1977,7 @@ impl crate::game::ServerGame<'_> {
             self.sync_cloud_slots(lp, key);
             return Ok(());
         }
+        self.unseat_passengers(lp, key);
         self.edit_server(lp).remove(key, RemovalReason::Discarded);
         crate::game::record_departure!(
             lp.common.lv.dim(),
