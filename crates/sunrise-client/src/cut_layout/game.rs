@@ -431,6 +431,9 @@ mod remote_mob_use_tests;
 #[path = "game/blocks/respawn_position_tests.rs"]
 mod respawn_position_tests;
 #[cfg(test)]
+#[path = "game/modding/ride_vehicle_tests.rs"]
+mod ride_vehicle_tests;
+#[cfg(test)]
 #[path = "game/world/save_format_tests.rs"]
 mod save_format_tests;
 #[cfg(test)]

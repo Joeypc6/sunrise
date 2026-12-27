@@ -9,10 +9,12 @@ use sunrise_core::nbt::Tag;
 use sunrise_core::random::RandomSource;
 use sunrise_game_data::text::Text;
 use sunrise_gameplay_common::game::creatures::KnownCause;
+use sunrise_gameplay_common::game::native_entity_refs_common::store_family;
 use sunrise_protocol::packets::play::{self, Clientbound as C};
 use sunrise_sim::{
     mobs::{Damage, Who},
     scoreboard_cmd::Tracker,
+    store::family::Family,
 };
 
 impl crate::game::ServerGame<'_> {
@@ -995,15 +997,11 @@ impl crate::game::ServerGame<'_> {
             }
             _ => return None,
         };
-        let bodies = &lp.common.lv.bodies;
-        let key = super::entity_key_of(&lp.common.lv.store, id);
-        Some(match key {
-            Some(key) if bodies.boats.contains(key) => Target::Boat(id),
-            Some(key) if bodies.carts.contains(key) => Target::Cart(id),
-            Some(key) if bodies.armor_stands.contains(key) => Target::Stand(id),
-            Some(key) if bodies.others.contains(key) => Target::Other(id),
-            _ => Target::Mob(id),
-        })
+        let family = super::entity_key_of(&lp.common.lv.store, id)
+            .and_then(|key| lp.common.lv.store.base(key))
+            .and_then(|base| store_family(base.kind))
+            .unwrap_or(Family::Mob);
+        Some(Target::from_family(family, id))
     }
     pub(in crate::game::server_side) fn send_player_sound(
         &mut self,

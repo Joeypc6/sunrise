@@ -21,8 +21,9 @@ pub enum StartRidingRefusal {
     PlayerVehicle,
     /// The rider is not a player, mob or declared general entity.
     UnsupportedRider,
-    /// The entity cannot carry passengers: for example, a marker, an
-    /// unsupported family, or a general type declared `NoSave`.
+    /// The entity cannot carry passengers, forced or not: a marker, an ominous
+    /// item spawner, a part of the ender dragon, or a type that is not saved with the level
+    /// (a leash knot, lightning bolt, fishing bobber or general type declared `NoSave`).
     UnsupportedVehicle,
     /// The rider and the vehicle are the same entity.
     SameEntity,
@@ -35,9 +36,9 @@ pub enum StartRidingRefusal {
     /// player, a mob or general entity in its boarding cooldown, or a warden or wither.
     /// `force` mounts it anyway.
     CannotRide,
-    /// The vehicle has no room (`Entity.canAddPassenger`): a mob at its
-    /// species' count, a seat already taken, or a boat or minecart at its
-    /// storage limit, which even `force` keeps.
+    /// Unforced, the vehicle has no room (`Entity.canAddPassenger`): a mob or
+    /// boat at its type's count, or any other vehicle with a passenger.
+    /// `force` mounts the rider anyway.
     Full,
     /// A mod's `entity_mount` hook canceled the mount, or the dismount from
     /// the rider's old vehicle, or changed the rider so that it no longer

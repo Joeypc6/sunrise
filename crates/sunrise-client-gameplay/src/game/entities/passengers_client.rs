@@ -447,7 +447,7 @@ impl ClientGame<'_> {
         Some(Vec3::new(at.x, at.y, at.z))
     }
 
-    /// `EntityAttachment.PASSENGER`'s fallback for a type that declares none: the top of its box.
+    /// `EntityAttachment.PASSENGER`'s height: a declared one, else the top of the vehicle's box.
     fn box_top_attachment(&self, lp: &crate::game::ClientTurn, key: EntityKey) -> Option<f64> {
         let bodies = &lp.common.lv.bodies;
         let height = if bodies.falling.contains(key) || bodies.tnts.contains(key) {
@@ -461,7 +461,7 @@ impl ClientGame<'_> {
         } else if bodies.cushions.contains(key) {
             CUSHION_PASSENGER_Y
         } else {
-            return None;
+            return Some(self.client.replica_store.view().bounds(key)?.size().y);
         };
         Some(f64::from(height))
     }

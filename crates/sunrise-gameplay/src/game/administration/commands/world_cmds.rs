@@ -1286,7 +1286,7 @@ impl crate::game::ServerGame<'_> {
         self.snap_mob_passengers(lp, rider);
     }
     /// Where `dismount_mob` sets object `rider` down off the vehicle `v`: None when
-    /// `v` is no boat, cart or mob.
+    /// `v` seats nothing.
     pub(in crate::game::server_side) fn mob_dismount_point(
         &self,
         lp: &crate::game::server_side::ServerTurn,
@@ -1363,6 +1363,7 @@ impl crate::game::ServerGame<'_> {
                 let (vehicle, vehicle_base) = mob_row(lp, v)?;
                 Some(super::super::mounts::on_top(vehicle, vehicle_base))
             })
+            .or_else(|| self.seat(lp, v).map(|seat| seat.dismount()))
     }
 
     // ---- /spreadplayers -----------------------------------------------------------------------

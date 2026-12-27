@@ -210,7 +210,7 @@ impl ServerGame<'_> {
                 let at = cart_seat(pos, attachment);
                 Vec3::new(at.x, at.y - offset(vehicle_box_width(kind)?), at.z)
             }
-            Family::Tnt | Family::Cushion => {
+            Family::Cushion => {
                 seat_offset_for_vehicle(kind, pos, offset(vehicle_box_width(kind)?))?
             }
             _ => {

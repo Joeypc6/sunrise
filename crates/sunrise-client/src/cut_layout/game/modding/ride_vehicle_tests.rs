@@ -1,0 +1,233 @@
+//! `RideCommand.mount` calls `startRiding(vehicle, true, true)`: every type that `Entity.startRiding`
+//! lets carry a passenger takes one, and `force` skips `canAddPassenger`.
+use mod_api::StartRidingRefusal;
+use sunrise_core::geometry::Vec3;
+use sunrise_core::position::ChunkPos;
+use sunrise_gameplay::game::{ServerGame, server_side::ServerTurn};
+use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
+use sunrise_gameplay_common::game::commands_common::Target;
+use sunrise_gameplay_common::game::native_entity_refs_common::{
+    NativeEntityRefsCommonGameExt1 as _, NativeEntityRefsCommonGameExt5 as _,
+};
+use sunrise_sim::{motion::PlayerMotion, store::key::EntityKey, store::occupant::ServerOccupant};
+
+/// The entity numbers of the pigs and of the vehicle they board.
+const RIDER: i32 = 1;
+const SECOND: i32 = 2;
+const VEHICLE: i32 = 9;
+
+/// Runs `test` over a stone floor whose top is y 64, with a pig as entity `RIDER` on it.
+fn scene(test: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn)) {
+    sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
+        game.with_turn(|game, lp| {
+            sunrise_gameplay::game::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
+                game,
+                lp,
+                ChunkPos::new(0, 0),
+            );
+            game.build_registries();
+            game.set_allow_commands(true);
+            game.hold_console_body(
+                lp,
+                Box::new(PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 2.5))),
+            );
+            assert!(game.run_command(lp, "forceload add 0 0"));
+            game.sync_tick_chunks(lp);
+            assert!(game.run_command(lp, "fill 0 63 0 15 63 15 minecraft:stone"));
+            summon(game, lp, RIDER, "pig", "NoAI:1b");
+            test(game, lp);
+        });
+    });
+}
+
+fn summon(game: &mut ServerGame<'_>, lp: &mut ServerTurn, n: i32, kind: &str, nbt: &str) {
+    assert!(
+        game.run_command(
+            lp,
+            &format!(
+                "summon minecraft:{kind} 8.5 70 8.5 {{NoGravity:1b,UUID:[I;51774,0,0,{n}],{nbt}}}"
+            )
+        ),
+        "{kind} is summoned"
+    );
+}
+
+fn ride(game: &mut ServerGame<'_>, lp: &mut ServerTurn, rider: i32) -> bool {
+    let uuid = |n: i32| format!("0000ca3e-0000-0000-0000-{n:012x}");
+    game.run_command(lp, &format!("ride {} mount {}", uuid(rider), uuid(VEHICLE)))
+}
+
+fn key(lp: &ServerTurn, n: i32) -> Option<EntityKey> {
+    let store = &lp.common.lv.store;
+    let uuid = sunrise_sim::lan::playerdata::ints_uuid([51774, 0, 0, n]);
+    store
+        .by_uuid(uuid)?
+        .entity_key()
+        .filter(|&key| store.is_live(key))
+}
+
+fn position(lp: &ServerTurn, n: i32) -> Vec3 {
+    let key = key(lp, n).expect("a live entity");
+    lp.common.lv.store.base(key).unwrap().position()
+}
+
+/// The entity numbers aboard the vehicle, in `getPassengers` order.
+fn aboard(lp: &ServerTurn) -> Vec<i32> {
+    let vehicle = ServerOccupant::Entity(key(lp, VEHICLE).expect("a live vehicle"));
+    let store = &lp.common.lv.store;
+    store
+        .riding()
+        .passengers_of(vehicle)
+        .iter()
+        .map(|rider| store.base(rider.entity_key().unwrap()).unwrap().uuid[3])
+        .collect()
+}
+
+/// The types with no seat of their own, each with the height its passenger sits at: `EntityTypes`'
+/// `sized` height, which `EntityAttachment.PASSENGER` falls back to, and the dragon's declared 3.
+const VEHICLES: &[(&str, &str, f32)] = &[
+    ("item", "Item:{id:\"minecraft:stone\",count:1}", 0.25),
+    ("experience_orb", "Value:1s", 0.5),
+    ("arrow", "", 0.5),
+    ("spectral_arrow", "", 0.5),
+    ("trident", "", 0.5),
+    ("tnt", "fuse:80s", 0.98),
+    (
+        "falling_block",
+        "BlockState:{Name:\"minecraft:sand\"},Time:1",
+        0.98,
+    ),
+    ("snowball", "", 0.25),
+    ("egg", "", 0.25),
+    ("ender_pearl", "", 0.25),
+    ("experience_bottle", "", 0.25),
+    ("splash_potion", "", 0.25),
+    ("lingering_potion", "", 0.25),
+    ("firework_rocket", "LifeTime:80", 0.25),
+    ("eye_of_ender", "", 0.25),
+    ("evoker_fangs", "Warmup:20", 0.8),
+    ("shulker_bullet", "", 0.3125),
+    ("fireball", "", 1.0),
+    ("small_fireball", "", 0.3125),
+    ("dragon_fireball", "", 1.0),
+    ("wither_skull", "", 0.3125),
+    ("wind_charge", "", 0.3125),
+    ("breeze_wind_charge", "", 0.3125),
+    ("llama_spit", "", 0.25),
+    ("end_crystal", "", 2.0),
+    ("area_effect_cloud", "Duration:80", 0.5),
+    ("armor_stand", "", 1.975),
+    ("block_display", "", 0.0),
+    ("item_display", "", 0.0),
+    ("text_display", "", 0.0),
+    ("interaction", "height:1.5f", 1.5),
+    ("ender_dragon", "NoAI:1b", 3.0),
+];
+
+#[test]
+#[ignore = "daily"]
+fn the_ride_command_mounts_a_mob_on_every_type_that_takes_a_passenger() {
+    for &(kind, nbt, seat) in VEHICLES {
+        scene(|game, lp| {
+            summon(game, lp, VEHICLE, kind, nbt);
+            assert!(ride(game, lp, RIDER), "{kind} takes a passenger");
+            assert_eq!(aboard(lp), [RIDER], "{kind}");
+            game.tick_entities_walk(lp, true).unwrap();
+            assert_eq!(aboard(lp), [RIDER], "{kind} keeps it");
+            let (pig, vehicle) = (position(lp, RIDER), position(lp, VEHICLE));
+            assert_eq!(
+                (pig.x, pig.z),
+                (vehicle.x, vehicle.z),
+                "the pig sits over the {kind}"
+            );
+            let height = pig.y - vehicle.y;
+            assert!(
+                (height - f64::from(seat)).abs() < 1.0e-6,
+                "a pig sits {height} above a {kind}, not {seat}"
+            );
+        });
+    }
+}
+
+/// `Marker` and `OminousItemSpawner` answer false to `couldAcceptPassenger`; a lightning bolt's type
+/// is `noSave()`. `Entity.startRiding` asks both before it reads `force`.
+#[test]
+#[ignore = "daily"]
+fn the_ride_command_is_refused_by_the_types_that_take_no_passenger() {
+    for (kind, nbt) in [
+        ("marker", ""),
+        (
+            "ominous_item_spawner",
+            "spawn_item_after_ticks:80L,item:{id:\"minecraft:stone\",count:1}",
+        ),
+        ("lightning_bolt", ""),
+    ] {
+        scene(|game, lp| {
+            summon(game, lp, VEHICLE, kind, nbt);
+            assert!(!ride(game, lp, RIDER), "{kind} takes no passenger");
+            assert!(aboard(lp).is_empty(), "{kind}");
+        });
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn the_ride_command_seats_a_second_rider_on_a_full_vehicle_and_a_plain_mount_does_not() {
+    for (kind, nbt) in [("oak_chest_boat", ""), ("minecart", ""), ("arrow", "")] {
+        scene(|game, lp| {
+            summon(game, lp, SECOND, "pig", "NoAI:1b");
+            summon(game, lp, VEHICLE, kind, nbt);
+            assert!(ride(game, lp, RIDER));
+            let id = |lp: &ServerTurn, n| {
+                let base = lp.common.lv.store.base(key(lp, n).unwrap()).unwrap();
+                base.id.get()
+            };
+            let vehicle = game
+                .entity(lp, id(lp, VEHICLE))
+                .and_then(|entity| game.native_entity_target(lp, entity))
+                .expect("the vehicle's target");
+            for rider in [Target::Mob(id(lp, SECOND)), Target::Player] {
+                assert_eq!(
+                    game.try_start_riding_target(lp, rider, vehicle, false),
+                    Err(StartRidingRefusal::Full),
+                    "a {kind} with a passenger has no room for {rider:?}"
+                );
+            }
+            assert_eq!(aboard(lp), [RIDER]);
+            assert!(ride(game, lp, SECOND), "/ride forces the {kind}");
+            assert_eq!(aboard(lp), [RIDER, SECOND]);
+            game.tick_entities_walk(lp, true).unwrap();
+            assert_eq!(aboard(lp), [RIDER, SECOND], "both stay aboard the {kind}");
+        });
+    }
+}
+
+/// `Entity.setRemoved` stops its passengers' ride; `getDismountLocationForPassenger` sets one that
+/// gets off down on top of the vehicle's box.
+#[test]
+#[ignore = "daily"]
+fn a_mob_leaves_an_item_it_rides_and_one_that_despawns() {
+    for despawns in [false, true] {
+        scene(|game, lp| {
+            let age = if despawns { 5999 } else { 0 };
+            let nbt = format!("Age:{age}s,Item:{{id:\"minecraft:stone\",count:1}}");
+            summon(game, lp, VEHICLE, "item", &nbt);
+            assert!(ride(game, lp, RIDER));
+            if despawns {
+                game.tick_entities_walk(lp, true).unwrap();
+                assert!(key(lp, VEHICLE).is_none(), "the item despawned");
+                // The pig's own turn comes before the item's, so it settles in the next one.
+                game.tick_entities_walk(lp, true).unwrap();
+                assert!(position(lp, RIDER).y >= 70.0);
+            } else {
+                assert!(game.run_command(lp, "ride @e[type=pig,limit=1] dismount"));
+                assert_eq!(position(lp, RIDER), Vec3::new(8.5, 70.25, 8.5));
+            }
+            let pig = key(lp, RIDER).expect("the pig");
+            let graph = lp.common.lv.store.riding();
+            assert!(!graph.is_passenger(ServerOccupant::Entity(pig)));
+            let mob = lp.common.lv.bodies.mobs.get(pig).unwrap();
+            assert!(!mob.extra.passenger, "despawned: {despawns}");
+        });
+    }
+}

@@ -18,10 +18,7 @@ use sunrise_gameplay_common::game::transactions::entities::EntityRemovalGameExt 
 use sunrise_sim::{
     lan::{PlayerBodies as _, player_record::PlayerBody, playerdata::ints_uuid},
     mobs::{Mob, Species, equine, happy_ghast, leash::Holder, nautilus},
-    store::{
-        base::EntityBase, family::Family, occupant::ServerOccupant, riding::RideRefusal,
-        riding_authority::can_serialize_vehicle_kind,
-    },
+    store::{base::EntityBase, family::Family, occupant::ServerOccupant, riding::RideRefusal},
 };
 
 pub(in crate::game) fn visit_passenger_tree(
@@ -643,18 +640,13 @@ impl crate::game::ServerGame<'_> {
     ) -> Result<(), StartRidingRefusal> {
         use StartRidingRefusal as R;
         match vehicle {
-            Target::Mob(_)
-            | Target::Boat(_)
-            | Target::Cart(_)
-            | Target::Stand(_)
-            | Target::General(_)
-            | Target::Other(_) => {}
             // Only `ride_player` seats a mob on a player; the plain call refuses one.
             Target::Player | Target::Guest(_) if onto_player && matches!(rider, Target::Mob(_)) => {
             }
             // `Entity.startRiding` refuses an unsaved vehicle type, the player's, before `force`.
             Target::Player | Target::Guest(_) => return Err(R::PlayerVehicle),
-            _ => return Err(R::UnsupportedVehicle),
+            Target::DragonPart(_) => return Err(R::UnsupportedVehicle),
+            _ => {}
         }
         let (Some(vehicle_at), Some(rider_at)) = (
             self.riding_target_occupant(lp, vehicle),
@@ -688,7 +680,8 @@ impl crate::game::ServerGame<'_> {
             return Err(R::AlreadyRiding);
         }
         let kind = occupant_kind(&lp.common.lv.store.view(), vehicle_at).ok_or(R::NoEntity)?;
-        if matches!(vehicle, Target::General(_)) && !can_serialize_vehicle_kind(kind) {
+        // `Entity.startRiding` asks `couldAcceptPassenger` and `EntityType.canSerialize` before `force`; `ride_player` answers for the player's type.
+        if !onto_player && !VanillaRidePolicy.accepts_passengers(kind) {
             return Err(R::UnsupportedVehicle);
         }
         if riding.has_indirect_passenger(rider_at, vehicle_at) {
@@ -714,18 +707,7 @@ impl crate::game::ServerGame<'_> {
                 return Err(R::CannotRide);
             }
         }
-        if matches!(
-            vehicle,
-            Target::Stand(_) | Target::Other(_) | Target::General(_)
-        ) && !VanillaRidePolicy.accepts_passengers(kind)
-        {
-            return Err(R::UnsupportedVehicle);
-        }
-        // A boat keeps its storage limit even for a forced mount.
-        let storage_limited = matches!(self.riding_family(lp, vehicle_at), Some(Family::Boat));
-        if riding.seat_count(vehicle_at) >= VanillaRidePolicy.max_passengers(kind)
-            && (!force || storage_limited)
-        {
+        if !force && riding.seat_count(vehicle_at) >= VanillaRidePolicy.max_passengers(kind) {
             return Err(R::Full);
         }
         Ok(())
@@ -1433,7 +1415,7 @@ pub mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn full_vehicle_checks_distinguish_forced_mobs_from_storage_limits() {
+    fn a_full_vehicle_refuses_a_rider_unless_the_mount_is_forced() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
             "mount_observer",
@@ -1476,19 +1458,21 @@ pub mod tests {
                             "vehicle {id} is full"
                         );
                     }
-                    // Boats keep their storage limit even for commands and forced handles.
-                    assert!(!game.run_command(lp, boat));
-                    let vehicle = game.riding_wire_ref(lp, 44).unwrap();
-                    assert_eq!(
-                        game.entity_start_riding(lp, zombie, vehicle, true),
-                        Err(StartRidingRefusal::Full)
-                    );
                     assert!(events.lock().unwrap().is_empty());
-                    // /ride forces mob boarding: capacity alone must not suppress its hook.
-                    assert!(game.run_command(lp, pig));
-                    assert_eq!(*events.lock().unwrap(), [true]);
-                    assert_eq!(vehicle_wire(game, lp, 40), Some(41));
+                    // `/ride` and a forced handle skip `canAddPassenger`, a boat's as a mob's.
+                    let vehicle = game.riding_wire_ref(lp, 44).unwrap();
+                    assert_eq!(game.entity_start_riding(lp, zombie, vehicle, true), Ok(()));
+                    assert_eq!(game.passenger_order(lp, 44).len(), 3);
+                    force_off(game, lp, zombie);
+                    for (command, vehicle) in [(boat, 44), (pig, 41)] {
+                        events.lock().unwrap().clear();
+                        assert!(game.run_command(lp, command));
+                        assert_eq!(*events.lock().unwrap(), [true]);
+                        assert_eq!(vehicle_wire(game, lp, 40), Some(vehicle));
+                        force_off(game, lp, zombie);
+                    }
                     assert_eq!(vehicle_wire(game, lp, 42), Some(41));
+                    assert_eq!(vehicle_wire(game, lp, 43), Some(44));
                 })
             });
         });
@@ -1591,6 +1575,38 @@ pub mod tests {
                         })
                     ));
                     assert!(game.acting_rides(lp, 61));
+                })
+            })
+        });
+    }
+
+    /// `AbstractBoat.interact` calls `startRiding` without `force`, so `canAddPassenger` still caps a click.
+    #[test]
+    #[ignore = "daily"]
+    fn a_click_on_a_full_boat_seats_no_one() {
+        use super::super::InteractTarget;
+        use sunrise_sim::motion::PlayerMotion;
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                let console_body = Box::new(PlayerMotion::new(game.motion, Vec3::ZERO));
+                game.with_console_body(lp, console_body, |game, lp| {
+                    add_boat(game, lp, 60, "oak", Vec3::ZERO, 0.0);
+                    for id in [61, 62] {
+                        add_mob(game, lp, id, "minecraft:pig", Vec3::ZERO);
+                        assert!(game.start_riding_target(
+                            lp,
+                            Target::Mob(id),
+                            Target::Boat(60),
+                            true
+                        ));
+                    }
+                    let click = InteractTarget {
+                        id: 60,
+                        location: [0.0; 3],
+                    };
+                    assert!(!game.interact_boat(lp, Some(click)));
+                    assert!(!game.acting_rides(lp, 60));
+                    assert_eq!(game.passenger_order(lp, 60), [61, 62]);
                 })
             })
         });

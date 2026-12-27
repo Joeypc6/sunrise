@@ -463,11 +463,44 @@ impl crate::game::ServerGame<'_> {
         if occupant_removed(lp, at) {
             return;
         }
+        self.settle_unseated_mob(lp, at);
         self.base_boarding_cooldown(lp, at);
         if occupant_removed(lp, at) {
             return;
         }
         self.base_handle_portal(lp, at);
+    }
+
+    /// `LivingEntity.stopRiding` for a mob whose vehicle left the level: the store took it off the seat, and the mob still counts as a passenger.
+    fn settle_unseated_mob(&mut self, lp: Lp<'_>, at: ServerOccupant) {
+        let ServerOccupant::Entity(key) = at else {
+            return;
+        };
+        let lv = &lp.common.lv;
+        let Some(mob) = lv.bodies.mobs.get(key).filter(|m| m.extra.passenger) else {
+            return;
+        };
+        let Some(mut base) = lv.store.base(key).copied() else {
+            return;
+        };
+        if lv.store.riding().is_passenger(at) {
+            return;
+        }
+        let from = base.position();
+        let to = self.common.removed_vehicle_dismount_point(
+            &lp.common,
+            from,
+            f64::from(mob.width()),
+            f64::from(mob.height()),
+            from.y,
+        );
+        let Some(mob) = lp.common.lv.bodies.mobs.get_mut(key) else {
+            return;
+        };
+        mob.extra.passenger = false;
+        mob.extra.boarding_cooldown = super::boat_passengers::BOARDING_COOLDOWN;
+        sunrise_sim::mobs::living::teleports::snap_to(mob, &mut base, to);
+        self.commit_base(lp, key, &base);
     }
 
     /// `if (boardingCooldown > 0) --boardingCooldown`, for a mob's own count.
