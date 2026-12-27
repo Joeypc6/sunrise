@@ -1,7 +1,12 @@
-# /ride: every type that takes a passenger, the types that take none, a forced rider on a full vehicle, and getting off.
+# /ride: every type that takes a passenger, the types that take none, a forced rider on a full vehicle, getting off, a save and load, and a summoned tree.
 sunrise-client cut_layout::game::ride_vehicle_tests::a_mob_leaves_an_item_it_rides_and_one_that_despawns lib daily resources
 sunrise-client cut_layout::game::ride_vehicle_tests::a_mob_that_sits_below_its_vehicles_feet_gets_off_at_their_height lib daily resources
+sunrise-client cut_layout::game::ride_vehicle_tests::a_summoned_tree_seats_its_passengers_on_every_vehicle lib daily resources
+sunrise-client cut_layout::game::ride_vehicle_tests::a_summoned_tree_with_a_passengers_uuid_in_use_is_refused_on_every_vehicle lib daily resources
 sunrise-client cut_layout::game::ride_vehicle_tests::an_older_rider_gets_off_in_the_tick_its_vehicle_goes lib daily resources
+sunrise-client cut_layout::game::ride_vehicle_tests::every_vehicle_and_its_passenger_come_back_seated_from_a_save lib daily resources
+sunrise-client cut_layout::game::ride_vehicle_tests::passengers_over_the_vehicles_room_come_back_in_order_from_a_save lib daily resources
 sunrise-client cut_layout::game::ride_vehicle_tests::the_ride_command_is_refused_by_the_types_that_take_no_passenger lib daily resources
 sunrise-client cut_layout::game::ride_vehicle_tests::the_ride_command_mounts_a_mob_on_every_type_that_takes_a_passenger lib daily resources
 sunrise-client cut_layout::game::ride_vehicle_tests::the_ride_command_seats_a_second_rider_on_a_full_vehicle_and_a_plain_mount_does_not lib daily resources
+sunrise-gameplay game::server_side::native_entities::tests::a_refused_join_sets_its_passenger_down lib daily resources

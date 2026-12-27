@@ -709,9 +709,12 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         cloud: Breath,
     ) -> Option<(u32, EntityKey)> {
-        self.spawn_cloud_body_with_cold(lp, cloud, ColdBase::new(), None)
+        let (id, key) = self.spawn_cloud_body_with_cold(lp, cloud, ColdBase::new(), None)?;
+        self.native_joins_flush(lp, false, 0);
+        self.lan_add_joined(lp, key);
+        Some((id, key))
     }
-    /// `spawn_cloud_body` keeping the unknown saved keys and the saved UUID a loaded cloud carried.
+    /// `spawn_cloud_body` keeping the unknown saved keys and the saved UUID a loaded cloud carried; the load pass tells its join.
     fn spawn_cloud_body_with_cold(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -740,8 +743,6 @@ impl crate::game::ServerGame<'_> {
         edit.commit()?;
         lp.common.lv.bodies.clouds.insert(key, cloud);
         self.sync_family_slots(lp, key);
-        self.native_joins_flush(lp, false, 0);
-        self.lan_add_joined(lp, key);
         Some((id, key))
     }
     pub fn apply_effect_action(

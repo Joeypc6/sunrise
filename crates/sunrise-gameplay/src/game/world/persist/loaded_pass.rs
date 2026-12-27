@@ -492,12 +492,12 @@ impl crate::game::ServerGame<'_> {
         ) && let Some(at) = entity_nbt::position(&tag)
         {
             let key = anon_key(&kind, at);
-            let was = lp
-                .common
-                .lv
-                .persist
-                .anon
-                .insert(key.clone(), (at, tag.clone()));
+            let mut kept = tag.clone();
+            // The riding graph saves the riders; a copy here would save them twice.
+            if let Tag::Compound(fields) = &mut kept {
+                fields.remove(&"Passengers".into());
+            }
+            let was = lp.common.lv.persist.anon.insert(key.clone(), (at, kept));
             self.common.journal_anon(&mut lp.common, (key, was));
         }
         let next_before = self.server.next_entity;

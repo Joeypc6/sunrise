@@ -2602,15 +2602,6 @@ impl crate::game::ServerGame<'_> {
         )
         .is_some()
     }
-    /// Whether `load_listed` loads `kind` as a vehicle that takes its mob
-    /// riders (`take_mob_passengers`): a mob, boat, minecart or primed TNT.
-    pub(in crate::game::server_side) fn listed_kind_takes_riders(&self, kind: &str) -> bool {
-        self.loads_as_mob(kind)
-            || self.loads_as_boat(kind)
-            || loads_as_cart(kind)
-            || loads_as_tnt(kind)
-    }
-
     /// Loads a saved entity as the first kind that claims its type id: `Err` hands the compound back when none does.
     pub fn load_listed(
         &mut self,

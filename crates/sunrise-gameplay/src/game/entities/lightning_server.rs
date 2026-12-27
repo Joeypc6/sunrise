@@ -330,6 +330,7 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let (id, uuid) = (base.id.get(), base.uuid);
+        self.unseat_passengers(lp, key);
         self.edit_server(lp).remove(key, RemovalReason::Discarded);
         lp.common.lv.bodies.bolts.remove(key);
         crate::game::record_departure!(lp.common.lv.dim(), id, "minecraft:lightning_bolt", None);

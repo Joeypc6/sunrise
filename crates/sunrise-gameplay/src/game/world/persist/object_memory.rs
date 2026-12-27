@@ -251,9 +251,10 @@ impl crate::game::ServerGame<'_> {
     pub fn load_item(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        tag: Tag,
+        mut tag: Tag,
         uuid: Option<[i32; 4]>,
     ) {
+        let riders = self.take_passengers(lp, &mut tag);
         advance_entity_id_counter(&mut self.server.next_entity);
         let id = self.server.next_entity;
         // `ItemEntity(EntityType, Level)` first: its own random draws UUID, bobOffs and yaw.
@@ -279,17 +280,21 @@ impl crate::game::ServerGame<'_> {
             tag,
             &mut item.attachment_lifetime,
         );
-        self.admit_loaded_object(lp, parts, bounds, Some(raw), |bodies, key| {
+        let admitted = self.admit_loaded_object(lp, parts, bounds, Some(raw), |bodies, key| {
             bodies.items.insert(key, item);
         });
+        if admitted.is_some() {
+            self.load_passengers(lp, id, riders);
+        }
     }
 
     pub fn load_orb(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        tag: Tag,
+        mut tag: Tag,
         uuid: Option<[i32; 4]>,
     ) {
+        let riders = self.take_passengers(lp, &mut tag);
         let Some(position) = entity_nbt::position(&tag) else {
             return;
         };
@@ -314,9 +319,12 @@ impl crate::game::ServerGame<'_> {
         self.bind_saved_entity_attachments(lp, id, &mut orb.attachment_lifetime);
         // An orb that came through a portal keeps its cooldown.
         self.restore_portal_cooldown(lp, id, &tag);
-        self.admit_loaded_object(lp, parts, bounds, raw, |bodies, key| {
+        let admitted = self.admit_loaded_object(lp, parts, bounds, raw, |bodies, key| {
             bodies.orbs.insert(key, orb);
         });
+        if admitted.is_some() {
+            self.load_passengers(lp, id, riders);
+        }
     }
 
     /// The part of `Projectile.setOwner` and spawn bookkeeping a projectile gets on admission.
@@ -324,13 +332,15 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         kind: &str,
-        tag: &Tag,
+        mut tag: Tag,
         uuid: Option<[i32; 4]>,
         mut p: sunrise_sim::projectiles::Projectile,
     ) {
         let Some(kind) = kind_key(kind) else {
             return;
         };
+        let riders = self.take_passengers(lp, &mut tag);
+        let tag = &tag;
         self.claim_owner(lp, &mut p);
         advance_entity_id_counter(&mut self.server.next_entity);
         let id = self.server.next_entity;
@@ -378,9 +388,12 @@ impl crate::game::ServerGame<'_> {
             a.spawn_velocity = Some(parts.0.velocity);
             a.spawn_rot = Some((p.pitch, p.yaw));
         }
-        self.admit_loaded_object(lp, parts, bounds, raw, |bodies, key| {
+        let admitted = self.admit_loaded_object(lp, parts, bounds, raw, |bodies, key| {
             bodies.projectiles.insert(key, p);
         });
+        if admitted.is_some() {
+            self.load_passengers(lp, id, riders);
+        }
     }
 
     pub fn load_arrow(
@@ -397,7 +410,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(a) = p.arrow.as_mut() {
                 a.last_state = in_block.and_then(|t| self.state_from_nbt(&t));
             }
-            self.admit_loaded_projectile(lp, kind, &tag, uuid, p);
+            self.admit_loaded_projectile(lp, kind, tag, uuid, p);
         }
     }
 
@@ -411,7 +424,7 @@ impl crate::game::ServerGame<'_> {
     ) {
         let target = self.bullet_target(lp, &tag);
         if let Some(p) = entity_nbt::spit_or_bullet_from_nbt(&tag, player_uuid, target) {
-            self.admit_loaded_projectile(lp, kind, &tag, uuid, p);
+            self.admit_loaded_projectile(lp, kind, tag, uuid, p);
         }
     }
 
@@ -424,7 +437,7 @@ impl crate::game::ServerGame<'_> {
         player_uuid: Option<[i32; 4]>,
     ) {
         if let Some(p) = entity_nbt::fireball_from_nbt(&tag, player_uuid) {
-            self.admit_loaded_projectile(lp, kind, &tag, uuid, p);
+            self.admit_loaded_projectile(lp, kind, tag, uuid, p);
         }
     }
 
@@ -439,7 +452,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(p) =
             entity_nbt::throwable_from_nbt_with_items(&tag, player_uuid, self.common.res.items())
         {
-            self.admit_loaded_projectile(lp, kind, &tag, uuid, p);
+            self.admit_loaded_projectile(lp, kind, tag, uuid, p);
         }
     }
 
@@ -452,6 +465,7 @@ impl crate::game::ServerGame<'_> {
         if uuid.is_some_and(|u| self.target_with_uuid(lp, u).is_some()) {
             return;
         }
+        let riders = self.take_passengers(lp, &mut tag);
         entity_nbt::sanitize_custom_name(&mut tag);
         if let Some((state, position, _, age, fall_distance)) =
             entity_nbt::falling_block_from_nbt(&tag)
@@ -506,18 +520,22 @@ impl crate::game::ServerGame<'_> {
                 ),
                 saved: Some(Box::new((uuid, tag.clone()))),
             };
-            self.admit_loaded_object(lp, parts, bounds, None, |bodies, key| {
+            let admitted = self.admit_loaded_object(lp, parts, bounds, None, |bodies, key| {
                 bodies.falling.insert(key, body);
             });
+            if admitted.is_some() {
+                self.load_passengers(lp, id, riders);
+            }
         }
     }
 
     pub fn load_trident(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        tag: Tag,
+        mut tag: Tag,
         uuid: Option<[i32; 4]>,
     ) {
+        let riders = self.take_passengers(lp, &mut tag);
         if let Some(n) = entity_nbt::trident_from_nbt(&tag) {
             let mut t = sunrise_sim::thrown_trident::ThrownTrident::from_nbt(
                 n,
@@ -542,6 +560,7 @@ impl crate::game::ServerGame<'_> {
                 .is_some()
             {
                 self.remember_sidecars(lp, id, Some(uuid), &tag);
+                self.load_passengers(lp, id, riders);
             }
         }
     }
@@ -549,10 +568,11 @@ impl crate::game::ServerGame<'_> {
     pub fn load_rocket(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        tag: Tag,
+        mut tag: Tag,
         uuid: Option<[i32; 4]>,
         player_uuid: Option<[i32; 4]>,
     ) {
+        let riders = self.take_passengers(lp, &mut tag);
         if let Some(r) = entity_nbt::firework_rocket_from_nbt(&tag, player_uuid) {
             let id = self.take_entity_id();
             let rocket = sunrise_gameplay_common::game::fireworks::Rocket::from_nbt(r);
@@ -573,6 +593,7 @@ impl crate::game::ServerGame<'_> {
                 .is_some()
             {
                 self.remember_sidecars(lp, id, Some(uuid), &tag);
+                self.load_passengers(lp, id, riders);
             }
         }
     }
@@ -929,43 +950,33 @@ impl crate::game::ServerGame<'_> {
         Some(id)
     }
 
-    /// The supported records under an entity's `Passengers`, taken out of it; the
-    /// passengers Sunrise doesn't simulate stay. An entry no entity loads
-    /// from goes (`EntityType.loadPassengersRecursive` mounts only a loaded
-    /// one): not a compound, or no registered type (`EntityType.by`).
+    /// The records under an entity's `Passengers`, taken out of it for `load_passengers`. An entry
+    /// no entity loads from goes (`EntityType.loadPassengersRecursive` mounts only a loaded one):
+    /// not a compound, or no registered type (`EntityType.by`).
     pub(super) fn take_passengers(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         tag: &mut Tag,
     ) -> Vec<Tag> {
+        let Tag::Compound(c) = tag else {
+            return Vec::new();
+        };
+        let Some(Tag::List(mut riders)) = c.remove(&"Passengers".into()) else {
+            return Vec::new();
+        };
         // Without the registry nothing can be told apart: keep every entry.
         let registry = self.entity_types_loaded();
-        let mut riders = Vec::new();
-        if let Tag::Compound(c) = tag
-            && let Some(Tag::List(list)) = c.remove(&"Passengers".into())
-        {
-            let mut unknown = Vec::new();
-            for p in list {
-                match entity_nbt::kind(&p) {
-                    Some(kind) if self.loads_as_passenger(&kind) => riders.push(p),
-                    Some(kind)
-                        if self.entity_type_exists(&kind)
-                            || (sunrise_gameplay_common::game::general::quarantined_kind(
-                                &kind,
-                            ) && entity_nbt::position(&p).is_some_and(|at| {
-                                self.general_quarantine_admits(lp, &p, &kind, at)
-                            })) =>
-                    {
-                        unknown.push(p);
-                    }
-                    _ if !registry => unknown.push(p),
-                    _ => {}
-                }
+        riders.retain(|rider| match entity_nbt::kind(rider) {
+            Some(kind) => {
+                !registry
+                    || self.loads_as_passenger(&kind)
+                    || self.entity_type_exists(&kind)
+                    || (sunrise_gameplay_common::game::general::quarantined_kind(&kind)
+                        && entity_nbt::position(rider)
+                            .is_some_and(|at| self.general_quarantine_admits(lp, rider, &kind, at)))
             }
-            if !unknown.is_empty() {
-                c.insert("Passengers".into(), Tag::List(unknown));
-            }
-        }
+            None => !registry,
+        });
         riders
     }
 

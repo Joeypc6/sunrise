@@ -1,7 +1,9 @@
 //! `RideCommand.mount` calls `startRiding(vehicle, true, true)`: every type that `Entity.startRiding`
 //! lets carry a passenger takes one, and `force` skips `canAddPassenger`.
 use mod_api::StartRidingRefusal;
+use std::collections::HashSet;
 use sunrise_core::geometry::Vec3;
+use sunrise_core::nbt::Tag;
 use sunrise_core::position::ChunkPos;
 use sunrise_gameplay::game::{ServerGame, server_side::ServerTurn};
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
@@ -9,6 +11,7 @@ use sunrise_gameplay_common::game::commands_common::Target;
 use sunrise_gameplay_common::game::native_entity_refs_common::{
     NativeEntityRefsCommonGameExt1 as _, NativeEntityRefsCommonGameExt5 as _,
 };
+use sunrise_sim::entity_nbt;
 use sunrise_sim::{motion::PlayerMotion, store::key::EntityKey, store::occupant::ServerOccupant};
 
 /// The entity numbers of the pigs and of the vehicle they board.
@@ -16,8 +19,16 @@ const RIDER: i32 = 1;
 const SECOND: i32 = 2;
 const VEHICLE: i32 = 9;
 
-/// Runs `test` over a stone floor whose top is y 64, with a pig as entity `RIDER` on it.
+/// Runs `test` over a stone floor whose top is y 64, with a pig as entity `RIDER` over it.
 fn scene(test: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn)) {
+    floor(|game, lp| {
+        summon(game, lp, RIDER, "pig", "NoAI:1b");
+        test(game, lp);
+    });
+}
+
+/// Runs `test` over a stone floor whose top is y 64.
+fn floor(test: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn)) {
     sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
         game.with_turn(|game, lp| {
             sunrise_gameplay::game::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
@@ -34,7 +45,6 @@ fn scene(test: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn)) {
             assert!(game.run_command(lp, "forceload add 0 0"));
             game.sync_tick_chunks(lp);
             assert!(game.run_command(lp, "fill 0 63 0 15 63 15 minecraft:stone"));
-            summon(game, lp, RIDER, "pig", "NoAI:1b");
             test(game, lp);
         });
     });
@@ -296,4 +306,186 @@ fn a_mob_that_sits_below_its_vehicles_feet_gets_off_at_their_height() {
             assert_eq!(seat(lp), from, "off the {kind}");
         });
     }
+}
+
+/// The passengers a saved vehicle is tested with: a mob, a listed vehicle and a plain object.
+const RIDERS: &[(&str, &str)] = &[
+    ("pig", "NoAI:1b"),
+    ("minecart", ""),
+    ("item", "Item:{id:\"minecraft:stick\",count:1}"),
+];
+
+/// Saves chunk 0, 0 and takes its entities out of the level; the records it saved.
+fn unload(game: &mut ServerGame<'_>, lp: &mut ServerTurn) -> Vec<Tag> {
+    let saved = game.entity_chunks(lp, &HashSet::from([(0, 0)]), true);
+    for n in [RIDER, SECOND, VEHICLE] {
+        assert!(key(lp, n).is_none(), "entity {n} left with its chunk");
+    }
+    saved.into_iter().flat_map(|(_, tags)| tags).collect()
+}
+
+/// Unloads chunk 0, 0 and loads it back; the records it saved.
+fn reload(game: &mut ServerGame<'_>, lp: &mut ServerTurn) -> Vec<Tag> {
+    let saved = unload(game, lp);
+    lp.common.lv.world.queue_entity_nbt((0, 0), saved.clone());
+    game.spawn_loaded_entities(lp);
+    saved
+}
+
+/// Summons a `kind` as entity `VEHICLE` whose passengers have the `Passengers` elements `riders`.
+fn summon_ridden(
+    game: &mut ServerGame<'_>,
+    lp: &mut ServerTurn,
+    (kind, nbt): (&str, &str),
+    riders: &str,
+) {
+    let comma = if nbt.is_empty() { "" } else { "," };
+    let tree = format!("{nbt}{comma}Passengers:[{riders}]");
+    summon(game, lp, VEHICLE, kind, &tree);
+}
+
+/// The `Passengers` element of a `kind` that is entity `n`.
+fn passenger(n: i32, kind: &str, nbt: &str) -> String {
+    format!("{{id:\"minecraft:{kind}\",NoGravity:1b,UUID:[I;51774,0,0,{n}],{nbt}}}")
+}
+
+/// Each saved record of this test's entities as its number and its vehicle's.
+fn saved_seats(tags: &[Tag], vehicle: Option<i32>, seats: &mut Vec<(i32, Option<i32>)>) {
+    for tag in tags {
+        let n = match entity_nbt::uuid(tag) {
+            Some([51774, 0, 0, n]) => Some(n),
+            _ => None,
+        };
+        seats.extend(n.map(|n| (n, vehicle)));
+        if let Some(Tag::List(riders)) = tag.get("Passengers") {
+            saved_seats(riders, n, seats);
+        }
+    }
+}
+
+fn seats(tags: &[Tag]) -> Vec<(i32, Option<i32>)> {
+    let mut seats = Vec::new();
+    saved_seats(tags, None, &mut seats);
+    seats
+}
+
+fn assert_seated(lp: &ServerTurn, rider: i32, seat: f32, what: &str) {
+    let (at, vehicle) = (position(lp, rider), position(lp, VEHICLE));
+    assert_eq!((at.x, at.z), (vehicle.x, vehicle.z), "{what}");
+    let height = at.y - vehicle.y;
+    assert!(
+        (height - f64::from(seat)).abs() < 1.0e-6,
+        "{what}: seated {height} above it, not {seat}"
+    );
+}
+
+/// `EntityType.loadPassengersRecursive` loads every saved passenger and `startRiding(vehicle, true,
+/// false)` seats it, whatever the two types are.
+#[test]
+#[ignore = "daily"]
+fn every_vehicle_and_its_passenger_come_back_seated_from_a_save() {
+    for &(kind, nbt, seat) in VEHICLES {
+        floor(|game, lp| {
+            for &(rider, rider_nbt) in RIDERS {
+                let what = format!("a {rider} on a {kind}");
+                if rider == "pig" {
+                    summon(game, lp, RIDER, rider, rider_nbt);
+                    summon(game, lp, VEHICLE, kind, nbt);
+                    assert!(ride(game, lp, RIDER), "{what}");
+                } else {
+                    let riders = passenger(RIDER, rider, rider_nbt);
+                    summon_ridden(game, lp, (kind, nbt), &riders);
+                }
+                game.tick_entities_walk(lp, true).unwrap();
+                assert_eq!(aboard(lp), [RIDER], "{what}");
+                assert_seated(lp, RIDER, seat, &what);
+                let expected = [(VEHICLE, None), (RIDER, Some(VEHICLE))];
+                // The second save starts from loaded entities, whose kept records must not add a copy.
+                for pass in ["first", "second"] {
+                    let saved = reload(game, lp);
+                    assert_eq!(seats(&saved), expected, "{what}: {pass} save");
+                    assert!(key(lp, VEHICLE).is_some(), "{what}: {pass} load, vehicle");
+                    assert!(key(lp, RIDER).is_some(), "{what}: {pass} load, rider");
+                    assert_eq!(aboard(lp), [RIDER], "{what}: {pass} load");
+                    game.tick_entities_walk(lp, true).unwrap();
+                    assert_eq!(aboard(lp), [RIDER], "{what}: tick after the {pass} load");
+                    assert_seated(lp, RIDER, seat, &what);
+                }
+                unload(game, lp);
+            }
+        });
+    }
+}
+
+/// A forced second passenger is over what `canAddPassenger` allows, which a load does not ask.
+#[test]
+#[ignore = "daily"]
+fn passengers_over_the_vehicles_room_come_back_in_order_from_a_save() {
+    for vehicle in [
+        ("oak_chest_boat", ""),
+        ("minecart", ""),
+        ("arrow", ""),
+        ("item", "Item:{id:\"minecraft:stone\",count:1}"),
+        ("end_crystal", ""),
+    ] {
+        scene(|game, lp| {
+            let kind = vehicle.0;
+            summon_ridden(game, lp, vehicle, &passenger(SECOND, "minecart", ""));
+            assert!(ride(game, lp, RIDER), "{kind}");
+            assert_eq!(aboard(lp), [SECOND, RIDER], "{kind}");
+            let saved = reload(game, lp);
+            let expected = [
+                (VEHICLE, None),
+                (SECOND, Some(VEHICLE)),
+                (RIDER, Some(VEHICLE)),
+            ];
+            assert_eq!(seats(&saved), expected, "{kind}");
+            assert_eq!(aboard(lp), [SECOND, RIDER], "{kind}");
+        });
+    }
+}
+
+/// `SummonCommand.createEntity` reads the tree through `EntityType.loadEntityRecursive`.
+#[test]
+#[ignore = "daily"]
+fn a_summoned_tree_seats_its_passengers_on_every_vehicle() {
+    for &(kind, nbt, seat) in VEHICLES {
+        floor(|game, lp| {
+            for &(rider, rider_nbt) in RIDERS {
+                let what = format!("a {rider} on a {kind}");
+                let comma = if rider_nbt.is_empty() { "" } else { "," };
+                let nested = passenger(SECOND, "arrow", "");
+                let rider_nbt = format!("{rider_nbt}{comma}Passengers:[{nested}]");
+                let riders = passenger(RIDER, rider, &rider_nbt);
+                summon_ridden(game, lp, (kind, nbt), &riders);
+                assert_eq!(aboard(lp), [RIDER], "{what}");
+                let middle = ServerOccupant::Entity(key(lp, RIDER).unwrap());
+                let top = ServerOccupant::Entity(key(lp, SECOND).expect("the nested rider"));
+                let riding = lp.common.lv.store.riding();
+                assert_eq!(riding.vehicle_of(top), Some(middle), "{what}");
+                game.tick_entities_walk(lp, true).unwrap();
+                assert_seated(lp, RIDER, seat, &what);
+                unload(game, lp);
+            }
+        });
+    }
+}
+
+/// `ServerLevel.tryAddFreshEntityWithPassengers` refuses the whole tree when the level holds any of
+/// its UUIDs.
+#[test]
+#[ignore = "daily"]
+fn a_summoned_tree_with_a_passengers_uuid_in_use_is_refused_on_every_vehicle() {
+    scene(|game, lp| {
+        for &(kind, nbt, _) in VEHICLES {
+            let comma = if nbt.is_empty() { "" } else { "," };
+            let command = format!(
+                "summon minecraft:{kind} 8.5 70 8.5 {{UUID:[I;51774,0,0,{VEHICLE}],{nbt}{comma}\
+                 Passengers:[{{id:\"minecraft:item\",Item:{{id:\"minecraft:stick\",count:1}},\
+                 Passengers:[{{id:\"minecraft:pig\",UUID:[I;51774,0,0,{RIDER}]}}]}}]}}"
+            );
+            assert!(!game.run_command(lp, &command), "{kind}");
+            assert!(key(lp, VEHICLE).is_none(), "no part of the {kind}'s tree");
+        }
+    });
 }

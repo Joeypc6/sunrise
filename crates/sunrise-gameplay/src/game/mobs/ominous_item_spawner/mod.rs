@@ -138,10 +138,11 @@ impl ServerGame<'_> {
         body: OminousItemSpawner,
     ) -> Option<EntityKey> {
         let key = self.spawn_ominous_spawner_with_cold(lp, entity, at, body, ColdBase::new())?;
+        self.native_joins_flush(lp, false, 0);
         self.lan_add_joined(lp, key);
         Some(key)
     }
-    /// `spawn_ominous_spawner` keeping the unknown saved keys a loaded spawner carried in `cold`.
+    /// `spawn_ominous_spawner` keeping the unknown saved keys a loaded spawner carried in `cold`; the load pass tells its join.
     fn spawn_ominous_spawner_with_cold(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -174,7 +175,6 @@ impl ServerGame<'_> {
             }
         });
         self.sync_family_slots(lp, key);
-        self.native_joins_flush(lp, false, 0);
         Some(key)
     }
     /// `Entity.discard` of the spawner `key`: out of the store and its column, its tables forgotten.
@@ -193,6 +193,7 @@ impl ServerGame<'_> {
             "minecraft:ominous_item_spawner",
             Some("discarded")
         );
+        self.unseat_passengers(lp, key);
         self.edit_server(lp).remove(key, RemovalReason::Discarded);
         lp.common.lv.bodies.ominous_spawners.remove(key);
         self.forget_finished_spawner(lp, id);
