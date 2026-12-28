@@ -4,6 +4,9 @@
 use super::loot_context_tests::with_tables_at;
 use crate::game::ServerGame;
 use crate::game::native_entity_refs::tests::run_fresh_cases;
+use crate::game::native_guest_turn_tests::{
+    add_fixture_guest, give_admitted_guest_body, open_fixture_hub,
+};
 use crate::game::server_side::{ServerAt, ServerTurn};
 use mod_api::{DimensionKey, LevelHost, SharedComponent, Tag};
 use std::{
@@ -11,8 +14,8 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use sunrise_core::position::ChunkPos;
 use sunrise_core::prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS};
+use sunrise_core::{game_mode::GameMode, geometry::Vec3, position::ChunkPos};
 use sunrise_gameplay_common::game::{
     Dim, block_items::BlockItemsGameExt1 as _, mods::register_components,
 };
@@ -21,8 +24,11 @@ use sunrise_level::{
     chunk::Chunk,
     containers::{BlockEntity, ModBlockEntity, ModBlockEntityFields},
 };
+use sunrise_protocol::packets::play::{PickItemFromBlock, Serverbound};
+use sunrise_sim::motion::PlayerMotion;
 
 const AT: [i32; 3] = [4, 100, 4];
+const GUEST: u32 = 14;
 /// Given back with `set_shared`.
 const CHARGE: &str = "example:charge";
 /// Given back with `set`, so the item gets a value of its own.
@@ -49,6 +55,34 @@ impl mod_api::Component for Int {
 /// The handles of each placed block.
 type Held = Arc<Mutex<HashMap<(DimensionKey, [i32; 3]), Vec<SharedComponent>>>>;
 
+/// A pick without Ctrl builds its item from the block's handles, as the collect callback does.
+struct EngineBlock(Held);
+#[mod_api::sunrise_part]
+impl mod_api::BlockPart for EngineBlock {
+    fn clone_item_stack(
+        &self,
+        host: &dyn mod_api::Host,
+        event: &mut mod_api::CloneItemStackEvent<'_>,
+    ) -> Option<mod_api::ItemStack> {
+        if event.include_data {
+            return None;
+        }
+        let item = mod_api::__private::item_key("minecraft:barrel").unwrap();
+        let mut stack = mod_api::ItemStack::new(item, 1).unwrap();
+        let level = host.level(event.dimension.key().id()).unwrap();
+        let at = [event.pos.x, event.pos.y, event.pos.z];
+        for shared in &self.0.lock().unwrap()[&(level.dimension(), at)] {
+            if shared.id().as_str() == GAUGE {
+                let value = shared.get(&Int(GAUGE)).unwrap();
+                stack.set(&Int(GAUGE), value).unwrap();
+            } else {
+                stack.set_shared(shared.clone());
+            }
+        }
+        Some(stack)
+    }
+}
+
 struct Engines(Held);
 #[mod_api::__subscriptions]
 impl mod_api::Hooks for Engines {
@@ -62,6 +96,8 @@ impl mod_api::Hooks for Engines {
         }
     }
     fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        let barrel = r.block_key("minecraft:barrel");
+        r.block_part(barrel, EngineBlock(self.0.clone()));
         let (kept, given) = (self.0.clone(), self.0.clone());
         r.block_entity_type("engine")
             .apply_implicit_components(
@@ -245,5 +281,69 @@ fn blocks_at_the_same_position_of_two_dimensions_each_drop_their_own_shared_valu
                 assert!(!handle(stack, CHARGE).is_same(&handle(&hands[1 - i].1, CHARGE)));
             }
         }
+    });
+}
+
+fn add_creative_guest(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
+    open_fixture_hub(game, lp);
+    add_fixture_guest(game, GUEST);
+    let body = PlayerMotion::new(game.motion, Vec3::new(3.0, 100.0, 5.0));
+    give_admitted_guest_body(game, lp, GUEST, body, true);
+    let lan = game.server.lan.as_ref().unwrap();
+    let guest = game.server.players.by_conn_mut(lan, GUEST).unwrap();
+    guest.mode_parts().set_mode(GameMode::Creative);
+}
+
+fn middle_click(game: &mut ServerGame<'_>, lp: &mut ServerTurn, include_data: bool) {
+    let pick = PickItemFromBlock {
+        pos: AT,
+        include_data,
+    };
+    game.lan_guest_packet(lp, GUEST, Serverbound::PickItemFromBlock(pick));
+}
+
+fn selected_item(game: &mut ServerGame<'_>, lp: &mut ServerTurn) -> ItemStack {
+    let held = game.as_player(lp, GUEST, |_, lp| {
+        lp.common.pl.inventory[lp.common.pl.selected].clone()
+    });
+    held.flatten().expect("an item in the selected slot")
+}
+
+/// `handlePickItemFromBlock`: the copy a creative player gets holds the block's value, and
+/// taking one from the block takes it from the copy, with and without Ctrl.
+#[test]
+#[ignore = "daily"]
+fn a_creative_picks_copy_follows_the_value_the_block_shares() {
+    let flag = "SUNRISE_SHARED_COMPONENT_PICK_CHILD";
+    if run_fresh_cases(
+        "game::server_side::spill::shared_component_block_tests::a_creative_picks_copy_follows_the_value_the_block_shares",
+        flag,
+        &["plain", "ctrl"],
+    ) {
+        return;
+    }
+    let ctrl = std::env::var(flag).unwrap() == "ctrl";
+    with_engines(|game, lp, held| {
+        place(game, lp, &engine(4));
+        add_creative_guest(game, lp);
+        middle_click(game, lp, ctrl);
+        let copy = selected_item(game, lp);
+        assert_eq!(&*copy.item, "minecraft:barrel");
+        for id in [CHARGE, GAUGE] {
+            assert_eq!(read(&copy, id), Some(Tag::Int(4)));
+        }
+
+        let handles = held.lock().unwrap()[&(lp.common.lv.dim().key(), AT)].clone();
+        let [charge, gauge] = &handles[..] else {
+            panic!("not both values: {handles:?}");
+        };
+        for (shared, id) in [(charge, CHARGE), (gauge, GAUGE)] {
+            let host = &mut ServerAt { g: game, lp };
+            shared.mutate(host, &Int(id), |value| *value -= 1).unwrap();
+        }
+        let copy = selected_item(game, lp);
+        assert!(handle(&copy, CHARGE).is_same(charge));
+        assert_eq!(read(&copy, CHARGE), Some(Tag::Int(3)));
+        assert_eq!(read(&copy, GAUGE), Some(Tag::Int(4)), "its own value");
     });
 }

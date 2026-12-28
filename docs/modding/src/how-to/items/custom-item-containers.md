@@ -96,7 +96,7 @@ if let Some(charge) = stack.shared(&CHARGE) {
 }
 ```
 
-`ItemStack::set` and `ItemComponentEditor::set` make a new value instead, which the copies do not share and the clients are sent. Loading a stack, or receiving one, also makes a new value.
+`ItemStack::set` and `ItemComponentEditor::set` make a new value instead, which the copies do not share and the clients are sent. Loading a stack, or receiving one, also makes a new value. `ItemStack::set_shared(charge)` puts a handle you hold on another stack, which then shares that value.
 
 A crafting recipe has no `ServerHost`; in `CraftingRecipeKind::remaining_items` use `charge.mutate_in_craft(context, &CHARGE, ..)`. A block entity type keeps the value through placing and breaking with [`ImplicitComponentInput::shared` and `ImplicitComponentOutput::set_shared`](../../concepts/parts/block-entity-types.md#implicit-component-callbacks).
 

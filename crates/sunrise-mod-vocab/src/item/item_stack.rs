@@ -599,7 +599,7 @@ pub(crate) mod component_edits {
         pub(crate) fn apply_to(self, stack: &mut ItemStack) {
             for (id, edit) in self.components {
                 match self.shared.get(&id) {
-                    Some(shared) => stack.put_shared(shared.clone()),
+                    Some(shared) => stack.set_shared(shared.clone()),
                     None => stack.apply_component_edit(&id, edit),
                 }
             }
@@ -1091,13 +1091,17 @@ impl ItemStack {
     }
     fn put_component_value(&mut self, id: &str, value: Tag) {
         if let Some(shared) = new_shared_component(id, &value) {
-            return self.put_shared(shared);
+            return self.set_shared(shared);
         }
         let patch = &mut Arc::make_mut(self.components.get_or_insert_with(Default::default)).patch;
         patch.remove(&JavaString::from(format!("!{id}").as_str()));
         patch.insert(JavaString::from(id), value);
     }
-    fn put_shared(&mut self, shared: SharedComponent) {
+    /// Hold `shared` as this stack's value of its component, as a Java
+    /// `ItemStack.set(component, value)` with an object that something else holds too. A later
+    /// [`SharedComponent::mutate`] through any handle or copy shows in this stack. [`Self::set`]
+    /// makes a value of its own instead.
+    pub fn set_shared(&mut self, shared: SharedComponent) {
         let id = shared.id().as_str();
         let components = Arc::make_mut(self.components.get_or_insert_with(Default::default));
         components
@@ -1185,7 +1189,7 @@ impl ItemStack {
             self.apply_damage_edit(other.damage_override());
         } else if crate::ComponentId::new(id).is_some() {
             match shared_components(other).get(id) {
-                Some(shared) => self.put_shared(shared.clone()),
+                Some(shared) => self.set_shared(shared.clone()),
                 None => self.apply_component_edit(id, other.component_override(id).map(Tag::clone)),
             }
         }

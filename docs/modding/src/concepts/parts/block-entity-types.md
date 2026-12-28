@@ -370,6 +370,9 @@ The dropped stack, the picked stack and every copy of the placed item then hold 
 value in the block entity's own data as well: a handle lasts only as long as the process, and the
 block drops with no handle after a reload. Forget the handle when the block is removed.
 
+Collect does not run for a pick without Ctrl. To give that item the value too, build it in
+[`BlockPart::clone_item_stack`](block-parts.md) with `stack.set_shared(engine.clone())`.
+
 Block behavior predicates read the block entity's saved NBT without running
 `block_entity_save_additional`, so live state that only that hook serializes is not visible to them.
 

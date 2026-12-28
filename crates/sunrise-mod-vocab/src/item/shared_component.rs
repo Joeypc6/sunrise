@@ -9,8 +9,10 @@ use sunrise_core::nbt::Tag;
 ///
 /// Get one with [`ItemStack::shared`](crate::ItemStack::shared) or
 /// [`ItemStackView::shared`](crate::ItemStackView::shared). Cloning the handle, or the stack,
-/// refers to the same value; setting the component makes a new one. Comparing handles with `==`
-/// compares component and value, as stacks do; [`Self::is_same`] compares identities.
+/// refers to the same value; setting the component makes a new one, and
+/// [`ItemStack::set_shared`](crate::ItemStack::set_shared) puts this one on another stack.
+/// Comparing handles with `==` compares component and value, as stacks do; [`Self::is_same`]
+/// compares identities.
 ///
 /// The identity lasts as long as a stack or handle in this process holds it. A stack read back
 /// from a save or a packet starts a new one, holding the value that was saved or sent. So does a

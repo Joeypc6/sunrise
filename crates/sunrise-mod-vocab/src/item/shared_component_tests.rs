@@ -66,6 +66,29 @@ fn copies_share_a_value_changed_in_place() {
 }
 
 #[test]
+fn a_handle_set_on_another_stack_shares_its_value() {
+    with_shared_components(&["test:charge"], || {
+        let source = charged(1);
+        let held = source.shared(&CHARGE).unwrap();
+        let mut built = ItemStack::of(ItemKey(4));
+        built.remove_component_value(CHARGE.id(), true);
+        built.set_shared(held.clone());
+        let mut own = ItemStack::of(ItemKey(4));
+        own.set(&CHARGE, held.get(&CHARGE).unwrap()).unwrap();
+        assert_eq!(built, own);
+        assert!(built.shared(&CHARGE).unwrap().is_same(&held));
+
+        set_in_place(&source, 2);
+        assert_eq!(built.clone().get(&CHARGE), Some(2));
+        assert_eq!(own.get(&CHARGE), Some(1), "a set value is its own");
+
+        built.set_shared(charged(7).shared(&CHARGE).unwrap());
+        assert_eq!(built.get(&CHARGE), Some(7));
+        assert_eq!(source.get(&CHARGE), Some(2), "the old value stays");
+    });
+}
+
+#[test]
 fn a_component_that_did_not_opt_in_copies_by_value() {
     with_shared_components(&["test:charge"], || {
         let mut stack = charged(1);
