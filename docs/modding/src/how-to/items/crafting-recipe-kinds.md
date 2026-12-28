@@ -35,7 +35,10 @@ data skips that recipe alone, with the file and serializer in the diagnostic.
 owned `CraftingGrid`: width, height and row-major optional stacks, including empty
 cells. `remaining_items` instead takes `&dyn CraftingRemainders`, which extends
 `LoopContext` with `default_remainder(cell: u32) -> Option<ItemStack>`.
-Callbacks must be pure and deterministic. Counts must be 1 through 99.
+Callbacks must be pure and deterministic, with one exception: `remaining_items` may change a
+shared component value of the grid with `SharedComponent::mutate_in_craft(context, ..)`. The
+server calls it once per take, so a shift-click that takes four results changes the value four
+times. Counts must be 1 through 99.
 Invalid result keys or counts refuse the result. Invalid remainder keys, counts
 or vector lengths use default item remainders.
 

@@ -1,0 +1,3 @@
+# Registers component types for its whole process and boots a server fixture in a child process.
+sunrise-gameplay game::server_side::spill::shared_component_block_tests::a_placed_blocks_drop_and_pick_hold_the_value_its_item_shared lib daily child-process
+sunrise-gameplay game::server_side::spill::shared_component_block_tests::blocks_at_the_same_position_of_two_dimensions_each_drop_their_own_shared_value lib daily child-process

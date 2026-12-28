@@ -5,6 +5,7 @@ pub use custom_data::{NbtSource, copy_custom_data};
 
 /// Command-storage namespaces and their named compounds, retained by copy-on-write snapshots.
 pub type StorageData = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Tag>>;
+use mod_api::__private::SharedComponents;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -15,6 +16,8 @@ use sunrise_core::nbt::{Compound, Tag};
 pub struct BlockSource {
     pub nbt: Tag,
     pub components: Compound,
+    /// The values among `components` that the drops share with other stacks.
+    pub shared: SharedComponents,
 }
 
 impl super::LootData {

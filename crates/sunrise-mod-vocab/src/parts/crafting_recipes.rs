@@ -96,6 +96,8 @@ pub trait CraftingRecipeKind: Send + Sync + 'static {
     /// One remainder per input cell; None uses the default item remainders.
     /// Asked once per server take, with the grid before consumption. Each count must
     /// be 1 through 99. An invalid key, count or vector length uses defaults.
+    /// It may change a value the grid shares through
+    /// [`SharedComponent::mutate_in_craft`](crate::SharedComponent::mutate_in_craft).
     fn remaining_items(
         &self,
         context: &dyn CraftingRemainders,

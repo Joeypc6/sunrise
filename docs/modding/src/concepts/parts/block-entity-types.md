@@ -330,19 +330,45 @@ let cell = r.block_entity_type("cell")
   prototype's default unless the patch removes it (`!<id>`). Every queried ID counts as consumed,
   found or not, and is left out of the block entity's `components` patch.
   `event.components.patch()` is a read-only view of the raw patch that marks nothing as consumed
-  and can be iterated while calling `get`. `event.data` is the mod payload to edit; the engine's
+  and can be iterated while calling `get`. `event.components.shared(id)` counts as a query too: it
+  returns the value the item shares with its copies. `event.data` is the mod payload to edit; the engine's
   `id`, `x`, `y` and `z` cannot be changed. A panic discards that call's edits and queries.
 - **Collect** runs on every path that collects a block entity's components, and reads only its
-  saved data. `output.set(id, value)` overrides a collected component and `output.remove(id)`
+  saved data. `event.dimension` names the dimension of a block that drops or is picked; it is
+  `None` when an advancement or location predicate reads the components. `output.set(id, value)` overrides a collected component and `output.remove(id)`
   drops it. On a picked item, a value equal to the prototype default is omitted. `remove` never
   adds `!<id>`, so the prototype's default stays on the item. Both methods need a namespaced ID
   other than `minecraft:block_entity_data`. The game logs a warning and drops invalid IDs.
-  A panic discards that call's output.
+  `output.set_shared(shared)` sets a value the item keeps sharing. A panic discards that call's
+  output.
 - **`remove_components_from_tag`** lists extra NBT keys that Ctrl + Pick Block strips from
   `minecraft:block_entity_data`. The list is empty by default. Mapped keys are always stripped.
   When a declared collect callback fails or is disabled, these extra keys stay in the data.
 
 A panic in either callback disables only that callback for the rest of the session.
+
+A component registered with `shared_value` has an identity that saved NBT cannot hold. To keep it
+while the block stands, take the handle on apply and give the same one back on collect:
+
+```rust,ignore
+type Engines = Arc<Mutex<HashMap<(DimensionKey, [i32; 3]), SharedComponent>>>;
+
+.apply_implicit_components(move |host: &dyn LevelHost, event: &mut ApplyImplicitComponentsEvent<'_, '_>| {
+    if let (Some(dimension), Some(engine)) = (host.dimension(), event.components.shared("mymod:engine")) {
+        placed.lock().unwrap().insert((dimension, event.pos), engine);
+    }
+})
+.collect_implicit_components(move |event: &CollectImplicitComponentsEvent<'_>, output: &mut ImplicitComponentOutput| {
+    let Some(dimension) = event.dimension else { return };
+    if let Some(engine) = engines.lock().unwrap().get(&(dimension, event.pos)) {
+        output.set_shared(engine.clone());
+    }
+})
+```
+
+The dropped stack, the picked stack and every copy of the placed item then hold one value. Save the
+value in the block entity's own data as well: a handle lasts only as long as the process, and the
+block drops with no handle after a reload. Forget the handle when the block is removed.
 
 Block behavior predicates read the block entity's saved NBT without running
 `block_entity_save_additional`, so live state that only that hook serializes is not visible to them.

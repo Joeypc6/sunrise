@@ -347,7 +347,7 @@ impl ServerGame<'_> {
         let block_nbt = c
             .block
             .and_then(|pos| match self.block_entity_nbt(lp, pos)? {
-                Tag::Compound(compound) => Some(OwnedNbt(compound)),
+                Tag::Compound(compound) => Some(OwnedNbt::from(compound)),
                 _ => None,
             });
         Ok(ComputeSubjects {

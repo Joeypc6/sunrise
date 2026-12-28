@@ -1,6 +1,7 @@
 //! Live candidate backing the items loot evaluator without whole-stack cloning or
 //! detached stack snapshots.
 use crate::items::{ItemStack, Items, prototypes_of};
+use mod_vocab::__private::SharedComponents;
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 use sunrise_core::nbt::Tag;
@@ -526,6 +527,12 @@ impl LootStackEditAccess for LootCandidate {
             .get_mut()
             .expect("components initialized")
             .push((id, value));
+    }
+
+    fn adopt_shared(&mut self, shared: &SharedComponents) {
+        if !shared.is_empty() {
+            self.stack.data_mut().adopt_shared(shared);
+        }
     }
 
     fn set_components(&mut self, components: Vec<(String, Option<Tag>)>) {

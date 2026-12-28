@@ -862,3 +862,100 @@ fn special_flag_covers_recipes_outside_the_crafting_grid() {
         }
     });
 }
+
+/// The uses left in a pot, one per soup.
+pub(crate) struct Uses;
+impl Uses {
+    pub(crate) const ID: &str = "test:uses";
+}
+impl mod_api::Component for Uses {
+    type Value = i32;
+    fn id(&self) -> &str {
+        Self::ID
+    }
+    fn decode(&self, value: &Tag) -> Option<i32> {
+        match value {
+            Tag::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+    fn encode(&self, value: i32) -> Tag {
+        Tag::Int(value)
+    }
+}
+
+/// A pot with uses left and a bowl make a soup; the pot stays in the grid with one use less, in
+/// the shared value where it has one.
+struct Soup {
+    pot: mod_api::ItemKey,
+    bowl: mod_api::ItemKey,
+    soup: mod_api::ItemKey,
+    left: Arc<Mutex<Vec<i32>>>,
+}
+impl mod_api::CraftingRecipeKind for Soup {
+    type Value = ();
+    fn decode(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn write(&self, (): &()) -> Result<String, String> {
+        Ok("{}".into())
+    }
+    fn matches(&self, _: &dyn mod_api::LoopContext, (): &(), grid: CraftingGrid) -> bool {
+        let is = |i: usize, key| grid.cells[i].as_ref().filter(|s| s.item() == key);
+        is(0, self.pot).is_some_and(|pot| pot.get(&Uses) > Some(0)) && is(1, self.bowl).is_some()
+    }
+    fn assemble(
+        &self,
+        _: &dyn mod_api::LoopContext,
+        (): &(),
+        _: CraftingGrid,
+    ) -> Option<mod_api::ItemStack> {
+        mod_api::ItemStack::new(self.soup, 1)
+    }
+    fn remaining_items(
+        &self,
+        context: &dyn mod_api::CraftingRemainders,
+        (): &(),
+        grid: CraftingGrid,
+    ) -> Option<Vec<Option<mod_api::ItemStack>>> {
+        let mut pot = grid.cells[0].clone()?;
+        match pot.shared(&Uses) {
+            Some(uses) => uses.mutate_in_craft(context, &Uses, |uses| *uses -= 1),
+            None => pot.set(&Uses, pot.get(&Uses)? - 1),
+        }
+        .unwrap();
+        self.left.lock().unwrap().push(pot.get(&Uses)?);
+        let mut rest = vec![None; grid.cells.len()];
+        rest[0] = Some(pot);
+        Some(rest)
+    }
+}
+
+struct SoupMod(Arc<Mutex<Vec<i32>>>);
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for SoupMod {
+    fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        let soup = Soup {
+            pot: r.item_key("test:pot"),
+            bowl: r.item_key("test:bowl"),
+            soup: r.item_key("test:soup"),
+            left: self.0.clone(),
+        };
+        r.register_crafting_recipe_serializer("soup", soup);
+    }
+}
+
+/// Run `f` with the soup recipe and the uses the pot had left after each take.
+pub(crate) fn with_soup_recipe(f: impl FnOnce(Recipes, Arc<Mutex<Vec<i32>>>)) {
+    let left: Arc<Mutex<Vec<i32>>> = Default::default();
+    let entry = || mod_api::ModEntry::new("test", Box::new(SoupMod(left.clone())));
+    mod_platform::testing::with_mods(vec![entry()].into(), || {
+        mod_platform::__private::part_tests::install_parts_fixture(&[entry()]).unwrap();
+        mod_api::__private::resolve_items(["test:pot", "test:bowl", "test:soup"]).unwrap();
+        let mut recipes = Recipes::empty();
+        recipes.mod_crafting = true;
+        let soup = load("test:soup", &serde_json::json!({"type":"test:soup"})).unwrap();
+        recipes.crafting.push(("test:soup".into(), soup));
+        f(recipes, left.clone());
+    });
+}

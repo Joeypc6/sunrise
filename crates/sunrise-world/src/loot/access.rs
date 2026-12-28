@@ -5,6 +5,7 @@ use super::roll_random::{InvalidBound, RollRandom};
 use super::tree::HolderSetNode;
 use super::{LootStackAccess, LootStackEditAccess, LootToolAccess};
 use crate::rows::{BlockRow, DamageTypeRow, EntityTypeRow, ItemRow, RegistryRows, RowRegistry};
+use mod_api::__private::SharedComponents;
 use std::num::NonZeroI64;
 use std::sync::Arc;
 use sunrise_core::{
@@ -146,6 +147,10 @@ pub trait LootNbtRead {
             Some(Tag::Compound(map)) => Some(map),
             _ => None,
         }
+    }
+    /// The values among [`Self::components`] that the source shares with other stacks.
+    fn shared_components(&self) -> Option<&SharedComponents> {
+        None
     }
 }
 

@@ -76,7 +76,8 @@ impl adv::World for View<'_, '_> {
         saved: &sunrise_core::nbt::Tag,
     ) -> sunrise_core::nbt::Compound {
         let state = self.1.common.lv.world.block(pos[0], pos[1], pos[2]);
-        let collected = sunrise_gameplay_common::game::block_items::mod_collected(saved, state);
+        let collected =
+            sunrise_gameplay_common::game::block_items::mod_collected(saved, state, None);
         sunrise_sim::block_entity_item::collected_components_with_hooks(saved, collected.as_ref())
     }
     fn is_loaded(&self, [x, y, z]: [i32; 3]) -> bool {

@@ -1,5 +1,5 @@
 //! Component values shared by every copy of a stack (`ComponentType::shared_value`).
-use crate::{Component, ComponentId, ServerHost, StackError};
+use crate::{Component, ComponentId, CraftingRemainders, ServerHost, StackError};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use sunrise_core::nbt::Tag;
 
@@ -15,6 +15,9 @@ use sunrise_core::nbt::Tag;
 /// The identity lasts as long as a stack or handle in this process holds it. A stack read back
 /// from a save or a packet starts a new one, holding the value that was saved or sent. So does a
 /// stack rebuilt from its data: one inside another stack's component, or lent by a loot query.
+/// A placed block's saved data keeps no identity either: a block entity type takes the handle with
+/// [`ImplicitComponentInput::shared`](crate::ImplicitComponentInput::shared) and returns it with
+/// [`ImplicitComponentOutput::set_shared`](crate::ImplicitComponentOutput::set_shared).
 ///
 /// ```compile_fail,E0277
 /// fn requires_wire<T: mod_api::wire::Wire>() {}
@@ -92,6 +95,27 @@ impl SharedComponent {
     pub fn mutate<C: Component>(
         &self,
         _host: &mut dyn ServerHost,
+        component: &C,
+        edit: impl FnOnce(&mut C::Value),
+    ) -> Result<(), StackError> {
+        self.edit(component, edit)
+    }
+
+    /// [`Self::mutate`] from
+    /// [`CraftingRecipeKind::remaining_items`](crate::CraftingRecipeKind::remaining_items),
+    /// which has no server host: `context` is the view that callback is given. The server asks it
+    /// once per take, so a shift-click's later takes each see the change of the one before.
+    pub fn mutate_in_craft<C: Component>(
+        &self,
+        _context: &dyn CraftingRemainders,
+        component: &C,
+        edit: impl FnOnce(&mut C::Value),
+    ) -> Result<(), StackError> {
+        self.edit(component, edit)
+    }
+
+    fn edit<C: Component>(
+        &self,
         component: &C,
         edit: impl FnOnce(&mut C::Value),
     ) -> Result<(), StackError> {

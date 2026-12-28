@@ -557,6 +557,8 @@ pub trait LootStackEditAccess: LootStackAccess {
     fn set_names_values(&mut self, names: Vec<(String, Value)>);
     fn clear_names(&mut self);
     fn push_component(&mut self, id: String, value: Option<Tag>);
+    /// Hold `shared` in place of this stack's own value of the same component.
+    fn adopt_shared(&mut self, _shared: &crate::__private::SharedComponents) {}
     fn set_components(&mut self, components: Vec<(String, Option<Tag>)>);
     fn clear_components(&mut self);
     fn retain_components(&mut self, keep: &mut dyn FnMut(&str, Option<&Tag>) -> bool);

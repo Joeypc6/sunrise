@@ -2188,7 +2188,7 @@ fn implicit_components_meal_inventory_round_trip() {
             assert!(game.break_block_as_player(lp, AT, None).unwrap());
             assert!(!lp.common.lv.world.block_entities.contains_key(&POS));
             let source = sunrise_gameplay_common::game::spill_common::source_snapshot(
-                saved, None, None, state,
+                saved, None, None, state, None,
             );
             let function =
                 serde_json::json!({"source": "block_entity", "include": ["test:meal"]});

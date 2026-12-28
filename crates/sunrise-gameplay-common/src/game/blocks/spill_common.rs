@@ -30,6 +30,7 @@ pub fn source_snapshot(
     name: Option<Tag>,
     lock: Option<&Tag>,
     state: BlockStateId,
+    dimension: Option<mod_api::DimensionKey>,
 ) -> sunrise_world::loot::copy::BlockSource {
     if let Tag::Compound(fields) = &mut saved {
         if let Some(name) = name {
@@ -44,9 +45,18 @@ pub fn source_snapshot(
     if let Tag::Compound(fields) = &mut nbt {
         fields.remove_str("keepPacked");
     }
-    let collected = crate::game::block_items::mod_collected(&nbt, state);
+    let collected = crate::game::block_items::mod_collected(&nbt, state, dimension);
     let components = block_entity_item::collected_components_with_hooks(&nbt, collected.as_ref());
-    sunrise_world::loot::copy::BlockSource { nbt, components }
+    let shared = collected
+        .as_ref()
+        .map(mod_api::__private::output_shared_components)
+        .cloned()
+        .unwrap_or_default();
+    sunrise_world::loot::copy::BlockSource {
+        nbt,
+        components,
+        shared,
+    }
 }
 
 /// Captures the live, saved or empty block entity for a loot roll.
@@ -57,6 +67,7 @@ pub fn world_source(
     items: &Items,
     encode: impl FnOnce((i32, i32, i32), &BlockEntity, &str) -> Tag,
     state: BlockStateId,
+    dimension: Option<mod_api::DimensionKey>,
 ) -> Option<std::sync::Arc<sunrise_world::loot::copy::BlockSource>> {
     let key = (pos[0], pos[1], pos[2]);
     let saved = match world.block_entities.get(&key) {
@@ -84,6 +95,7 @@ pub fn world_source(
         world.block_names.get(&key).cloned(),
         world.block_lock(key),
         state,
+        dimension,
     )))
 }
 
@@ -125,12 +137,13 @@ impl Pending {
         pos: [i32; 3],
         saved: Tag,
         state: BlockStateId,
+        dimension: Option<mod_api::DimensionKey>,
     ) {
         let key = (pos[0], pos[1], pos[2]);
         let name = world.block_names.get(&key).cloned();
         self.record_source(
             pos,
-            source_snapshot(saved, name, world.block_lock(key), state),
+            source_snapshot(saved, name, world.block_lock(key), state, dimension),
         );
     }
     pub fn record_saved(
@@ -138,8 +151,12 @@ impl Pending {
         pos: [i32; 3],
         tag: &sunrise_core::nbt::Tag,
         state: BlockStateId,
+        dimension: Option<mod_api::DimensionKey>,
     ) {
-        self.record_source(pos, source_snapshot(tag.clone(), None, None, state));
+        self.record_source(
+            pos,
+            source_snapshot(tag.clone(), None, None, state, dimension),
+        );
     }
     pub fn record_source(&mut self, pos: [i32; 3], source: sunrise_world::loot::copy::BlockSource) {
         let source = std::sync::Arc::new(source);
@@ -985,6 +1002,7 @@ impl GameLevel<'_> {
             self.items,
             |key, entity, block| self.encode_live_block_entity(key, entity, block),
             state,
+            mod_api::LevelHost::dimension(self),
         );
         let tool = self.interacting_tool.clone();
         let drops = self.roll_block_table(BlockTableRoll {
@@ -1022,14 +1040,16 @@ impl GameLevel<'_> {
         let key = (pos.x, pos.y, pos.z);
         let at = [pos.x, pos.y, pos.z];
         self.unpack_loot(super::container_loot_level::LootTarget::Block(key), None);
+        let dimension = mod_api::LevelHost::dimension(self);
         let packed_data = if let Some(entity) = self.world.block_entities.get(&key) {
             let name = &self.facts.get(state).name;
             let current = self.encode_live_block_entity(key, entity, name);
             let saved = live_full_metadata(self.world, key, entity, name, self.items, current);
-            self.pending.record_from(self.world, at, saved, state);
+            self.pending
+                .record_from(self.world, at, saved, state, dimension);
             None
         } else if let Some(tag) = saved_entity(self.world, at) {
-            self.pending.record_saved(at, &tag, state);
+            self.pending.record_saved(at, &tag, state, dimension);
             if self.native_authoritative
                 && mod_api::__private::listened(mod_api::HookId::BlockDrops)
             {

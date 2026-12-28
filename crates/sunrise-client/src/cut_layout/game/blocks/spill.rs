@@ -1261,7 +1261,7 @@ mod ominous_banner_tests {
                 game.with_turn(|game, lp| {
                     game.build_registries();
                     let state = game.pack.assets.registry.default_state(block).unwrap();
-                    pending.record_saved([pos.0, pos.1, pos.2], &saved, state);
+                    pending.record_saved([pos.0, pos.1, pos.2], &saved, state, None);
                     let source = pending.source([pos.0, pos.1, pos.2]);
                     rolled = game
                         .with_level(lp, |_, level, _| {

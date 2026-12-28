@@ -27,7 +27,7 @@ fn with_tables(
     });
 }
 
-fn with_tables_at(
+pub(super) fn with_tables_at(
     root: std::path::PathBuf,
     name: &str,
     tables: &[(&str, &str)],

@@ -256,3 +256,42 @@ fn registered_kind_pickup_uses_opened_menu_shape_not_occupied_bounds() {
         });
     }
 }
+
+/// `ResultSlot.onTake` asks for the remainders once per take, so four soups spend four uses, and a
+/// stack that shares the uses sees each of them go. One that does not share them keeps its own.
+#[test]
+fn shift_click_changes_a_shared_component_once_per_take() {
+    use crate::crafting::mod_kinds::tests::{Uses, with_soup_recipe};
+    use sunrise_core::nbt::Tag;
+    for (shared, left_elsewhere) in [(&[Uses::ID][..], 0), (&[], 4)] {
+        mod_api::testing::with_shared_components(shared, || {
+            with_soup_recipe(|recipes, left| {
+                bare_env(|base| {
+                    let env = Env {
+                        recipes: &recipes,
+                        ..*base
+                    };
+                    let mut pot = ItemStack::new("test:pot", 1);
+                    pot.data_mut().set_other(Uses::ID, Some(Tag::Int(4)));
+                    let elsewhere = pot.clone();
+                    let uses = |stack: &ItemStack| {
+                        let value = stack.data().unwrap().value(Uses::ID);
+                        value.map(std::borrow::Cow::into_owned)
+                    };
+                    let mut menu = Menu::new(Kind::Crafting);
+                    menu.set_slot(&env, 1, Some(pot));
+                    menu.set_slot(&env, 2, Some(ItemStack::new("test:bowl", 4)));
+                    menu.click(&env, 0, 0, Input::QuickMove).unwrap();
+                    let soups = menu.containers[PLAYER].iter().flatten();
+                    let soups = soups.filter(|s| &*s.item == "test:soup");
+                    assert_eq!(soups.map(|s| s.count).sum::<u32>(), 4);
+                    assert_eq!(*left.lock().unwrap(), [3, 2, 1, 0]);
+                    let pot = menu.slot(1).expect("the pot stays in the grid");
+                    assert_eq!(uses(pot), Some(Tag::Int(0)));
+                    assert_eq!(uses(&elsewhere), Some(Tag::Int(left_elsewhere)));
+                    assert!(menu.slot(2).is_none());
+                });
+            });
+        });
+    }
+}

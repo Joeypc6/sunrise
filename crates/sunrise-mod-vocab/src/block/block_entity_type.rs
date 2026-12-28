@@ -1,5 +1,6 @@
 //! Typed identities and declarations of block entity types.
 use crate::BlockEntityTypeKey;
+use crate::item::shared_component::{SharedComponent, SharedComponents};
 use std::{fmt, sync::Arc};
 
 /// A block entity `LevelRef::block_entities` found: its block position and its type
@@ -160,6 +161,7 @@ impl std::error::Error for BlockEntityPartError {}
 pub struct ImplicitComponentInput<'a> {
     patch: &'a crate::Compound,
     defaults: Option<&'a crate::Compound>,
+    shared: SharedComponents,
     consumed: Vec<String>,
 }
 impl<'a> ImplicitComponentInput<'a> {
@@ -168,6 +170,7 @@ impl<'a> ImplicitComponentInput<'a> {
         Self {
             patch,
             defaults,
+            shared: SharedComponents::new(),
             consumed: Vec::new(),
         }
     }
@@ -185,10 +188,30 @@ impl<'a> ImplicitComponentInput<'a> {
             .get_str(id)
             .or_else(|| self.defaults.and_then(|defaults| defaults.get_str(id)))
     }
+    /// Record a query, as [`Self::get`] does, and return the value the item shares with its
+    /// copies, for a component registered with
+    /// [`ComponentType::shared_value`](crate::ComponentType::shared_value). `None` where the item
+    /// has no value of its own: an item's default is not shared.
+    ///
+    /// Keep the handle to change the value later, and give it back with
+    /// [`ImplicitComponentOutput::set_shared`]. [`Self::get`] and [`Self::patch`] read the value
+    /// as it was when the item was placed.
+    pub fn shared(&mut self, id: &str) -> Option<SharedComponent> {
+        self.consumed.push(id.to_owned());
+        self.shared.get(id).cloned()
+    }
     /// Return queried component IDs in query order.
     pub fn into_consumed(self) -> Vec<String> {
         self.consumed
     }
+}
+
+/// Give an input the shared values of the item being placed.
+pub fn set_input_shared_components(
+    input: &mut ImplicitComponentInput<'_>,
+    shared: &SharedComponents,
+) {
+    input.shared = shared.clone();
 }
 
 /// Context for applying item components to block entity data.
@@ -230,6 +253,10 @@ impl<'e, 'a> ApplyImplicitComponentsEvent<'e, 'a> {
 /// Context for collecting item components from block entity data.
 #[non_exhaustive]
 pub struct CollectImplicitComponentsEvent<'e> {
+    /// Dimension the block is in, as [`LevelHost::dimension`](crate::LevelHost::dimension) names
+    /// it. `None` where no level collects: an advancement or location predicate reads the
+    /// components.
+    pub dimension: Option<crate::DimensionKey>,
     /// Block position.
     pub pos: [i32; 3],
     /// Block state at the position.
@@ -240,7 +267,7 @@ pub struct CollectImplicitComponentsEvent<'e> {
     pub data: &'e crate::Compound,
 }
 impl<'e> CollectImplicitComponentsEvent<'e> {
-    /// Construct a collection context.
+    /// Construct a collection context outside a level; [`Self::in_dimension`] names one.
     pub fn new(
         pos: [i32; 3],
         state: crate::BlockState,
@@ -248,11 +275,17 @@ impl<'e> CollectImplicitComponentsEvent<'e> {
         data: &'e crate::Compound,
     ) -> Self {
         Self {
+            dimension: None,
             pos,
             state,
             block_entity_type,
             data,
         }
+    }
+    /// The same context for a block in `dimension`.
+    pub fn in_dimension(mut self, dimension: Option<crate::DimensionKey>) -> Self {
+        self.dimension = dimension;
+        self
     }
 }
 /// Ordered component changes produced by a collection callback.
@@ -260,28 +293,43 @@ impl<'e> CollectImplicitComponentsEvent<'e> {
 #[non_exhaustive]
 pub struct ImplicitComponentOutput {
     entries: Vec<(String, Option<crate::Tag>)>,
+    shared: SharedComponents,
 }
 impl ImplicitComponentOutput {
     /// Add a component value to the output.
     pub fn set(&mut self, id: &str, value: crate::Tag) {
         self.push(id, Some(value));
     }
+    /// Add a shared value to the output under its own component. The dropped or picked item holds
+    /// this very value, so a later [`SharedComponent::mutate`] through any handle or copy shows in
+    /// it. [`Self::set`] gives the item a value of its own instead.
+    pub fn set_shared(&mut self, shared: SharedComponent) {
+        if self.push(shared.id().as_str(), Some(shared.value())) {
+            self.shared.insert(shared);
+        }
+    }
     /// Add a component removal to the output.
     pub fn remove(&mut self, id: &str) {
         self.push(id, None);
     }
-    fn push(&mut self, id: &str, value: Option<crate::Tag>) {
+    fn push(&mut self, id: &str, value: Option<crate::Tag>) -> bool {
         if id == "minecraft:block_entity_data" || crate::Identifier::parse_namespaced(id).is_none()
         {
             log::warn!("implicit component output: invalid component id {id:?}; dropped");
-            return;
+            return false;
         }
+        self.shared.remove(id);
         self.entries.push((id.to_owned(), value));
+        true
     }
     /// Return the ordered component changes.
     pub fn entries(&self) -> &[(String, Option<crate::Tag>)] {
         &self.entries
     }
+}
+/// The shared values that the last change of each component set.
+pub fn output_shared_components(output: &ImplicitComponentOutput) -> &SharedComponents {
+    &output.shared
 }
 /// Callback that applies item components to block entity data.
 pub trait ApplyImplicitComponents: Send + Sync + 'static {
@@ -491,5 +539,74 @@ mod implicit_component_tests {
                 ("minecraft:custom_name".to_owned(), None),
             ]
         );
+    }
+
+    fn shared(ids: &[&str]) -> SharedComponents {
+        let mut stack = crate::ItemStack::of(crate::ItemKey(3));
+        let patch = ids.iter().map(|&id| (id.into(), crate::Tag::Int(1)));
+        stack.set_components(patch.collect()).unwrap();
+        crate::__private::shared_components(&stack).clone()
+    }
+
+    #[test]
+    fn input_lends_the_items_shared_values_and_counts_them_as_queried() {
+        crate::testing::with_shared_components(&["example:a"], || {
+            let held = shared(&["example:a", "example:b"]);
+            let defaults = crate::Compound::from([("example:c".into(), crate::Tag::Int(1))]);
+            let patch = crate::Compound::new();
+            let mut input = ImplicitComponentInput::new(&patch, Some(&defaults));
+            assert!(input.shared("example:a").is_none(), "no item gave it");
+            set_input_shared_components(&mut input, &held);
+            let taken = input.shared("example:a").unwrap();
+            assert!(taken.is_same(held.get("example:a").unwrap()));
+            assert!(input.shared("example:b").is_none(), "it did not opt in");
+            assert!(input.shared("example:c").is_none(), "a default");
+            assert_eq!(
+                input.into_consumed(),
+                ["example:a", "example:a", "example:b", "example:c"]
+            );
+        });
+    }
+
+    #[test]
+    fn output_keeps_a_shared_value_until_a_later_change_of_the_component() {
+        crate::testing::with_shared_components(&["example:a"], || {
+            let held = shared(&["example:a"]);
+            let handle = || held.get("example:a").unwrap().clone();
+            let entry = |value| ("example:a".to_owned(), value);
+            let mut output = ImplicitComponentOutput::default();
+            output.set("example:a", crate::Tag::Int(7));
+            output.set_shared(handle());
+            let given = output_shared_components(&output).get("example:a");
+            assert!(given.unwrap().is_same(&handle()));
+            assert_eq!(
+                output.entries(),
+                [
+                    entry(Some(crate::Tag::Int(7))),
+                    entry(Some(crate::Tag::Int(1)))
+                ]
+            );
+            output.set("example:a", crate::Tag::Int(1));
+            assert!(output_shared_components(&output).get("example:a").is_none());
+            output.set_shared(handle());
+            output.remove("example:a");
+            assert!(output_shared_components(&output).get("example:a").is_none());
+        });
+    }
+
+    #[test]
+    fn collection_names_the_dimension_only_where_a_level_collects() {
+        let data = crate::Compound::new();
+        let event = || {
+            CollectImplicitComponentsEvent::new(
+                [1, 2, 3],
+                crate::block::block_state::block_state_from_ordinal(crate::BlockKey(0), 0),
+                crate::BlockEntityTypeKey(0),
+                &data,
+            )
+        };
+        assert_eq!(event().dimension, None);
+        let nether = crate::DimensionKey(1);
+        assert_eq!(event().in_dimension(Some(nether)).dimension, Some(nether));
     }
 }

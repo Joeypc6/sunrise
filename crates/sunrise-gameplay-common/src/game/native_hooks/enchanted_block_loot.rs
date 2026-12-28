@@ -32,6 +32,7 @@ impl GameLevel<'_> {
                         self.items,
                         |key, entity, block| self.encode_live_block_entity(key, entity, block),
                         state,
+                        mod_api::LevelHost::dimension(self),
                     )
                 })
             })

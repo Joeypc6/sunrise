@@ -2359,9 +2359,13 @@ impl crate::game::ServerGame<'_> {
         if drops {
             // Capture the entity the admitted roll actually sees. Spill, on removal below, uses the stored slots rather than the serializer's output.
             if let Some(saved) = self.loot_block_entity(lp, pos, &name) {
-                self.common
-                    .pending
-                    .record_from(&lp.common.lv.world, pos, saved, state);
+                self.common.pending.record_from(
+                    &lp.common.lv.world,
+                    pos,
+                    saved,
+                    state,
+                    Some(lp.common.lv.dim().key()),
+                );
             }
             let dynamic = self.common.pending.dynamic(pos);
             // LootContextParams.EXPLOSION_RADIUS under DESTROY_WITH_DECAY: the tables' survives_explosion and explosion_decay draw from their random sequence.

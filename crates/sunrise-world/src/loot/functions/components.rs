@@ -12,6 +12,7 @@ use super::super::tree::{ComponentEdit, ListOp, NbtProvider};
 use super::super::visit::VisitStack;
 use super::super::{LootStackAccess, LootStackEditAccess};
 use crate::nbt_path::{NbtPath, merge_compound};
+use mod_api::__private::SharedComponents;
 use serde_json::Value;
 use sunrise_core::identifier::Identifier;
 use sunrise_core::nbt::{Compound, Tag};
@@ -350,6 +351,7 @@ fn copy_components<I: LootItems>(
     items: &I,
     facts: &LootFacts<'_>,
 ) -> Result<(), LootError> {
+    let mut shared = None;
     let available = match source {
         ContextArg::This
         | ContextArg::Attacker
@@ -365,7 +367,10 @@ fn copy_components<I: LootItems>(
             None => return Ok(()),
         },
         ContextArg::BlockEntity => match facts.block.and_then(|block| block.entity) {
-            Some(entity) => entity.components().map_or_else(Vec::new, component_entries),
+            Some(entity) => {
+                shared = entity.shared_components();
+                entity.components().map_or_else(Vec::new, component_entries)
+            }
             None => return Ok(()),
         },
         ContextArg::Container => return Ok(()),
@@ -378,12 +383,17 @@ fn copy_components<I: LootItems>(
         None => available.iter().collect(),
     };
     let edit = items.edit(stack);
+    let mut adopted = SharedComponents::new();
     for (id, value) in selected {
         let excluded = exclude.is_some_and(|list| list.iter().any(|name| name.as_str() == id));
         if !excluded {
             put_component(edit, id, Some(value.clone()));
+            if let Some(value) = shared.and_then(|shared| shared.get(id)) {
+                adopted.insert(value.clone());
+            }
         }
     }
+    edit.adopt_shared(&adopted);
     Ok(())
 }
 

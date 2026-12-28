@@ -12,7 +12,6 @@ use crate::game::server_side::level_loan::LevelLoanScope;
 use mod_api::{EntityId, EntityRef, Incarnation};
 use sunrise_core::geometry::Vec3;
 use sunrise_core::identifier::Identifier;
-use sunrise_core::nbt::{Compound, Tag};
 use sunrise_core::position::BlockPos;
 use sunrise_gameplay_common::game::container_loot_level::{
     OwnedEntityFacts, OwnedNbt, SliceDynamicDrops, state_block_facts,
@@ -39,25 +38,9 @@ struct ServerTableRoll<'r> {
     state: BlockStateId,
     tool: Option<&'r ItemStack>,
     roll: BlockLootRoll<'r>,
-    entity: Option<Compound>,
+    entity: Option<OwnedNbt>,
     this: Option<OwnedEntityFacts>,
     interacting: Option<&'r OwnedEntityFacts>,
-}
-
-fn entity_compound(source: Option<&sunrise_world::loot::copy::BlockSource>) -> Option<Compound> {
-    source.and_then(|source| match &source.nbt {
-        Tag::Compound(compound) => {
-            let mut compound = compound.clone();
-            if !source.components.is_empty() {
-                compound.insert(
-                    "components".into(),
-                    Tag::Compound(source.components.clone()),
-                );
-            }
-            Some(compound)
-        }
-        _ => None,
-    })
 }
 
 fn owned_facts(facts: LootEntityFacts<'_>, team: Option<&str>) -> OwnedEntityFacts {
@@ -113,13 +96,14 @@ pub(in crate::game::server_side) fn block_drops_of(
     let key = (pos.x, pos.y, pos.z);
     let at = [pos.x, pos.y, pos.z];
     let mut copied = Pending::default();
+    let dimension = mod_api::LevelHost::dimension(level);
     if let Some(block_entity) = level.world.block_entities.get(&key) {
         let name = &level.facts.get(state).name;
         let current = level.encode_live_block_entity(key, block_entity, name);
         let saved = live_full_metadata(level.world, key, block_entity, name, level.items, current);
-        copied.record_from(level.world, at, saved, state);
+        copied.record_from(level.world, at, saved, state, dimension);
     } else if let Some(tag) = saved_entity(level.world, at) {
-        copied.record_saved(at, &tag, state);
+        copied.record_saved(at, &tag, state, dimension);
     }
     let dynamic = copied.dynamic(at);
     let roll = sunrise_items::items::BlockLootRoll {
@@ -167,6 +151,7 @@ impl crate::game::ServerGame<'_> {
                             )
                         },
                         state,
+                        Some(lp.common.lv.dim().key()),
                     )
                 })
         });
@@ -185,7 +170,7 @@ impl crate::game::ServerGame<'_> {
             state,
             tool: Some(roll.held.unwrap_or(&empty)),
             roll,
-            entity: entity_compound(source.as_deref()),
+            entity: source.as_deref().and_then(OwnedNbt::of_block),
             this,
             interacting: None,
         };
@@ -228,17 +213,16 @@ impl crate::game::ServerGame<'_> {
                     return Some(Ok(Vec::new()));
                 };
                 let (reads, mut pool, mut effects, caps) = operands.split();
-                let nbt = entity.map(OwnedNbt);
                 let block = state_block_facts(
                     registry,
                     tags,
                     state,
-                    nbt.as_ref().map(|nbt| nbt as &dyn LootNbtRead),
+                    entity.as_ref().map(|nbt| nbt as &dyn LootNbtRead),
                 );
                 let set = [
                     (true, LootParam::Origin),
                     (block.is_some(), LootParam::BlockState),
-                    (nbt.is_some(), LootParam::BlockEntity),
+                    (entity.is_some(), LootParam::BlockEntity),
                     (this.is_some(), LootParam::ThisEntity),
                     (tool.is_some(), LootParam::Tool),
                     (roll.explosion.is_some(), LootParam::ExplosionRadius),
@@ -367,6 +351,7 @@ impl crate::game::ServerGame<'_> {
                         self.encode_live_block_entity(lp, key, entity, block, world_items!(self))
                     },
                     state,
+                    Some(lp.common.lv.dim().key()),
                 )
             });
         let request = ServerTableRoll {
@@ -375,7 +360,7 @@ impl crate::game::ServerGame<'_> {
             state,
             tool: held,
             roll: BlockLootRoll::default(),
-            entity: entity_compound(source.as_deref()),
+            entity: source.as_deref().and_then(OwnedNbt::of_block),
             this: None,
             interacting: interacting.as_ref(),
         };
@@ -647,6 +632,9 @@ use sunrise_gameplay_common::game::native_hooks::block_entity_save_additional::B
 #[cfg(test)]
 #[path = "loot_context_tests.rs"]
 mod loot_context_tests;
+#[cfg(test)]
+#[path = "shared_component_block_tests.rs"]
+mod shared_component_block_tests;
 
 #[cfg(test)]
 mod tests {

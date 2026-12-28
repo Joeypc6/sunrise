@@ -175,3 +175,52 @@ fn every_read_of_a_stack_sees_the_value_as_it_is_now() {
         assert_eq!(kinds.remove(&ItemResource::of(&stack)), Some(7));
     });
 }
+
+struct Craft;
+impl crate::LoopContext for Craft {
+    fn is_in_tag(&self, _: ItemKey, _: crate::TagKey<ItemKey>) -> Option<bool> {
+        None
+    }
+    fn items_in_tag(&self, _: crate::TagKey<ItemKey>) -> Option<&[ItemKey]> {
+        None
+    }
+    fn side(&self) -> crate::LoopSide {
+        crate::LoopSide::Server
+    }
+    fn registry(&self, _: &str) -> Option<&[String]> {
+        None
+    }
+    fn setting(&self, _: &str, _: &str) -> Option<&str> {
+        None
+    }
+    fn mods(&self) -> &crate::LoadedMods {
+        unreachable!("not used by this fixture")
+    }
+    fn mod_recipe_property_contains(&self, _: &str, _: ItemKey) -> bool {
+        false
+    }
+}
+impl CraftingRemainders for Craft {
+    fn default_remainder(&self, _: u32) -> Option<ItemStack> {
+        None
+    }
+}
+
+#[test]
+fn a_craft_changes_the_value_as_a_server_host_does() {
+    with_shared_components(&["test:charge"], || {
+        let stack = charged(4);
+        let copy = stack.clone();
+        let shared = stack.shared(&CHARGE).unwrap();
+        shared
+            .mutate_in_craft(&Craft, &CHARGE, |charge| *charge -= 1)
+            .unwrap();
+        assert_eq!(copy.get(&CHARGE), Some(3));
+        assert_eq!(
+            shared.mutate_in_craft(&Craft, &PLAIN, |_| panic!("no value")),
+            Err(StackError::InvalidComponent {
+                id: ComponentId::new("test:charge").unwrap()
+            })
+        );
+    });
+}

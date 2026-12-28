@@ -2,6 +2,7 @@ use crate::game::global_loot_modifiers::root_caps;
 use crate::game::location_world::LevelLocation;
 use crate::game::native_hooks::EntityRef;
 use crate::game::native_hooks::fire::EnchantedBlockLootCall;
+use mod_api::__private::SharedComponents;
 use std::sync::{Mutex, OnceLock};
 use sunrise_core::biome::BiomeZoom;
 use sunrise_core::equipment_slot::EquipmentSlot;
@@ -73,11 +74,46 @@ pub fn mixed_state_dropped(entity: &BlockEntity) -> bool {
 }
 
 /// A block entity's or a storage compound's NBT as a loot roll reads it.
-pub struct OwnedNbt(pub Compound);
+pub struct OwnedNbt {
+    compound: Compound,
+    shared: SharedComponents,
+}
+
+impl From<Compound> for OwnedNbt {
+    fn from(compound: Compound) -> Self {
+        Self {
+            compound,
+            shared: SharedComponents::new(),
+        }
+    }
+}
+
+impl OwnedNbt {
+    /// The block entity a block's drops are rolled with: its saved data with `collectComponents`.
+    pub fn of_block(source: &BlockSource) -> Option<Self> {
+        let Tag::Compound(compound) = &source.nbt else {
+            return None;
+        };
+        let mut compound = compound.clone();
+        if !source.components.is_empty() {
+            compound.insert(
+                "components".into(),
+                Tag::Compound(source.components.clone()),
+            );
+        }
+        Some(Self {
+            compound,
+            shared: source.shared.clone(),
+        })
+    }
+}
 
 impl LootNbtRead for OwnedNbt {
     fn compound(&self) -> &Compound {
-        &self.0
+        &self.compound
+    }
+    fn shared_components(&self) -> Option<&SharedComponents> {
+        Some(&self.shared)
     }
 }
 
@@ -258,7 +294,7 @@ impl LootStorageSource for WorldLootSources<'_> {
                             return None;
                         };
                         let id = Identifier::parse(&format!("{namespace}:{name}")).ok()?;
-                        Some((id, OwnedNbt(compound.clone())))
+                        Some((id, compound.clone().into()))
                     })
                 })
                 .collect()
@@ -753,10 +789,7 @@ impl super::GameLevel<'_> {
         else {
             return Ok(Vec::new());
         };
-        let entity_nbt = source.and_then(|source| match &source.nbt {
-            Tag::Compound(compound) => Some(OwnedNbt(compound.clone())),
-            _ => None,
-        });
+        let entity_nbt = source.and_then(OwnedNbt::of_block);
         let block = state_block_facts(
             registry,
             tags,
