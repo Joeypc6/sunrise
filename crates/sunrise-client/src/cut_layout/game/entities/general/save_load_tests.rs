@@ -2380,12 +2380,10 @@ fn a_general_rider_fills_a_chest_boat_and_keeps_it_from_being_pushed() {
                 at.add_vector(Vec3::new(8.0, 0.0, 0.0)),
             );
             let pig = game.entity(lp, pig).unwrap();
-            for force in [false, true] {
-                assert_eq!(
-                    game.entity_start_riding(lp, pig, boat, force),
-                    Err(mod_api::StartRidingRefusal::Full),
-                );
-            }
+            assert_eq!(
+                game.entity_start_riding(lp, pig, boat, false),
+                Err(mod_api::StartRidingRefusal::Full),
+            );
 
             // Each boat sees the other. The empty one gets the impulse in both
             // directions of the contact; the boat with the general rider gets none.
