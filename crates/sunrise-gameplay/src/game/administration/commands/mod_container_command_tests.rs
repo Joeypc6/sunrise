@@ -9,12 +9,12 @@ use crate::game::server_side::commands_server::clone_writes_tests::run;
 use crate::game::server_side::native_menus::tests::watched_guest;
 use crate::game::server_side::players::ServerPlayers;
 use mod_api::{
-    AnalogOutputEvent, Block, BlockEntityPart, BlockPart, BlocksEvent, ContentsChangedEvent,
-    HasAnalogOutputEvent, Hooks, ITEMS, LevelHost, LevelRandomHost, MenuPart, MenuSlotChangedEvent,
-    ModContainer, ModEntry, Mods, PreRemoveSideEffectsEvent, Registrar, RegistrationContext,
-    STORAGE, ServerHost,
+    AnalogOutputEvent, Block, BlockEntityPart, BlockEntityTypeAddBlocksEvent, BlockEntityTypeKey,
+    BlockKey, BlockPart, BlocksEvent, ContentsChangedEvent, HasAnalogOutputEvent, Hooks, ITEMS,
+    LevelHost, LevelRandomHost, MenuPart, MenuSlotChangedEvent, ModContainer, ModEntry, Mods,
+    PreRemoveSideEffectsEvent, Registrar, RegistrationContext, STORAGE, ServerHost,
 };
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use sunrise_core::nbt::Tag;
 use sunrise_core::position::{BlockPos, ChunkPos};
 use sunrise_core::ticks::{TickArea, TickTypeId};
@@ -34,6 +34,9 @@ type Game<'a> = crate::game::ServerGame<'a>;
 const PLAIN: &str = "containerflags:plain";
 const SILENT: &str = "containerflags:silent";
 const HANDLER: &str = "containerflags:handler";
+/// A block on the vanilla crafter's template, with the crafter's own block entity.
+const CRAFTER: &str = "containerflags:crafter";
+static CRAFTER_KEYS: OnceLock<(BlockEntityTypeKey, BlockKey)> = OnceLock::new();
 const MENU: &str = "containerflags:menu";
 const TABLE: &str = "minecraft:chests/simple_dungeon";
 const COBBLESTONE: &str =
@@ -87,6 +90,11 @@ impl Hooks for Machines {
             let block = r.block_key(block);
             r.block_container(&block, container);
         }
+        let keys = (
+            r.block_entity_type_key("minecraft:crafter"),
+            r.block_key(CRAFTER),
+        );
+        assert_eq!(*CRAFTER_KEYS.get_or_init(|| keys), keys);
     }
     fn blocks(&self, _: &RegistrationContext, event: &mut BlocksEvent<'_>) {
         for block in [PLAIN, SILENT, HANDLER] {
@@ -94,6 +102,17 @@ impl Hooks for Machines {
                 .register(Block::new(block, "minecraft:stone").with_item(false))
                 .unwrap();
         }
+        event
+            .register(Block::new(CRAFTER, "minecraft:crafter").with_item(false))
+            .unwrap();
+    }
+    fn block_entity_type_add_blocks(
+        &self,
+        _: &RegistrationContext,
+        event: &mut BlockEntityTypeAddBlocksEvent<'_>,
+    ) {
+        let &(kind, block) = CRAFTER_KEYS.get().unwrap();
+        event.modify(kind, &[block]);
     }
 }
 #[mod_api::sunrise_part]
@@ -602,6 +621,96 @@ fn handler_only_slots_never_roll_loot() {
             assert!(!game.block_loot_pending(lp, key), "{block}: the table goes");
         }
     });
+}
+
+/// `StructureTemplate.placeInWorld` puts the placement random's next long into the data of every
+/// `RandomizableContainer` it places, in template order: a mod's container and a vanilla one take
+/// the draws after each other, with a table or without, and any other block entity takes none.
+#[test]
+#[ignore = "daily"]
+fn a_placed_template_draws_a_loot_seed_per_container() {
+    with_machines(
+        "a_placed_template_draws_a_loot_seed_per_container",
+        |game, lp| {
+            game.install_live_features();
+            // `RandomSource.create(7L)`'s first two `nextLong()`s in Java 26.3.
+            const DRAWS: [i64; 2] = [-4967725919621401576, -4627004027837150407];
+            let table = Tag::String(TABLE.into());
+            let saved = format!("{{LootTable:\"{TABLE}\",LootTableSeed:42L}}");
+            let waits = |draw: usize| table_waits(&table, Some(&Tag::Long(DRAWS[draw])));
+            for (z, (name, row)) in (1..).step_by(4).zip([
+                (
+                    "containerflags:tables",
+                    [
+                        (HANDLER, saved.as_str(), None),
+                        (PLAIN, saved.as_str(), Some(waits(0))),
+                        ("minecraft:chest", saved.as_str(), Some(waits(1))),
+                    ],
+                ),
+                (
+                    "containerflags:no_table",
+                    [
+                        ("minecraft:furnace", "", None),
+                        (SILENT, "", Some(String::new())),
+                        ("minecraft:chest", saved.as_str(), Some(waits(1))),
+                    ],
+                ),
+                (
+                    "containerflags:mod_crafter",
+                    [
+                        (HANDLER, "", None),
+                        (CRAFTER, "", Some(String::new())),
+                        ("minecraft:chest", saved.as_str(), Some(waits(1))),
+                    ],
+                ),
+                (
+                    "containerflags:vanilla",
+                    [
+                        ("minecraft:furnace", "", None),
+                        ("minecraft:crafter", "", Some(String::new())),
+                        ("minecraft:chest", saved.as_str(), Some(waits(1))),
+                    ],
+                ),
+            ]) {
+                let placed = z + 2;
+                for (x, (block, data, _)) in (2..).zip(&row) {
+                    ok(game, lp, &format!("setblock {x} 64 {z} {block}{data}"));
+                }
+                assert!(game.save_structure_area(
+                    lp,
+                    name,
+                    [2, 64, z],
+                    [3, 1, 1],
+                    true,
+                    "",
+                    false,
+                    false
+                ));
+                ok(
+                    game,
+                    lp,
+                    &format!("place template {name} 2 64 {placed} none none 1.0 7"),
+                );
+                for (x, (block, _, expected)) in (2..).zip(&row) {
+                    match expected {
+                        Some(expected) => {
+                            assert_eq!(&held(lp, (x, 64, placed)), expected, "{name}: {block}");
+                        }
+                        None => {
+                            let read = format!("data get block {x} 64 {placed}");
+                            let (_, said) = run(game, lp, &read);
+                            for draw in DRAWS {
+                                assert!(
+                                    !said.as_ref().unwrap().contains(&draw.to_string()),
+                                    "{name}: {block}: {said:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    );
 }
 
 /// Saves the level, drops the chunk and loads it back from its region file.

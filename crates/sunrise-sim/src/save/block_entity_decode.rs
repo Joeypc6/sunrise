@@ -336,6 +336,21 @@ pub fn randomizable_container(e: &crate::containers::BlockEntity, block: &str) -
     }
 }
 
+/// Whether the block entity a mod block makes is a `RandomizableContainer`: its declared type's
+/// (see [`randomizable_container`]), else the one of its vanilla template, where a crafter and a
+/// decorated pot count too although no table waits beside theirs here.
+pub fn mod_block_randomizable(block: &str) -> bool {
+    use crate::containers::{BlockEntity, stock_factory};
+    if crate::block_entity_types::type_for(block).is_some() {
+        return mod_randomizable(block);
+    }
+    match BlockEntity::for_block(block) {
+        Some(BlockEntity::Crafter(_)) => true,
+        Some(entity) => randomizable_container(&entity, block),
+        None => stock_factory(block) == Some("minecraft:decorated_pot"),
+    }
+}
+
 /// `RandomizableContainerBlockEntity.loadAdditional` for a container with a valid
 /// `LootTable` (`tryLoadLootTable`): the inventory starts empty and `Items` is not read. The
 /// table and seed leave the payload too, to wait beside the block entity. None without a
