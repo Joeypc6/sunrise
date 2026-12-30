@@ -79,7 +79,11 @@ fn entity_load_additional(&self, _host: &dyn Host, event: &mut EntityLoadAdditio
 - `event.tag` holds only the mod's own top-level fields. On a save it starts as the fields the
   entity was last loaded with, so remove a field that no longer applies. A name the game writes
   itself (`Pos`, `Motion`, `Item`, `Owner`, `Tags`, `Passengers`, `data`, any `sunrise:` key) is
-  not in it and is dropped when added.
+  not in it and is dropped when added. Beside the fields of every entity, a thrown type has its
+  `Item` taken and an arrow type `item`, `weapon`, `damage`, `pickup`, `life`, `shake`, `crit`,
+  `inGround`, `inBlockState`, `PierceLevel` and `SoundEvent`; both have `Owner`, `LeftOwner`,
+  `HasBeenShot` and `can_break` taken. A name only another vanilla type saves (an arrow's `Color`,
+  `Target` or `power`) is free.
 - They run for chunk saves and loads, `/data get` and `/data merge entity`, `/summon`, spawners,
   structures and clones, and for an entity saved inside its vehicle. `/data` does not read general
   entities (`declare_general_entity`), with or without these hooks.

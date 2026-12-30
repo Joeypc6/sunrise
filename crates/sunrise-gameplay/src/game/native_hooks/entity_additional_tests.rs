@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sunrise_core::nbt::{Compound, Limits, Tag, write_network};
+use sunrise_core::nbt::{Compound, Limits, Tag, parse_snbt, write_network};
 use sunrise_core::position::ChunkPos;
 use sunrise_gameplay_common::game::SideGame as _;
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
@@ -23,6 +23,32 @@ use sunrise_gameplay_common::game::test_fixtures::tempfile;
 use sunrise_gameplay_common::game::{Dim, commands_common::Target};
 
 const CHARGED: &[&str] = &["ruby:bolt", "ruby:robot"];
+const DART: &str = "@e[type=ruby:dart,limit=1]";
+/// Fields only other vanilla projectiles save, so an arrow type may use the names.
+const FREE_NAMES: &str = "Color:1,Target:\"north\",Duration:2,Steps:3,power:4,Item:5,Dir:6,\
+     ExplosionPower:7,ShotFromCrossbow:8,dangerous:9,acceleration_power:10,potion:11";
+/// `Projectile.addAdditionalSaveData` and `AbstractArrow.addAdditionalSaveData`, and the `Entity`
+/// field no family list names.
+const ENGINE_ARROW_FIELDS: [&str; 16] = [
+    "Owner",
+    "LeftOwner",
+    "HasBeenShot",
+    "can_break",
+    "life",
+    "inBlockState",
+    "shake",
+    "inGround",
+    "pickup",
+    "damage",
+    "crit",
+    "PierceLevel",
+    "SoundEvent",
+    "item",
+    "weapon",
+    "invulnerable_time",
+];
+/// What a listener writes over a field of the game's: no save may hold it.
+const REFUSED: i32 = 7777;
 /// What a general entity's record must carry whatever else it says.
 const GENERAL: &str = "Motion:[0d,0d,0d],UUID:[I;1,2,3";
 const BOLT: &str = "@e[type=ruby:bolt,limit=1]";
@@ -70,6 +96,8 @@ struct Charges {
     live: Mutex<HashMap<EntityRef, i32>>,
     loads: Mutex<Vec<(EntityRef, Option<i32>)>>,
     saves: Mutex<Vec<EntityRef>>,
+    /// The arrow's fields: what its last load gave, and what its next save writes.
+    arrow: Mutex<Compound>,
 }
 
 impl Charges {
@@ -126,7 +154,23 @@ impl EntityPart for Charged {
     }
 }
 
-/// The `ruby` mod, its part on the entity types listed.
+/// Keeps every field an arrow is loaded with, and tries to replace each one the game saves.
+struct Fletched(Arc<Charges>);
+#[mod_api::sunrise_part]
+impl EntityPart for Fletched {
+    fn entity_save_additional(&self, _: &dyn Host, event: &mut EntitySaveAdditionalEvent<'_>) {
+        for name in ENGINE_ARROW_FIELDS {
+            assert!(event.tag.get_str(name).is_none(), "{name}");
+            event.tag.insert(name.into(), Tag::Int(REFUSED));
+        }
+        event.tag.extend(self.0.arrow.lock().unwrap().clone());
+    }
+    fn entity_load_additional(&self, _: &dyn Host, event: &mut EntityLoadAdditionalEvent<'_>) {
+        *self.0.arrow.lock().unwrap() = event.tag.clone();
+    }
+}
+
+/// The `ruby` mod, its part on the entity types listed and [`Fletched`] on its arrow.
 struct Ruby(Arc<Charges>, &'static [&'static str]);
 #[mod_api::__subscriptions]
 impl Hooks for Ruby {
@@ -153,6 +197,7 @@ impl Hooks for Ruby {
         for kind in self.1 {
             r.entity_part(kind, Charged(self.0.clone()));
         }
+        r.entity_part("ruby:dart", Fletched(self.0.clone()));
     }
 }
 
@@ -166,12 +211,13 @@ fn ran_alone(test: &str) -> bool {
     )
 }
 
-/// Runs `test` with the `ruby` mod: thrown `bolt`, general `robot` and `crate`, the part on
-/// those `charged`.
+/// Runs `test` with the `ruby` mod: thrown `bolt`, arrow `dart`, general `robot` and `crate`, the
+/// part on those `charged`.
 fn with_ruby(charged: &'static [&'static str], test: impl FnOnce(PathBuf, Arc<Charges>)) {
     let dir = tempfile::tempdir().unwrap();
     let thrown = r#"{"template":"minecraft:snowball","item":"ruby:gem","damage":2}"#;
-    let root = ruby_types_root(dir.path(), &[("bolt", thrown)]);
+    let arrow = r#"{"template":"minecraft:arrow","item":"ruby:shaft","base_damage":3.5}"#;
+    let root = ruby_types_root(dir.path(), &[("bolt", thrown), ("dart", arrow)]);
     let charges = Arc::new(Charges::default());
     mod_platform::__private::initialize().expect("the mod API runtime");
     let _phase = mod_platform::__private::RegistrationGuard::open();
@@ -359,6 +405,71 @@ fn a_saved_vehicle_keeps_its_riders_field() {
         let (new, charge) = charges.only();
         assert_eq!(charge, 9);
         assert_ne!(new, old);
+    });
+}
+
+/// An arrow type keeps every field its superclasses do not save, whatever another projectile
+/// saves under that name, and none of theirs.
+#[test]
+#[ignore = "daily"]
+fn an_arrow_keeps_fields_only_other_projectiles_save() {
+    if ran_alone("an_arrow_keeps_fields_only_other_projectiles_save") {
+        return;
+    }
+    in_level(&[], |game, lp, charges| {
+        fixture_resident_column(&mut lp.common.lv.world, (0, 0));
+        let Tag::Compound(free) = parse_snbt(&format!("{{{FREE_NAMES}}}")).unwrap().0 else {
+            panic!("a compound");
+        };
+        assert!(run(
+            game,
+            lp,
+            &format!(
+                "summon ruby:dart 8.5 90 8.5 {{{FREE_NAMES},life:5s,shake:1b,pickup:1b,damage:6d,\
+                 crit:1b,PierceLevel:2b,LeftOwner:1b,HasBeenShot:1b,Owner:[I;1,2,3,4],\
+                 inBlockState:\"minecraft:stone\",item:{{id:\"ruby:shaft\",count:1}},\
+                 weapon:{{id:\"minecraft:bow\",count:1}},invulnerable_time:12,\
+                 can_break:{{blocks:\"minecraft:stone\"}},inGround:0b,\
+                 SoundEvent:\"minecraft:entity.arrow.hit\"}}"
+            )
+        ));
+        assert_eq!(*charges.arrow.lock().unwrap(), free, "/summon");
+        // The live value the part saves, not the one summoned.
+        let steps = Tag::Int(30);
+        charges
+            .arrow
+            .lock()
+            .unwrap()
+            .insert("Steps".into(), steps.clone());
+        assert!(run(game, lp, &format!("data get entity {DART} Color")));
+        assert!(has(
+            game,
+            lp,
+            DART,
+            &format!("{{{}}}", FREE_NAMES.replace("Steps:3", "Steps:30"))
+        ));
+        assert!(has(
+            game,
+            lp,
+            DART,
+            "{damage:6d,PierceLevel:2b,crit:1b,Owner:[I;1,2,3,4],invulnerable_time:12}"
+        ));
+
+        let mut chunks = game.entity_chunks(lp, &HashSet::from([(0, 0)]), true);
+        let (_, mut records) = chunks.pop().unwrap();
+        assert_eq!(records.len(), 1);
+        let record = records.remove(0);
+        for name in ENGINE_ARROW_FIELDS {
+            let saved = record.get(name);
+            assert!(saved.is_some(), "{name} is the game's to save");
+            assert_ne!(saved, Some(&Tag::Int(REFUSED)), "{name}");
+        }
+        charges.arrow.lock().unwrap().clear();
+        game.load_listed(lp, "ruby:dart", None, None, record)
+            .unwrap();
+        let mut reloaded = free;
+        reloaded.insert("Steps".into(), steps);
+        assert_eq!(*charges.arrow.lock().unwrap(), reloaded, "chunk reload");
     });
 }
 

@@ -5,11 +5,33 @@ use mod_api::{EntityRef, EntityTypeKey, HookId, Incarnation};
 use sunrise_core::nbt::{Compound, JavaString, Tag};
 use sunrise_gameplay_common::game::native_entity_refs_common::{store_family, store_kind_id};
 use sunrise_gameplay_common::game::native_hooks::block_entity_save_additional::is_storable;
-use sunrise_sim::projectiles::is_declared_thrown_id;
+use sunrise_sim::projectiles::{is_declared_arrow_id, is_declared_thrown_id};
 use sunrise_sim::store::{codec::BASE_KNOWN_KEYS, family::Family, key::EntityKey};
 
 /// What `ThrowableItemProjectile` and `Projectile` save beside the `Entity` fields.
-const THROWN_FIELDS: &[&str] = &["Owner", "LeftOwner", "HasBeenShot", "Item"];
+const THROWN_FIELDS: &[&str] = &["Owner", "LeftOwner", "HasBeenShot", "can_break", "Item"];
+
+/// What `AbstractArrow` and `Projectile` save beside the `Entity` fields.
+const ARROW_FIELDS: &[&str] = &[
+    "Owner",
+    "LeftOwner",
+    "HasBeenShot",
+    "can_break",
+    "life",
+    "inBlockState",
+    "shake",
+    "inGround",
+    "pickup",
+    "damage",
+    "crit",
+    "PierceLevel",
+    "SoundEvent",
+    "item",
+    "weapon",
+];
+
+/// An `Entity` field [`BASE_KNOWN_KEYS`] leaves to the families.
+const INVULNERABLE_TIME: &str = "invulnerable_time";
 
 /// The id of the mod entity type `kind` and the fields its family saves itself, when a part of
 /// that type implements `hook`; none for every vanilla type and for mod mobs.
@@ -24,9 +46,7 @@ pub(super) fn hears(
     let engine = match store_family(kind)? {
         Family::General => family_known_keys(kind),
         Family::Projectile if is_declared_thrown_id(id) => THROWN_FIELDS,
-        Family::Projectile if sunrise_sim::projectiles::is_declared_arrow_id(id) => {
-            family_known_keys(kind)
-        }
+        Family::Projectile if is_declared_arrow_id(id) => ARROW_FIELDS,
         _ => return None,
     };
     let name = match hook {
@@ -41,6 +61,7 @@ pub(super) fn hears(
 pub(super) fn own_field(name: &JavaString, engine: &[&str]) -> bool {
     name.to_string().ok().is_none_or(|name| {
         !name.starts_with("sunrise:")
+            && name != INVULNERABLE_TIME
             && !BASE_KNOWN_KEYS.contains(&name.as_str())
             && !engine.contains(&name.as_str())
     })
