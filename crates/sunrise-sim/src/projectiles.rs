@@ -617,8 +617,9 @@ pub struct Projectile {
     /// `Entity.DATA_SHARED_FLAGS_ID`'s fire bit, set by the server's base tick.
     pub synced_fire: bool,
     /// `Fireball.DATA_ITEM_STACK`: the item a fireball is drawn as, a fire
-    /// charge until [`Projectile::set_item`] gives it another. None for the
-    /// kinds that are no `Fireball` (a wither skull, a wind charge).
+    /// charge until [`Projectile::set_item`] gives it another, and an empty
+    /// stack once a packet synced one. None for the kinds that are no
+    /// `Fireball` (a wither skull, a wind charge).
     pub item: Option<crate::items::ItemStack>,
     /// `ThrowableItemProjectile.DATA_ITEM_STACK` for non-potion throwables (count 1).
     pub thrown_item: Option<Box<crate::items::ItemStack>>,
@@ -1561,12 +1562,12 @@ impl Projectile {
     /// `ItemSupplier.getItem`: the one item it holds, with its components; none for a kind that is no
     /// supplier and for an explicit empty stack.
     pub fn supplied_item(&self) -> Option<crate::items::ItemStack> {
+        if self.synced_item_is_empty() {
+            return None;
+        }
         if self.kind.is_item_fireball() {
             let default = || crate::items::ItemStack::new("minecraft:fire_charge", 1);
             return Some(self.item.clone().unwrap_or_else(default));
-        }
-        if self.thrown_item_is_empty() {
-            return None;
         }
         self.thrown_item_stack()
     }
@@ -1607,10 +1608,11 @@ impl Projectile {
         }
         self.set_thrown_item(Some(stack));
     }
-    /// Whether the server gave this throwable an explicit empty stack, which draws nothing.
-    fn thrown_item_is_empty(&self) -> bool {
+    /// Whether the server gave this throwable or fireball an explicit empty stack, which draws nothing.
+    fn synced_item_is_empty(&self) -> bool {
         let held = match &self.kind {
             ProjectileKind::Potion(stack, _) => Some(&**stack),
+            kind if kind.is_item_fireball() => self.item.as_ref(),
             _ => self.thrown_item.as_deref(),
         };
         held.is_some_and(|stack| stack.count == 0 || &*stack.item == "minecraft:air")
@@ -1638,6 +1640,15 @@ impl Projectile {
         };
         stack.count = 1;
         self.item = Some(stack);
+    }
+    /// Applies a wire `Fireball.DATA_ITEM_STACK`: `SynchedEntityData.assignValues` stores the stack
+    /// without `setItem`, so an empty one stays empty.
+    pub fn set_item_wire(&mut self, stack: crate::items::ItemStack) {
+        if self.kind.is_item_fireball() && (stack.count == 0 || &*stack.item == "minecraft:air") {
+            self.item = Some(crate::items::ItemStack::new("minecraft:air", 0));
+            return;
+        }
+        self.set_item(stack);
     }
     /// Faces the projectile along its velocity, as `Projectile.shoot` ends.
     pub fn update_rotation(&mut self, v: Vec3) {
@@ -2652,7 +2663,7 @@ impl Projectile {
     }
     /// Item model stack for a thrown potion, custom throwable, or mod thrown type (`ThrownItemRenderer`).
     pub fn drawn_item(&self) -> Option<crate::items::ItemStack> {
-        if self.thrown_item_is_empty() {
+        if self.synced_item_is_empty() {
             return None;
         }
         if let Some(stack) = self.custom_thrown_item() {
@@ -2670,7 +2681,7 @@ impl Projectile {
     }
     /// The item sprite drawn for thrown projectiles (ThrownItemRenderer).
     pub fn item_sprite(&self) -> Option<&'static str> {
-        if self.thrown_item_is_empty() {
+        if self.synced_item_is_empty() {
             return None;
         }
         Some(match &self.kind {

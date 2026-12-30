@@ -2,9 +2,7 @@
 use crate::game::client_side::mods_client::{
     register_entity_renderers, register_render_state_modifiers,
 };
-use crate::game::native_entity_refs::tests::{
-    fixture_root, run_fresh_cases, with_game_role_client,
-};
+use crate::game::native_entity_refs::tests::{run_fresh_cases, with_game_role_client};
 use crate::game::{ClientGame, ClientTurn};
 use mod_api::{
     BlockEntityDrawContext, ClientHost, EntityRef, EntityRenderPayload, EntityRenderState,
@@ -223,8 +221,8 @@ fn with_watcher(
         ..Default::default()
     };
     sources.select(home.path(), &Default::default());
-    let root =
-        sunrise_gameplay_common::game::mods::content_root(&fixture_root(), &sources).unwrap();
+    let resources = crate::prepared_test_root::prepared_root(&[]);
+    let root = sunrise_gameplay_common::game::mods::content_root(&resources, &sources).unwrap();
     let prepared = root.prepared().to_owned();
     let recorder = Arc::new(Recorder::default());
     let mods = vec![ModEntry::new("ruby", Box::new(Watcher(recorder.clone())))].into();
@@ -319,10 +317,9 @@ fn a_flying_items_new_components_are_read_on_the_next_frame() {
             }
             assert_frame(game, lp, recorder, &held, "a stick");
 
-            // An empty stack is no item; a fireball puts its own back (`Fireball.setItem`).
-            let fire =
-                |id: &i32| (own[id] == "minecraft:fire_charge").then(|| ItemStack::new(own[id], 1));
-            let held: BTreeMap<_, _> = own.keys().map(|id| (*id, fire(id))).collect();
+            // An empty stack is no item, a fireball's too: a packet does not call `Fireball.setItem`,
+            // which would put its fire charge back.
+            let held: BTreeMap<_, _> = own.keys().map(|id| (*id, None)).collect();
             for id in own.keys() {
                 sync(game, lp, *id, None);
             }
@@ -339,7 +336,7 @@ fn colours(draw: impl FnOnce(&mut Vec<Vertex>)) -> Vec<u32> {
 }
 
 /// A potion's tint follows its contents in flight, in the game's drawing and in that of a mod
-/// renderer that draws `thrown_item()`; an empty stack draws nothing.
+/// renderer that draws `thrown_item()`; an empty stack draws nothing, for a fireball too.
 #[test]
 #[ignore = "daily"]
 fn a_flying_potions_new_contents_are_drawn_on_the_next_frame() {
@@ -378,6 +375,20 @@ fn a_flying_potions_new_contents_are_drawn_on_the_next_frame() {
                 }
                 assert_eq!(of_the_game(None), [Vec::<u32>::new(), Vec::new()], "{kind}");
                 assert_eq!(of_the_game(potion("minecraft:healing")), healing, "{kind}");
+                lp.common.lv.bodies.clear();
+            }
+
+            for (id, kind) in [(24, SMALL_FIREBALL), (25, "minecraft:fireball")] {
+                super::native_render_pair_tests::spawn_entity(game, lp, kind, id, AT, 0);
+                let own = colours(|out| game.mob_geometry(lp, CAMERA, 1.0, out));
+                assert!(!own.is_empty(), "{kind}");
+                let mut sent = |stack| {
+                    sync(game, lp, id, stack);
+                    colours(|out| game.mob_geometry(lp, CAMERA, 1.0, out))
+                };
+                assert!(sent(None).is_empty(), "{kind}");
+                let charge = ItemStack::new("minecraft:fire_charge", 1);
+                assert_eq!(sent(Some(charge)), own, "{kind}");
                 lp.common.lv.bodies.clear();
             }
         },

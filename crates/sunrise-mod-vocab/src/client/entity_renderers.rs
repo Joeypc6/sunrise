@@ -153,7 +153,7 @@ impl EntityRenderState {
     /// extracts): a snowball, egg, ender pearl, experience bottle, splash or lingering potion,
     /// small or large fireball, or a content mod's thrown type. Its count is 1 and it has every
     /// component the server synced, as of this frame. None for any other entity, and while the
-    /// synced stack is empty; a fireball sent an empty stack holds its fire charge again.
+    /// synced stack is empty. An eye of ender has no render state for mods yet, so no item either.
     pub fn thrown_item(&self) -> Option<&crate::ItemStack> {
         match &self.payload {
             EntityRenderPayload::ThrownItem { item } => item.as_ref(),

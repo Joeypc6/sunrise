@@ -203,7 +203,7 @@ pub fn remote_projectile_item(
         if p.kind.is_throwable_item() {
             p.set_thrown_item_wire(stack);
         } else {
-            p.set_item(stack);
+            p.set_item_wire(stack);
         }
     }
 }

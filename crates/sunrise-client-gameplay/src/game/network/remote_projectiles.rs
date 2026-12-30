@@ -2022,17 +2022,26 @@ pub(in crate::game) mod tests {
             Some(("minecraft:diamond", 1)),
             "one of it, as `setItem` keeps"
         );
-        // The default fire charge goes back when the server sends an empty stack.
-        remote_projectile_item(&mut column, key(13), ItemStack::new("minecraft:air", 1));
-        assert_eq!(
-            column
-                .get(key(13))
-                .unwrap()
-                .item
-                .as_ref()
-                .map(|i| (&*i.item, i.count)),
-            Some(("minecraft:fire_charge", 1))
-        );
+        // A packet stores the stack without `Fireball.setItem`, so an empty one stays empty and
+        // draws nothing: only `setItem` puts the default fire charge back.
+        for id in [12, 13] {
+            for empty in [
+                ItemStack::new("minecraft:air", 1),
+                ItemStack::new("minecraft:diamond", 0),
+            ] {
+                remote_projectile_item(&mut column, key(id), empty);
+                let shot = column.get(key(id)).unwrap();
+                assert_eq!(shot.supplied_item(), None);
+                assert_eq!(shot.item_sprite(), None);
+            }
+            let charge = ItemStack::new("minecraft:fire_charge", 1);
+            remote_projectile_item(&mut column, key(id), charge.clone());
+            assert_eq!(
+                column.get(key(id)).unwrap().supplied_item(),
+                Some(charge),
+                "the next stack is drawn again"
+            );
+        }
         // A snowball is no `Fireball`, but a `ThrowableItemProjectile` with its own item (#6916).
         remote_projectile_item(&mut column, key(14), ItemStack::new("minecraft:diamond", 4));
         assert_eq!(column.get(key(14)).unwrap().item, None);
