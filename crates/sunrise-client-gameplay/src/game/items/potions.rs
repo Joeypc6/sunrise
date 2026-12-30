@@ -95,6 +95,7 @@ impl crate::game::ClientGame<'_> {
                     .live_pose(key)
                     .map_or(position, |pose| pose.old_pos);
                 Some(ThrownPotionView {
+                    key,
                     id: base.id.get(),
                     age: p.age,
                     previous,
@@ -142,7 +143,7 @@ impl crate::game::ClientGame<'_> {
             let p = previous.lerp(position, alpha);
             self.run_stock_render_state_modifiers(lp, t.entity_type, t.id, || {
                 let partial = alpha as f32;
-                super::native_render_state_modifiers::basic_entity_render_state(
+                let mut entity = super::native_render_state_modifiers::basic_entity_render_state(
                     t.id,
                     partial,
                     t.age as f32 + partial,
@@ -152,7 +153,11 @@ impl crate::game::ClientGame<'_> {
                     [0.25, 0.25],
                     0.25 * 0.85,
                     camera,
-                )
+                );
+                if let Some(shot) = lp.common.lv.bodies.projectiles.get(t.key) {
+                    entity.payload = super::thrown_item_draw::thrown_item_payload(shot);
+                }
+                entity
             });
             let Some(stack) = &t.stack else {
                 continue;
@@ -413,10 +418,11 @@ pub(in crate::game::client_side) fn client_tick_effects(
     *darkness = super::sculk::darkness_blend_tick(effects, *darkness);
 }
 
-/// A thrown potion or experience bottle as the client draws it: its wire id, age, positions, type
+/// A thrown potion or experience bottle as the client draws it: its replica, wire id, age, positions, type
 /// and synced stack (none while the server holds it empty).
 #[cfg(feature = "client")]
 struct ThrownPotionView {
+    key: sunrise_sim::store::key::EntityKey,
     id: u32,
     age: u32,
     previous: Vec3,

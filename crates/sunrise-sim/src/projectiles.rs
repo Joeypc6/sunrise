@@ -1554,6 +1554,22 @@ impl Projectile {
         stack.count = 1;
         Some(stack)
     }
+    /// Whether `ThrownItemRenderer` draws the kind: an `ItemSupplier`, a throwable or an item fireball.
+    pub fn is_item_supplier(&self) -> bool {
+        self.kind.is_throwable_item() || self.kind.is_item_fireball()
+    }
+    /// `ItemSupplier.getItem`: the one item it holds, with its components; none for a kind that is no
+    /// supplier and for an explicit empty stack.
+    pub fn supplied_item(&self) -> Option<crate::items::ItemStack> {
+        if self.kind.is_item_fireball() {
+            let default = || crate::items::ItemStack::new("minecraft:fire_charge", 1);
+            return Some(self.item.clone().unwrap_or_else(default));
+        }
+        if self.thrown_item_is_empty() {
+            return None;
+        }
+        self.thrown_item_stack()
+    }
     /// `ThrowableItemProjectile.setItem`: keeps a decoded stack at count 1 or restores the default.
     pub fn set_thrown_item(&mut self, stack: Option<crate::items::ItemStack>) {
         let Some(default) = self.kind.default_thrown_item() else {
