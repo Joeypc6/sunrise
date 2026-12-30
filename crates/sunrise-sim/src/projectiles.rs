@@ -1582,10 +1582,22 @@ impl Projectile {
             return;
         }
         if stack.count == 0 || &*stack.item == "minecraft:air" {
-            self.thrown_item = Some(Box::new(crate::items::ItemStack::new("minecraft:air", 0)));
+            let empty = crate::items::ItemStack::new("minecraft:air", 0);
+            match &mut self.kind {
+                ProjectileKind::Potion(slot, _) => **slot = empty,
+                _ => self.thrown_item = Some(Box::new(empty)),
+            }
             return;
         }
         self.set_thrown_item(Some(stack));
+    }
+    /// Whether the server gave this throwable an explicit empty stack, which draws nothing.
+    fn thrown_item_is_empty(&self) -> bool {
+        let held = match &self.kind {
+            ProjectileKind::Potion(stack, _) => Some(&**stack),
+            _ => self.thrown_item.as_deref(),
+        };
+        held.is_some_and(|stack| stack.count == 0 || &*stack.item == "minecraft:air")
     }
     /// Non-default item carried by a non-potion throwable (`ThrowableItemProjectile.getItem`).
     pub fn custom_thrown_item(&self) -> Option<&crate::items::ItemStack> {
@@ -2624,11 +2636,7 @@ impl Projectile {
     }
     /// Item model stack for a thrown potion, custom throwable, or mod thrown type (`ThrownItemRenderer`).
     pub fn drawn_item(&self) -> Option<crate::items::ItemStack> {
-        if self
-            .thrown_item
-            .as_deref()
-            .is_some_and(|s| s.count == 0 || &*s.item == "minecraft:air")
-        {
+        if self.thrown_item_is_empty() {
             return None;
         }
         if let Some(stack) = self.custom_thrown_item() {
@@ -2646,11 +2654,7 @@ impl Projectile {
     }
     /// The item sprite drawn for thrown projectiles (ThrownItemRenderer).
     pub fn item_sprite(&self) -> Option<&'static str> {
-        if self
-            .thrown_item
-            .as_deref()
-            .is_some_and(|s| s.count == 0 || &*s.item == "minecraft:air")
-        {
+        if self.thrown_item_is_empty() {
             return None;
         }
         Some(match &self.kind {

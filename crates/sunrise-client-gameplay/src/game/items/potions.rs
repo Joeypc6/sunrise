@@ -81,13 +81,12 @@ impl crate::game::ClientGame<'_> {
             .projectiles
             .iter()
             .filter_map(|(key, p)| {
-                let stack = match &p.kind {
-                    ProjectileKind::Potion(stack, _) => (**stack).clone(),
-                    ProjectileKind::ExperienceBottle => {
-                        ItemStack::new("minecraft:experience_bottle", 1)
-                    }
-                    _ => return None,
-                };
+                if !matches!(
+                    p.kind,
+                    ProjectileKind::Potion(..) | ProjectileKind::ExperienceBottle
+                ) {
+                    return None;
+                }
                 let base = replicas.base(key)?;
                 let position = base.position();
                 let previous = self
@@ -100,7 +99,8 @@ impl crate::game::ClientGame<'_> {
                     age: p.age,
                     previous,
                     position,
-                    stack,
+                    entity_type: p.kind.id(),
+                    stack: p.drawn_item(),
                 })
             })
             .collect()
@@ -140,7 +140,7 @@ impl crate::game::ClientGame<'_> {
                 continue;
             }
             let p = previous.lerp(position, alpha);
-            self.run_stock_render_state_modifiers(lp, &t.stack.item, t.id, || {
+            self.run_stock_render_state_modifiers(lp, t.entity_type, t.id, || {
                 let partial = alpha as f32;
                 super::native_render_state_modifiers::basic_entity_render_state(
                     t.id,
@@ -154,9 +154,12 @@ impl crate::game::ClientGame<'_> {
                     camera,
                 )
             });
-            let mut owner = owner_at(p.to_array(), 0.0, &t.stack.item);
+            let Some(stack) = &t.stack else {
+                continue;
+            };
+            let mut owner = owner_at(p.to_array(), 0.0, t.entity_type);
             owner.entity_id = (t.id != 0).then_some(t.id);
-            let state = self.resolve_item(lp, &t.stack, DisplayContext::Ground, Some(&owner), 0);
+            let state = self.resolve_item(lp, stack, DisplayContext::Ground, Some(&owner), 0);
             if state.is_empty() {
                 continue;
             }
@@ -410,14 +413,16 @@ pub(in crate::game::client_side) fn client_tick_effects(
     *darkness = super::sculk::darkness_blend_tick(effects, *darkness);
 }
 
-/// A thrown potion as the client draws it: its wire id, age, positions and stack.
+/// A thrown potion or experience bottle as the client draws it: its wire id, age, positions, type
+/// and synced stack (none while the server holds it empty).
 #[cfg(feature = "client")]
 struct ThrownPotionView {
     id: u32,
     age: u32,
     previous: Vec3,
     position: Vec3,
-    stack: ItemStack,
+    entity_type: &'static str,
+    stack: Option<ItemStack>,
 }
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
