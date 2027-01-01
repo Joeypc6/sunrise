@@ -406,6 +406,7 @@ struct Prepared {
     /// range, else its stored padding sections (`Chunk::pad_below`, `pad_above`).
     outside: [Option<Arc<Section>>; 2],
     stored: Option<StoredLight>,
+    arrays: [SectionMask; 2],
     first_section: usize,
     around: SectionMask,
     sky: bool,
@@ -419,6 +420,7 @@ impl Prepared {
             &self.outside,
             self.around,
             self.stored,
+            self.arrays,
             self.first_section,
             self.sky,
         );
@@ -1147,6 +1149,7 @@ impl ChunkEncoder {
             sections: chunk.sections[layout.sections.clone()].to_vec(),
             outside: self.outside(layout, chunk),
             stored: chunk.stored_light(),
+            arrays: chunk.materialized_light(),
             first_section: layout.sections.start,
             around,
             sky: layout.sky,
@@ -1239,6 +1242,7 @@ impl ChunkEncoder {
         let first = layout.sections.start;
         let outside = self.outside(&layout, chunk);
         let stored = chunk.stored_light();
+        let arrays = chunk.materialized_light();
         let mut lights = PacketLight::default();
         let n = layout.sections.len();
         let sections = changed[0] | changed[1];
@@ -1254,10 +1258,13 @@ impl ChunkEncoder {
             });
             let present =
                 std::array::from_fn(|layer| present[layer] && changed[layer].contains(first + b));
-            let arrays = stored
-                .and_then(|m| m.saved_arrays(first + b))
-                .unwrap_or([false; 2]);
-            lights.push(b, &section.light, present, arrays, layout.sky);
+            lights.push(
+                b,
+                &section.light,
+                present,
+                arrays.map(|mask| mask.contains(first + b)),
+                layout.sky,
+            );
         }
         sunrise_protocol::packets::play::Clientbound::LightUpdate(
             sunrise_protocol::packets::play::LightUpdate {
@@ -1399,6 +1406,7 @@ impl ChunkEncoder {
             &self.outside(layout, chunk),
             around,
             chunk.stored_light(),
+            chunk.materialized_light(),
             layout.sections.start,
             layout.sky,
         )
@@ -1622,7 +1630,16 @@ pub fn pot_tag(chunk: &Chunk, pos: (i32, i32, i32)) -> Option<Tag> {
 /// layer is sent, or marked empty when all dark; the others are left out.
 #[cfg(test)]
 fn light_data(sections: &[Arc<Section>], around: SectionMask) -> LightData {
-    light_sections(sections, &[None, None], around, None, 0, true).into_data()
+    light_sections(
+        sections,
+        &[None, None],
+        around,
+        None,
+        [SectionMask::EMPTY; 2],
+        0,
+        true,
+    )
+    .into_data()
 }
 
 /// The four independent masks (sky, block, empty sky, empty block) and the
@@ -1718,6 +1735,7 @@ fn light_sections<'a>(
     outside: &'a [Option<Arc<Section>>; 2],
     around: SectionMask,
     stored: Option<StoredLight>,
+    arrays: [SectionMask; 2],
     first_section: usize,
     sky: bool,
 ) -> PacketLight<'a> {
@@ -1731,16 +1749,17 @@ fn light_sections<'a>(
         };
         let Some(section) = section else { continue };
         let i = first_section + b;
-        let (present, arrays) = stored.as_ref().map_or_else(
-            || {
-                (
-                    [(b.saturating_sub(2)..=b.min(n - 1)).any(|s| around.contains(s)); 2],
-                    [false; 2],
-                )
-            },
-            |m| (m.presence(i), m.saved_arrays(i).unwrap_or([false; 2])),
+        let present = stored.as_ref().map_or_else(
+            || [(b.saturating_sub(2)..=b.min(n - 1)).any(|s| around.contains(s)); 2],
+            |m| m.presence(i),
         );
-        lights.push(b, &section.light, present, arrays, sky);
+        lights.push(
+            b,
+            &section.light,
+            present,
+            arrays.map(|mask| mask.contains(i)),
+            sky,
+        );
     }
     lights
 }

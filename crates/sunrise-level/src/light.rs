@@ -346,14 +346,6 @@ impl LightTables {
             || (old != new
                 && (a.dampening != b.dampening || a.emission != b.emission || a.shaped || b.shaped))
     }
-    /// Sky propagation depends on attenuation and face occlusion, not emission.
-    pub(crate) fn differs_in_sky(&self, old: u32, new: u32) -> bool {
-        let (old, new) = (&self.cells[old as usize], &self.cells[new as usize]);
-        old.dampening != new.dampening
-            || old.shaped != new.shaped
-            || (old.shaped && old.faces != new.faces)
-    }
-
     /// Whether any block declares `dynamic_light`: without one, nothing is ever asked.
     pub fn any_dynamic(&self) -> bool {
         self.dynamic
@@ -1866,6 +1858,14 @@ impl LightChanges {
         );
     }
 
+    /// Writes in the owning section itself, before expanding to neighboring notifications.
+    pub(crate) fn written_layers(&self) -> impl Iterator<Item = (Pos, [bool; 2])> + '_ {
+        self.sections
+            .iter()
+            .filter(|(_, changed)| changed.layers != [0; 2])
+            .map(|(&position, changed)| (position, changed.layers.map(|mask| mask != 0)))
+    }
+
     /// `SectionPos.aroundAndAtBlockPos` for writes to one stored light layer.
     /// Includes both light pads beyond the build height.
     pub(crate) fn affected_light_sections(&self, layer: usize, mut out: impl FnMut(Pos)) {
@@ -1973,19 +1973,6 @@ pub fn relight(
     force: bool,
     changed: &mut LightChanges,
 ) {
-    let sky_checks = if sky_light { positions } else { &[] };
-    relight_layers(world, tables, positions, sky_checks, force, changed);
-}
-
-/// Like [`relight`], with the subset of edits that can change sky propagation.
-pub(crate) fn relight_layers(
-    world: &mut impl LightWorld,
-    tables: &LightTables,
-    positions: &[Pos],
-    sky_checks: &[Pos],
-    force: bool,
-    changed: &mut LightChanges,
-) {
     changed.keyed(world.layout());
     if positions.is_empty() {
         return;
@@ -1993,7 +1980,7 @@ pub(crate) fn relight_layers(
     RELIGHT_SCRATCH.with_borrow_mut(|scratch| {
         scratch.clear();
         let mut region = Region::new(world);
-        relight_region(&mut region, tables, positions, sky_checks, force, scratch);
+        relight_region(&mut region, tables, sky_light, positions, force, scratch);
         region.finish(changed);
         scratch.clear();
     });
@@ -2019,25 +2006,24 @@ pub fn beside_unlit(changed: &LightChanges, unlit: impl Fn(i32, i32) -> bool) ->
 fn relight_region(
     world: &mut Region,
     tables: &LightTables,
+    sky_light: bool,
     positions: &[Pos],
-    sky_checks: &[Pos],
     force: bool,
     scratch: &mut RelightScratch,
 ) {
     crate::spans::time("lt_block", || {
         relight_layer(world, tables, false, positions, force, scratch)
     });
-    if !sky_checks.is_empty() {
+    if sky_light {
         let (min_y, max_y) = (world.layout.min_y(), world.layout.max_y());
-        let mut seeds = sky_checks.to_vec();
-        let mut columns: FxHashMap<(i32, i32), i32> = FxHashMap::default(); // LOOKUP
+        let mut seeds = positions.to_vec();
         crate::spans::time("lt_columns", || {
-            for &(x, _, z) in sky_checks {
-                if columns.contains_key(&(x, z)) {
+            for &(x, _, z) in positions {
+                if scratch.sources.contains_key(&(x, z)) {
                     continue;
                 }
                 let source = lowest_sky_source(world, tables, x, z);
-                columns.insert((x, z), source);
+                scratch.sources.insert((x, z), source);
                 // Cells whose source status changed: non-15 at or above the new
                 // lowest source, and old 15s (sources) below it.
                 for y in source..max_y {
@@ -2071,7 +2057,6 @@ fn relight_layer(
     scratch.decrease.clear();
     scratch.cleared.clear();
     scratch.increase.clear();
-    scratch.sources.clear();
 
     if seeds.len() > scratch.decrease.capacity() {
         scratch.decrease.reserve(seeds.len());
@@ -2093,6 +2078,14 @@ fn relight_layer(
         let pi = index(p.0, p.1, p.2);
         let packed = world.slots[slot_idx].light_at(pi);
         let old = if sky { packed >> 4 } else { packed & 15 };
+        // `SkyLightEngine.checkNode` keeps an existing sky source lit. Its
+        // decrease still rechecks surrounding non-source light, followed by
+        // an increase from the source itself.
+        if sky && !force && old == 15 && p.1 >= scratch.sources[&(p.0, p.2)] {
+            decrease.push_back((p, 15));
+            increase.push_back(p);
+            continue;
+        }
         // `BlockLightEngine.checkNode`: a block emitting at least the light
         // already there keeps it and pulls its neighbours' light in. Clearing
         // it would darken and relight everything it lit (flowing lava next to
@@ -2128,7 +2121,7 @@ fn relight_layer(
                         continue;
                     }
                     let q = (p.0 + ox, p.1 + oy, p.2 + oz);
-                    if l < from || (sky && oy == -1 && l == 15 && from == 15) {
+                    if l < from {
                         slot.set_level_at(qi, sky, 0);
                         cleared.push(q);
                         decrease.push_back((q, l));
@@ -2151,9 +2144,9 @@ fn relight_layer(
             if l == 0 {
                 continue;
             }
-            // Sky light runs straight down without loss, so a 15 below a
-            // cleared 15 may have come from it too.
-            if l < from || (sky && oy == -1 && l == 15 && from == 15) {
+            // Sky sources that stopped receiving direct light were already
+            // seeded by the column pass. Propagation clears weaker cells.
+            if l < from {
                 slot.set_level_at(qi, sky, 0);
                 cleared.push(q);
                 decrease.push_back((q, l));
@@ -2256,23 +2249,33 @@ pub mod tests {
     use crate::chunk::{HEIGHT, MIN_Y, SECTIONS};
 
     #[test]
-    fn emission_only_edits_do_not_notify_sky_sections() {
+    fn torch_checks_stored_sky_under_a_roof_and_keeps_open_sky_sources() {
         let tables = tables();
-        let mut lit = world(|_| {});
-        let at = (8, 4, 8);
-        Arc::make_mut(lit.get_mut(&(0, 0)).unwrap()).set(at.0, at.1, at.2, TORCH);
-        assert!(tables.differs(AIR, TORCH));
-        assert!(!tables.differs_in_sky(AIR, TORCH));
+        for roof in [false, true] {
+            let at = (8, 4, 8);
+            let mut lit = world(|chunk| {
+                if roof {
+                    for z in 4..=12 {
+                        for x in 4..=12 {
+                            chunk.set(x, 9, z, STONE);
+                        }
+                    }
+                }
+            });
+            let expected_sky = if roof { 10 } else { 15 };
+            assert_eq!(lit[&(0, 0)].light(at.0, at.1, at.2) >> 4, expected_sky);
+            Arc::make_mut(lit.get_mut(&(0, 0)).unwrap()).set(at.0, at.1, at.2, TORCH);
 
-        let mut changed = LightChanges::default();
-        relight_layers(&mut lit, &tables, &[at], &[], false, &mut changed);
-        assert_eq!(lit[&(0, 0)].light(at.0, at.1, at.2), 0xFE);
-        changed.affected_light_sections(0, |section| {
-            panic!("emission-only edit notified sky section {section:?}");
-        });
-        let mut block = Vec::new();
-        changed.affected_light_sections(1, |section| block.push(section));
-        assert!(block.contains(&(0, 4, 0)));
+            let mut changed = LightChanges::default();
+            relight(&mut lit, &tables, true, &[at], false, &mut changed);
+            assert_eq!(lit[&(0, 0)].light(at.0, at.1, at.2), expected_sky << 4 | 14);
+            let mut sky = Vec::new();
+            changed.affected_light_sections(0, |section| sky.push(section));
+            assert_eq!(!sky.is_empty(), roof);
+            let mut block = Vec::new();
+            changed.affected_light_sections(1, |section| block.push(section));
+            assert!(block.contains(&(0, 4, 0)));
+        }
     }
 
     #[cfg(test)]
@@ -2302,7 +2305,7 @@ pub mod tests {
     }
 
     pub const AIR: u32 = 0;
-    const STONE: u32 = 1;
+    pub(crate) const STONE: u32 = 1;
     pub const TORCH: u32 = 2;
     const SLAB: u32 = 3;
     /// Air, stone, torch and a bottom slab (full bottom face, half sides,

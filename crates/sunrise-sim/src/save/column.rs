@@ -310,6 +310,7 @@ pub(super) fn encode_full(
     // sections with block data. A dimension can be narrower than the chunk's allocation.
     let light_y = shape.min_section() - 1..=(shape.max_y() >> 4);
     let first = (chunk.min_y() >> 4) - 1;
+    let [sky_arrays, block_arrays] = chunk.materialized_light();
     for y in light_y {
         let b = (y - first) as usize;
         let section = match b {
@@ -321,20 +322,20 @@ pub(super) fn encode_full(
         let layers = if chunk.lit {
             if let Some(stored) = chunk.stored_light() {
                 let [sky, block] = stored.presence(b);
-                if let Some([sky_array, block_array]) = stored.saved_arrays(b) {
+                if stored.saved_arrays.is_some() {
                     // `SerializableChunkData.copyOf`: omit empty layers restored from
                     // section status, but keep materialized arrays, including zero arrays.
                     [
-                        sky && (sky_array || section.light.any(0xF0)),
-                        block && (block_array || section.light.any(15)),
+                        sky && (sky_arrays.contains(b) || section.light.any(0xF0)),
+                        block && (block_arrays.contains(b) || section.light.any(15)),
                     ]
                 } else {
                     [sky, block]
                 }
             } else if shape.has_section(y) {
                 [
-                    top_sky.is_some_and(|top| b <= top + 2),
-                    section.light.any(15),
+                    sky_arrays.contains(b) || top_sky.is_some_and(|top| b <= top + 2),
+                    block_arrays.contains(b) || section.light.any(15),
                 ]
             } else {
                 [false; 2]

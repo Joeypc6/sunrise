@@ -219,15 +219,20 @@ impl World {
             let Some(chunk) = self.chunks.get(&near) else {
                 continue;
             };
+            let unsupported = lost & !(chunk.light_support | self.border_support(near, None));
+            let [sky, block] = chunk.light_arrays;
+            if !((sky | block) & unsupported).is_empty() {
+                let chunk = self.chunks.get_mut(&near).expect("resident column");
+                Arc::make_mut(chunk).light_arrays = [sky & !unsupported, block & !unsupported];
+            }
             let Some(StoredLight {
                 masks: [sky, block],
                 saved_arrays: Some(_),
-            }) = chunk.light_layers
+            }) = self.chunks[&near].light_layers
             else {
                 continue;
             };
-            let removed =
-                lost & (sky | block) & !(chunk.light_support | self.border_support(near, None));
+            let removed = unsupported & (sky | block);
             if removed.is_empty() {
                 continue;
             }
@@ -333,10 +338,7 @@ impl World {
                     section: b,
                     sky,
                     block,
-                    arrays: chunk
-                        .stored_light()
-                        .and_then(|m| m.saved_arrays(b))
-                        .unwrap_or_default(),
+                    arrays: chunk.materialized_light().map(|mask| mask.contains(b)),
                     values: light.light.clone(),
                 })
             })

@@ -676,7 +676,7 @@ pub struct ChunkState {
     /// Incremental relighting of block edits on lit chunks (see `light::relight`).
     light_tables: Arc<LightTables>,
     /// Applied edits by sequence, replayed onto light jobs snapshotted before them.
-    light_log: Vec<(u64, (i32, i32, i32), bool)>,
+    light_log: Vec<(u64, (i32, i32, i32))>,
     light_edit_sequence: u64,
     pub generated_total: u64,
     /// Chunks come from a server (`insert_remote`/`forget`): nothing is
@@ -1598,7 +1598,7 @@ impl ChunkState {
         }
         // ORDER-FREE: min over a total order
         match self.lighting.values().filter_map(|job| job.snapshot).min() {
-            Some(oldest) => self.light_log.retain(|(seq, _, _)| *seq > oldest),
+            Some(oldest) => self.light_log.retain(|(seq, _)| *seq > oldest),
             None => self.light_log.clear(),
         }
     }
@@ -2059,50 +2059,28 @@ impl ChunkState {
         }
     }
 
-    /// Apply a batch in place or, for a large group of edits, hand the columns that can
-    /// be lit whole to the workers.
+    /// Apply edits to resident light so the save and packet masks also record
+    /// transient writes. Recomputing the final light alone loses those writes.
     fn relight_edit_batch(
         &mut self,
         world: &mut World,
         edits: &[LightEdit],
-        mut requires_column: impl FnMut(&(i32, i32)),
+        requires_column: impl FnMut(&(i32, i32)),
     ) {
-        let mut sky_edits = FxHashSet::default(); // LOOKUP
-        let mut positions: Vec<_> = edits
+        let positions: Vec<_> = edits
             .iter()
-            .filter_map(|&(position, old, new)| {
-                if !self.light_tables.differs(old, new) {
-                    return None;
-                }
-                if self.sky_light && self.light_tables.differs_in_sky(old, new) {
-                    sky_edits.insert(position);
-                }
-                Some(position)
-            })
+            .filter(|(_, old, new)| self.light_tables.differs(*old, *new))
+            .map(|(p, _, _)| *p)
             .collect();
-        if positions.len() > INLINE_RELIGHT_MAX {
-            let (columns, inline) = whole_relight_columns(positions, |x, z| {
-                self.lit.contains(&(x, z)) && self.light_region_ready(world, x, z)
-            });
-            world
-                .dirty_light
-                .extend(columns.into_iter().inspect(&mut requires_column));
-            positions = inline;
-        }
         if positions.is_empty() {
             return;
         }
-        let sky_checks: Vec<_> = positions
-            .iter()
-            .copied()
-            .filter(|p| sky_edits.contains(p))
-            .collect();
         let mut changed = LightChanges::default();
-        crate::light::relight_layers(
+        crate::light::relight(
             &mut world.chunks,
             &self.light_tables,
+            self.sky_light,
             &positions,
-            &sky_checks,
             false,
             &mut changed,
         );
@@ -2114,31 +2092,28 @@ impl ChunkState {
         if !self.lighting.is_empty() {
             for p in positions {
                 self.light_edit_sequence += 1;
-                self.light_log
-                    .push((self.light_edit_sequence, p, sky_edits.contains(&p)));
+                self.light_log.push((self.light_edit_sequence, p));
             }
         }
     }
     /// A light job computed from blocks older than some edits: redo those
     /// edits on top of its result.
     fn replay_light_edits(&mut self, world: &mut World, x: i32, z: i32, snapshot: u64) {
-        let mut positions = Vec::new();
-        let mut sky_checks = Vec::new();
-        for &(seq, p, sky) in &self.light_log {
-            if seq > snapshot && ((p.0 >> 4) - x).abs() <= 1 && ((p.2 >> 4) - z).abs() <= 1 {
-                positions.push(p);
-                if sky {
-                    sky_checks.push(p);
-                }
-            }
-        }
+        let positions: Vec<(i32, i32, i32)> = self
+            .light_log
+            .iter()
+            .filter(|(seq, p)| {
+                *seq > snapshot && ((p.0 >> 4) - x).abs() <= 1 && ((p.2 >> 4) - z).abs() <= 1
+            })
+            .map(|(_, p)| *p)
+            .collect();
         if !positions.is_empty() {
             let mut changed = LightChanges::default();
-            crate::light::relight_layers(
+            crate::light::relight(
                 &mut world.chunks,
                 &self.light_tables,
+                self.sky_light,
                 &positions,
-                &sky_checks,
                 true,
                 &mut changed,
             );
@@ -2157,6 +2132,26 @@ impl ChunkState {
     /// Save and notify each resident column reached by stored light writes, then
     /// dirty the meshes that also sample inherited light.
     fn mark_light_changes(world: &mut World, changed: &LightChanges) {
+        // ORDER-FREE: writes materialize layers independently of notification order.
+        for ((x, s, z), layers) in changed.written_layers() {
+            let b = (s + 1) as usize;
+            let key = (x, z);
+            let Some(chunk) = world.chunks.resident_get(&key) else {
+                continue;
+            };
+            let backed = chunk
+                .stored_light_layers(b)
+                .unwrap_or_else(|| [world.supported_light_sections(key).contains(b); 2]);
+            let chunk = world
+                .chunks
+                .resident_get_mut(&key)
+                .expect("resident light column");
+            for (kind, written) in layers.into_iter().enumerate() {
+                if written && backed[kind] && !chunk.light_arrays[kind].contains(b) {
+                    Arc::make_mut(chunk).light_arrays[kind].insert(b);
+                }
+            }
+        }
         let mut affected: FxHashMap<_, [SectionMask; 2]> = FxHashMap::default(); // LOOKUP
         for layer in 0..2 {
             changed.affected_light_sections(layer, |(x, sy, z)| {
@@ -4403,38 +4398,7 @@ fn same_values(
     x == y
 }
 
-/// The most changed blocks one frame relights itself (`ChunkState::relight_edits`): a 16^3
-/// section's worth. Past it, the columns are lit again whole on the workers.
-const INLINE_RELIGHT_MAX: usize = 4096;
-
 type LightEdit = ((i32, i32, i32), u32, u32);
-/// Splits edits at `positions` into the columns to light again whole and the
-/// edits to relight in place. An edited column is lit whole with its
-/// neighbours (light reaches 15 blocks, never past the next column) when all
-/// nine are `ready` to be lit whole; otherwise its edits stay in place.
-fn whole_relight_columns(
-    positions: Vec<(i32, i32, i32)>,
-    ready: impl Fn(i32, i32) -> bool,
-) -> (FxHashSet<(i32, i32)>, Vec<(i32, i32, i32)>) {
-    let around =
-        |(x, z): (i32, i32)| (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| (x + dx, z + dz)));
-    // LOOKUP
-    let touched: FxHashSet<(i32, i32)> = positions
-        .iter()
-        .map(|&(x, _, z)| (x >> 4, z >> 4))
-        .collect();
-    // LOOKUP
-    let whole: FxHashSet<(i32, i32)> = touched
-        .into_iter()
-        .filter(|&column| around(column).all(|(x, z)| ready(x, z)))
-        .collect();
-    let columns = whole.iter().flat_map(|&column| around(column)).collect();
-    let inline = positions
-        .into_iter()
-        .filter(|&(x, _, z)| !whole.contains(&(x >> 4, z >> 4)))
-        .collect();
-    (columns, inline)
-}
 
 /// Take save ownership before dispatch, so no generation job can mutate the view.
 static NEXT_PROTO_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -5236,29 +5200,49 @@ mod tests {
         world.light_edits.push(((8, 64, 8), 0, 0));
         assert_eq!(world.chunk_resends.get(&(0, 0)), Some(&ChunkResend::Ready));
     }
-    /// Edits in two neighbouring columns light those and the ten around
-    /// them again; a column next to one that can't be lit whole keeps its
-    /// edits in the frame.
     #[test]
-    fn whole_relights_cover_the_edited_columns_and_their_neighbours() {
-        // Blocks in columns (0, 0) and (1, 0).
-        let positions = vec![(3, 70, 4), (15, 64, 15), (16, 80, 0), (31, 64, 9)];
-        let (columns, inline) = whole_relight_columns(positions.clone(), |_, _| true);
-        let mut columns: Vec<_> = columns.into_iter().collect();
-        columns.sort();
-        let expected: Vec<(i32, i32)> = (-1..=2)
-            .flat_map(|x| (-1..=1).map(move |z| (x, z)))
-            .collect();
-        assert_eq!(columns, expected);
-        assert!(inline.is_empty());
-        // (2, 1) is next to (1, 0) only: (0, 0) is still lit whole.
-        let (columns, inline) = whole_relight_columns(positions, |x, z| (x, z) != (2, 1));
-        assert_eq!(inline, vec![(16, 80, 0), (31, 64, 9)]);
-        assert_eq!(columns.len(), 9);
-        assert!(columns.contains(&(-1, -1)) && columns.contains(&(1, 1)));
-        // Negative coordinates floor to their column.
-        let (west, _) = whole_relight_columns(vec![(-1, 64, -17)], |_, _| true);
-        assert!(west.contains(&(-2, -3)) && west.contains(&(0, -1)) && west.len() == 9);
+    fn bulk_relight_reports_restored_sky_light_under_a_roof() {
+        use crate::light::tests::{AIR, STONE, TORCH, world};
+
+        let (mut level, mut streaming) = inert_streamer();
+        for (key, chunk) in world(|chunk| {
+            for z in 0..16 {
+                for x in 0..16 {
+                    chunk.set(x, 40, z, STONE);
+                }
+            }
+        }) {
+            streaming.state.lit.insert(key);
+            level.chunks.insert(key, chunk);
+        }
+        level.light_log = Some(Default::default());
+        streaming.state.radius = 8;
+
+        let chunk = Arc::make_mut(level.chunks.get_mut(&(0, 0)).unwrap());
+        let at = (8, 31, 8);
+        let sky = chunk.light(at.0, at.1, at.2) >> 4;
+        assert!((1..15).contains(&sky));
+
+        let mut edits = Vec::with_capacity(4097);
+        for y in 16..32 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    chunk.set(x, y, z, TORCH);
+                    edits.push(((x, y, z), AIR, TORCH));
+                }
+            }
+        }
+        chunk.set(8, 32, 8, TORCH);
+        edits.push(((8, 32, 8), AIR, TORCH));
+
+        streaming
+            .state
+            .relight_edit_batch(&mut level, &edits, |_| {});
+        assert_eq!(level.chunks[&(0, 0)].light(at.0, at.1, at.2) >> 4, sky);
+        let [sky, block] = level.light_log.as_ref().unwrap()[&(0, 0)];
+        let section = ((at.1 - level.layout().min_y()) >> 4) as usize + 1;
+        assert!(sky.contains(section));
+        assert!(block.contains(section));
     }
 
     #[test]
@@ -6168,9 +6152,10 @@ mod tests {
         use crate::light::tests::{AIR, TORCH, tables, world};
         let tables = tables();
         let mut w = World::new(sunrise_world::registry::BlockStateId(0), 0);
-        for (key, chunk) in world(|c| {
+        for (key, mut chunk) in world(|c| {
             c.set(14, 0, 8, TORCH);
         }) {
+            tables.publish_section_status(Arc::make_mut(&mut chunk), w.shape);
             w.chunks.insert(key, chunk);
         }
         assert!(w.modified.is_empty());
@@ -6188,6 +6173,8 @@ mod tests {
         ChunkState::mark_light_changes(&mut w, &changed);
         assert!(w.modified.contains(&(1, 0)));
         assert!(w.modified.contains(&(0, 0)));
+        let section = ((-w.layout().min_y()) >> 4) as usize + 1;
+        assert!(w.chunks[&(1, 0)].materialized_light()[1].contains(section));
         // The torch never reached x -1: that column's light is unchanged.
         assert!(!w.modified.contains(&(-1, 0)));
     }
