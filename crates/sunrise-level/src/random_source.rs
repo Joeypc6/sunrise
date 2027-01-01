@@ -107,18 +107,27 @@ fn thread_local_start() -> i64 {
     mix64(base.wrapping_add(thread.wrapping_mul(GOLDEN_GAMMA)))
 }
 
-/// Only the server thread starts at `UNIQUIFIER_START`; every other thread gets its own non-zero start.
+fn hash_thread_name(name: &str) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in name.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h as i64
+}
+
+/// Only the server thread starts at `UNIQUIFIER_START`; every other thread derives a deterministic start from its name.
 fn thread_uniquifier_start() -> i64 {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    static OTHER_THREADS: AtomicI64 = AtomicI64::new(0);
-    if std::thread::current().name() == Some(crate::crash::INTEGRATED_SERVER_THREAD) {
+    let current = std::thread::current();
+    let name = current.name().unwrap_or("");
+    if name == crate::crash::INTEGRATED_SERVER_THREAD {
         return UNIQUIFIER_START;
     }
-    let n = OTHER_THREADS
-        .fetch_add(1, Ordering::Relaxed)
-        .wrapping_add(1);
-    let seed = mix64(UNIQUIFIER_START.wrapping_add(n.wrapping_mul(GOLDEN_GAMMA)));
-    if seed == 0 { 1 } else { seed }
+    let mut seed = mix64(UNIQUIFIER_START ^ hash_thread_name(name));
+    while seed == 0 || seed == UNIQUIFIER_START {
+        seed = mix64(seed.wrapping_add(GOLDEN_GAMMA));
+    }
+    seed
 }
 
 thread_local! {
@@ -314,12 +323,29 @@ mod tests {
             .join()
             .unwrap();
         assert_eq!(server, UNIQUIFIER_START);
-        let a = std::thread::spawn(thread_uniquifier_start).join().unwrap();
-        let b = std::thread::spawn(thread_uniquifier_start).join().unwrap();
-        assert_ne!(a, 0);
-        assert_ne!(b, 0);
-        assert_ne!(a, UNIQUIFIER_START);
-        assert_ne!(b, UNIQUIFIER_START);
-        assert_ne!(a, b);
+        let worker_1a = std::thread::Builder::new()
+            .name("Worker-Main-1".into())
+            .spawn(thread_uniquifier_start)
+            .unwrap()
+            .join()
+            .unwrap();
+        let worker_1b = std::thread::Builder::new()
+            .name("Worker-Main-1".into())
+            .spawn(thread_uniquifier_start)
+            .unwrap()
+            .join()
+            .unwrap();
+        let worker_2 = std::thread::Builder::new()
+            .name("Worker-Main-2".into())
+            .spawn(thread_uniquifier_start)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(worker_1a, worker_1b);
+        assert_ne!(worker_1a, 0);
+        assert_ne!(worker_2, 0);
+        assert_ne!(worker_1a, UNIQUIFIER_START);
+        assert_ne!(worker_2, UNIQUIFIER_START);
+        assert_ne!(worker_1a, worker_2);
     }
 }

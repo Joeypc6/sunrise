@@ -9,8 +9,8 @@ import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
+import java.nio.charset.StandardCharsets;
 import java.security.ProtectionDomain;
-import java.util.concurrent.atomic.AtomicLong;
 
 // Pins the source of new random seeds for parity oracles.
 public final class SeedAgent {
@@ -22,11 +22,9 @@ public final class SeedAgent {
     private static final MethodTypeDesc TWO_ENTITIES = MethodTypeDesc.of(ConstantDescs.CD_void, ENTITY, ENTITY);
 
     private static final String TARGET = "net/minecraft/world/level/levelgen/RandomSupport";
-    // RandomSupport.SEED_UNIQUIFIER's start and step; non-server threads each get their own start.
+    // RandomSupport.SEED_UNIQUIFIER's start and step; non-server threads derive a deterministic start from their name.
     private static final long START = 8682522807148012L;
     private static final long STEP = 1181783497276652981L;
-    private static final long GOLDEN_GAMMA = 0x9e3779b97f4a7c15L;
-    private static final AtomicLong OTHER_THREADS = new AtomicLong();
     private static final ThreadLocal<long[]> UNIQUIFIER = ThreadLocal.withInitial(() -> new long[] {initialUniquifier()});
     private static volatile boolean installed;
 
@@ -187,12 +185,25 @@ public final class SeedAgent {
         return z ^ (z >>> 33);
     }
 
+    private static long hashName(String name) {
+        long h = 0xcbf29ce484222325L;
+        for (byte b : name.getBytes(StandardCharsets.UTF_8)) {
+            h ^= (b & 0xffL);
+            h *= 0x100000001b3L;
+        }
+        return h;
+    }
+
     private static long initialUniquifier() {
-        if ("Server thread".equals(Thread.currentThread().getName())) {
+        String name = Thread.currentThread().getName();
+        if ("Server thread".equals(name)) {
             return START;
         }
-        long seed = mix64(START + OTHER_THREADS.incrementAndGet() * GOLDEN_GAMMA);
-        return seed == 0L ? 1L : seed;
+        long seed = mix64(START ^ hashName(name));
+        while (seed == 0L || seed == START) {
+            seed = mix64(seed + 0x9e3779b97f4a7c15L);
+        }
+        return seed;
     }
 
     public static long nextSeed() {

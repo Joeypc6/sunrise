@@ -163,6 +163,14 @@ def uuid_text(words):
                      f'{words[2] >> 16:04x}', f'{words[2] & 0xffff:04x}{words[3]:08x}'])
 
 
+def slot_uniquifier(seed, slot):
+    """Non-zero uniquifier per (seed, slot) so shrunk/original and shrink edits never collide in one batch."""
+    z = (seed ^ ((slot + 1) * 0x9E3779B97F4A7C15)) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return ((z ^ (z >> 31)) & 0x7FFFFFFFFFFFFFFF) or 1
+
+
 def render(scenario, slot, game_time=START_TIME):
     """The scenario's harness operations in this slot, each command op tagged with its step index."""
     x0, y0, z0 = area(slot)
@@ -182,8 +190,8 @@ def render(scenario, slot, game_time=START_TIME):
            cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} minecraft:stone', -1, False),
            {'op': 'align_game_time', 'target': game_time},
            # Entity ids: unique in a batch, the same modulo 4 in every slot (an item's resting tick depends on it).
-           {'op': 'sync_randoms', 'uniquifier': seed, 'entity_id': 10_000_000 + 10_000 * slot,
-            'level_seed': seed}]
+           {'op': 'sync_randoms', 'uniquifier': slot_uniquifier(seed, slot),
+            'entity_id': 10_000_000 + 10_000 * slot, 'level_seed': seed}]
     for i, step in enumerate(scenario['steps']):
         kind = step['k']
         if kind == 'summon':
