@@ -362,6 +362,92 @@ pub fn with_command_guests(name: &str, body: impl FnOnce(&mut crate::game::Serve
     );
 }
 
+/// The click's target and hit position come from the packet. The hook reads the
+/// guest's view whether it lets the click through or claims it.
+#[test]
+#[ignore = "daily"]
+fn an_entity_click_keeps_the_guests_view_inside_the_hook_and_afterward() {
+    use mod_api::{EntityInteractSpecificEvent, Flow, Hooks, ModEntry, ServerHost};
+    use sunrise_gameplay_common::game::Hand;
+    use sunrise_sim::{
+        entities::ArmorStand,
+        store::{
+            base::{DEFAULT_MAX_AIR, EntityBase},
+            cold::ColdBase,
+        },
+    };
+
+    const GUEST: u32 = 12;
+    const STAND: i32 = 101;
+    const LOOK: [f32; 2] = [90.0, 0.0];
+    const HIT: [f64; 3] = [0.125, 1.0, -0.25];
+
+    struct ReadLook {
+        cancel: bool,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[mod_api::__subscriptions]
+    impl Hooks for ReadLook {
+        fn entity_interact_specific(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut EntityInteractSpecificEvent<'_>,
+        ) -> Flow {
+            assert_eq!(event.entity, STAND);
+            assert_eq!(event.location, HIT);
+            assert_eq!(host.entity(GUEST).unwrap().rotation(host), Some(LOOK));
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if self.cancel {
+                Flow::Cancel
+            } else {
+                Flow::Continue
+            }
+        }
+    }
+
+    with_resident_guests(|game| {
+        game.with_turn(|game, lp| {
+            admit_fixture_guests(game, lp, &[GUEST]);
+            let at = Vec3::new(3.0, 64.0, 7.0);
+            let kind =
+                mod_api::__private::resolved_entity_type_key("minecraft:armor_stand").unwrap();
+            let base = EntityBase::new(
+                mod_api::EntityId::new(STAND as u32).unwrap(),
+                kind,
+                [0, 0, 0, STAND],
+                at,
+                DEFAULT_MAX_AIR,
+            );
+            game.admit_new_armor_stand(lp, base, ColdBase::new(), ArmorStand::new(at, 0.0));
+
+            for cancel in [false, true] {
+                with_guest_body(game, GUEST, |parts| {
+                    *parts.yaw = LOOK[0];
+                    *parts.pitch = LOOK[1];
+                });
+                let calls = Arc::new(AtomicUsize::new(0));
+                let mods = vec![ModEntry::new(
+                    "guest_look",
+                    Box::new(ReadLook {
+                        cancel,
+                        calls: calls.clone(),
+                    }),
+                )];
+                mod_platform::testing::with_mods(mods.into(), || {
+                    game.guest_interact(lp, GUEST, 0, STAND, Hand::Main, HIT)
+                        .unwrap();
+                });
+                assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+                with_guest_body(game, GUEST, |parts| {
+                    assert_eq!([*parts.yaw, *parts.pitch], LOOK);
+                });
+            }
+        });
+    });
+}
+
 /// What every player's boxes hold at a guest's first turn after joining, and what a respawned
 /// body resets: the values the guest's own fields had when they were a struct of their own.
 #[test]
