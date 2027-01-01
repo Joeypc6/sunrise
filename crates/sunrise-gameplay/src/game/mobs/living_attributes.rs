@@ -183,6 +183,7 @@ impl ServerGame<'_> {
         let catalog = self.common.motion.attributes().clone();
         let items = server_world_items!(self);
         let lv = &mut lp.common.lv;
+        let mut resized = SmallVec::<[_; 4]>::new();
         for (key, a) in lv.bodies.armor_stands.iter_mut() {
             if a.equipment.is_empty() && !a.live.has_worn() {
                 continue;
@@ -196,6 +197,9 @@ impl ServerGame<'_> {
             );
             let id = lv.store.base(key).map(|b| b.id.get());
             warn_failed(id, "minecraft:armor_stand", changed);
+            if a.refresh_scale(&catalog) {
+                resized.push(key);
+            }
         }
         for (key, d) in lv.bodies.dragons.iter_mut() {
             if d.equipment.is_empty() && !d.live.has_worn() {
@@ -210,6 +214,9 @@ impl ServerGame<'_> {
             );
             let id = lv.store.base(key).map(|b| b.id.get());
             warn_failed(id, "minecraft:ender_dragon", changed);
+        }
+        for key in resized {
+            self.refresh_stand_bounds(lp, key);
         }
     }
 
@@ -727,6 +734,21 @@ impl ServerGame<'_> {
                 }
                 self.write_generic_attribute(lp, t, name, id, write, default)
             }
+            Target::Stand(stand) if name == "minecraft:scale" => {
+                let done = self.write_live_attributes(lp, t, name, write, default)?;
+                if done {
+                    let lv = &mut lp.common.lv;
+                    let key = lv
+                        .store
+                        .by_id(mod_api::EntityId::new(stand)?)?
+                        .entity_key()?;
+                    let a = lv.bodies.armor_stands.get_mut(key)?;
+                    if a.refresh_scale(&catalog) {
+                        self.refresh_stand_bounds(lp, key);
+                    }
+                }
+                Some(done)
+            }
             Target::Stand(_) => self.write_generic_attribute(lp, t, name, id, write, default),
             _ => None,
         }
@@ -751,7 +773,7 @@ impl ServerGame<'_> {
             })?
             .ok()?;
         if done {
-            self.write_live_attributes(lp, t, name, write, default);
+            let _ = self.write_live_attributes(lp, t, name, write, default);
             // `onAttributeUpdated(SCALE)`: the mob's dimensions follow.
             if name == "minecraft:scale"
                 && let Target::Mob(id) = t
@@ -786,16 +808,12 @@ impl ServerGame<'_> {
         name: &str,
         write: AttributeWrite,
         default: f64,
-    ) {
+    ) -> Option<bool> {
         let catalog = self.common.motion.attributes().clone();
         let (live, entity, seed) = match t {
             Target::Mob(id) => {
-                if self.live_mob(lp, id).is_none() {
-                    return;
-                }
-                let Some(m) = self.mob_object_mut(lp, id) else {
-                    return;
-                };
+                self.live_mob(lp, id)?;
+                let m = self.mob_object_mut(lp, id)?;
                 // The seed is only read when the map is not built yet.
                 let seed = if m.extra.live.built().is_none() {
                     sunrise_sim::entity_nbt::attribute_entries(m)
@@ -809,31 +827,25 @@ impl ServerGame<'_> {
             }
             Target::Stand(id) => {
                 let lv = &mut lp.common.lv;
-                let Some(a) = mod_api::EntityId::new(id)
-                    .and_then(|id| lv.store.by_id(id))
-                    .and_then(|occupant| occupant.entity_key())
-                    .and_then(|key| lv.bodies.armor_stands.get_mut(key))
-                else {
-                    return;
-                };
+                let key = lv.store.by_id(mod_api::EntityId::new(id)?)?.entity_key()?;
+                let a = lv.bodies.armor_stands.get_mut(key)?;
                 (&mut a.live, "minecraft:armor_stand".to_owned(), Vec::new())
             }
-            _ => return,
+            _ => return None,
         };
         let record = write.transient_record().map(|(id, m)| (id.to_owned(), m));
-        let done = live
-            .edit(
-                &catalog,
-                &entity,
-                name,
-                true,
-                || seed,
-                |value, observer| write.apply(value, observer, default),
-            )
-            .unwrap_or(false);
+        let done = live.edit(
+            &catalog,
+            &entity,
+            name,
+            true,
+            || seed,
+            |value, observer| write.apply(value, observer, default),
+        )?;
         if done && let Some((id, modifier)) = record {
             live.keep_transient(name, &id, modifier);
         }
+        Some(done)
     }
 }
 

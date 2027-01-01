@@ -2262,6 +2262,8 @@ pub struct ArmorStand {
     /// The live attribute map (`AttributeMap`), built when an item with
     /// attribute modifiers is worn or it is read.
     pub live: crate::living_attributes::LivingAttributes,
+    /// `LivingEntity.getScale` cached when the stand's scale attribute changes.
+    scale: f32,
     /// `Entity.firstTick`: true until its first tick has run.
     pub first_tick: bool,
     pub ground: sunrise_world::ground_support::GroundState,
@@ -2515,6 +2517,7 @@ impl ArmorStand {
             enchantment_block: None,
             enchantment_equipment: Default::default(),
             live: Default::default(),
+            scale: 1.0,
             first_tick: true,
             ground: Default::default(),
             speed_instance: false,
@@ -2664,26 +2667,57 @@ impl ArmorStand {
         // it at 0.5 or less: the damage type `brokenByAnything` receives.
         hit_by.filter(|_| self.health <= 0.5)
     }
-    /// `ArmorStand.getDefaultDimensions`: MARKER_DIMENSIONS, or BABY_DIMENSIONS (the type's at
-    /// half scale, its eyes at 0.9875) for a small one, else the type's.
+    /// Read the scale from the stand's live attribute map after loading or changing it.
+    /// True when the cached value changes.
+    pub fn refresh_scale(
+        &mut self,
+        catalog: &std::sync::Arc<sunrise_world::attributes::entity::Catalog>,
+    ) -> bool {
+        let scale = if self.live.has_stored_attributes() {
+            self.live
+                .read(
+                    catalog,
+                    "minecraft:armor_stand",
+                    "minecraft:scale",
+                    sunrise_world::attribute_map::ValueKind::Computed,
+                    Vec::new,
+                )
+                .map_or(1.0, |value| value as f32)
+        } else {
+            1.0
+        };
+        let changed = self.scale != scale;
+        self.scale = scale;
+        changed
+    }
+
+    /// `LivingEntity.getDimensions`: scale the small or full-size stand, preserving
+    /// `ArmorStand.MARKER_DIMENSIONS` as a zero-sized box and eye height.
     pub fn default_dimensions(&self) -> [f32; 3] {
-        match (self.marker, self.small) {
+        let dimensions = match (self.marker, self.small) {
             (true, _) => [0.0; 3],
             (_, true) => [0.25, 0.9875, 0.9875],
             _ => [0.5, 1.975, 1.7775],
-        }
+        };
+        dimensions.map(|value| value * self.scale)
     }
-    /// EntityType.ARMOR_STAND dimensions (0.5 x 1.975F, half for small).
+
+    /// Dimensions with an active `entity_size` answer for this size.
+    pub fn dimensions(&self) -> [f32; 3] {
+        let vanilla = self.default_dimensions();
+        self.size_answer
+            .filter(|answer| answer.vanilla == vanilla)
+            .map_or(vanilla, |answer| answer.effective())
+    }
+
+    /// `EntityDimensions.makeBoundingBox`: widen the dimensions after float scaling.
     pub fn bounds_at(&self, p: Vec3) -> Aabb {
-        let s = if self.small { 0.5 } else { 1.0 };
-        // EntityDimensions.makeBoundingBox adds the float height, widened
-        // (halving it for the small stand is exact).
-        let (w, h) = (0.25 * s, f64::from(1.975_f32) * s);
-        let vanilla = Aabb::new(
-            Vec3::new(p.x - w, p.y, p.z - w),
-            Vec3::new(p.x + w, p.y + h, p.z + w),
-        );
-        crate::pose::SizeAnswer::sized_box(self.size_answer, self.default_dimensions(), p, vanilla)
+        let [width, height, _] = self.dimensions();
+        let half = f64::from(width / 2.0);
+        Aabb::new(
+            Vec3::new(p.x - half, p.y, p.z - half),
+            Vec3::new(p.x + half, p.y + f64::from(height), p.z + half),
+        )
     }
     /// Leather boots on its feet: it walks on powder snow (`PowderSnowBlock.canEntityWalkOnPowderSnow`).
     fn feet_are_leather_boots(&self) -> bool {
@@ -4836,6 +4870,27 @@ mod armor_stand_motion_tests {
         let stand = Placed::stand(1, at, 90.0);
         assert_eq!(stand.previous, at);
         assert_eq!(stand.pos, at);
+    }
+
+    #[test]
+    fn armor_stand_scale_expands_its_box_and_eye_height_until_it_is_a_marker() {
+        let at = Vec3::new(8.5, 201.0, 8.5);
+        let mut stand = ArmorStand::new(at, 0.0);
+        // Java 26.3: a block beside the stand and a block three rows above it
+        // intersect the scale-3 stand, with its eye at Y=206.3324999809265.
+        stand.scale = 3.0;
+        let beside = Aabb::new(Vec3::new(9.0, 201.0, 8.0), Vec3::new(10.0, 202.0, 9.0));
+        let above = Aabb::new(Vec3::new(8.0, 204.0, 8.0), Vec3::new(9.0, 205.0, 9.0));
+        let bounds = stand.bounds_at(at);
+        assert!(bounds.intersects(beside) && bounds.intersects(above));
+        let eye = at.y + f64::from(stand.dimensions()[2]);
+        assert_eq!(eye.to_bits(), 206.332_499_980_926_5_f64.to_bits());
+
+        stand.marker = true;
+        let bounds = stand.bounds_at(at);
+        assert_eq!(bounds.min_position(), at);
+        assert_eq!(bounds.max_position(), at);
+        assert_eq!(stand.dimensions(), [0.0; 3]);
     }
 
     fn tick_stand(

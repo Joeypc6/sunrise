@@ -8,6 +8,7 @@ use crate::game::server_side::native_mob_refs::mob_row;
 use sunrise_core::geometry::trig;
 use sunrise_core::random::RandomSource;
 use sunrise_game_data::text::Text;
+use sunrise_gameplay_common::game::native_living_body::NativeLivingBodyGameExt6 as _;
 use sunrise_level::sim_settings::SOUND_SOURCES;
 use sunrise_sim::{
     mobs::{DamageKind, MobEvent, Who, finalize},
@@ -947,18 +948,42 @@ impl crate::game::ServerGame<'_> {
         };
         let catalog = self.common.motion.attributes().clone();
         let key = catalog.id(attribute).ok_or_else(no_attribute)?;
-        let map = self
-            .generic_attributes(lp, target)
-            .ok_or_else(no_attribute)?;
-        if !map.has(key) {
-            return Err(no_attribute());
-        }
+        let stand_scale = match target {
+            Target::Stand(stand) if attribute == "minecraft:scale" => Some(stand),
+            _ => None,
+        };
+        let map = if stand_scale.is_some() {
+            catalog
+                .default_base("minecraft:armor_stand", key)
+                .ok_or_else(no_attribute)?;
+            None
+        } else {
+            let map = self
+                .generic_attributes(lp, target)
+                .ok_or_else(no_attribute)?;
+            if !map.has(key) {
+                return Err(no_attribute());
+            }
+            Some(map)
+        };
         let (message, args, result) = match id {
             "attribute.get" | "attribute.base.get" => {
-                let v = if id == "attribute.get" {
-                    map.value(key).map_err(|_| no_attribute())?
+                let computed = id == "attribute.get";
+                let v = if let Some(map) = map {
+                    if computed {
+                        map.value(key)
+                    } else {
+                        map.base_value(key)
+                    }
+                    .map_err(|_| no_attribute())?
                 } else {
-                    map.base_value(key).map_err(|_| no_attribute())?
+                    let kind = if computed {
+                        ValueKind::Computed
+                    } else {
+                        ValueKind::Base
+                    };
+                    self.native_target_attribute(lp, target, attribute, kind)
+                        .ok_or_else(no_attribute)?
                 };
                 let k = if id == "attribute.get" {
                     "commands.attribute.value.get.success"
@@ -987,10 +1012,13 @@ impl crate::game::ServerGame<'_> {
             "attribute.base.reset" => {
                 self.write_attribute(lp, target, attribute, AttributeWrite::ResetBase)
                     .ok_or_else(no_attribute)?;
-                let v = self
-                    .generic_attributes(lp, target)
-                    .and_then(|map| map.base_value(key).ok())
-                    .unwrap_or(0.0);
+                let v = if stand_scale.is_some() {
+                    self.native_target_attribute(lp, target, attribute, ValueKind::Base)
+                } else {
+                    self.generic_attributes(lp, target)
+                        .and_then(|map| map.base_value(key).ok())
+                }
+                .ok_or_else(no_attribute)?;
                 (
                     "commands.attribute.base_value.reset.success",
                     vec![description.clone(), name.clone(), java_double_text(v)],
@@ -1040,9 +1068,30 @@ impl crate::game::ServerGame<'_> {
                 )
             }
             _ => {
-                let v = map
-                    .modifier_value(key, modifier_id)
-                    .map_err(|_| no_modifier())?;
+                let v = if let Some(stand) = stand_scale {
+                    let lv = &lp.common.lv;
+                    mod_api::EntityId::new(stand)
+                        .and_then(|id| lv.store.by_id(id))
+                        .and_then(|row| row.entity_key())
+                        .and_then(|key| lv.bodies.armor_stands.get(key))
+                        .and_then(|stand| {
+                            stand.live.modifiers(
+                                &catalog,
+                                "minecraft:armor_stand",
+                                attribute,
+                                Vec::new,
+                            )
+                        })
+                        .and_then(|modifiers| {
+                            modifiers
+                                .iter()
+                                .find(|modifier| modifier.id() == modifier_id)
+                        })
+                        .map(sunrise_world::attributes::Modifier::amount)
+                } else {
+                    map.and_then(|map| map.modifier_value(key, modifier_id).ok())
+                }
+                .ok_or_else(no_modifier)?;
                 (
                     "commands.attribute.modifier.value.get.success",
                     vec![

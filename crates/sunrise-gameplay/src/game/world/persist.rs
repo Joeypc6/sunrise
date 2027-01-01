@@ -908,6 +908,7 @@ impl crate::game::ServerGame<'_> {
         };
         a.live
             .retain_supplier(self.common.motion.attributes(), "minecraft:armor_stand");
+        a.refresh_scale(self.common.motion.attributes());
         // Entity.<init>: its own random's first draws, saved UUID or not.
         let (mut random, uuid) = with_constructor_random_and_uuid(uuid);
         // LivingEntity initial yaw draw.
@@ -920,7 +921,7 @@ impl crate::game::ServerGame<'_> {
             tag,
             &mut a.attachment_lifetime,
         );
-        self.admit_loaded_raw(
+        if let Some(key) = self.admit_loaded_raw(
             lp,
             raw,
             id,
@@ -931,7 +932,9 @@ impl crate::game::ServerGame<'_> {
             &[],
             |b| &mut b.armor_stands,
             a,
-        );
+        ) {
+            self.refresh_stand_bounds(lp, key);
+        }
     }
 
     /// The saved ender dragon.
