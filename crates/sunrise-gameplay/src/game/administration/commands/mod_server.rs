@@ -1642,10 +1642,23 @@ impl crate::game::ServerGame<'_> {
                 };
                 self.remove_target_now(lp, entity, t);
             }
-            Target::Guest(_) => {
-                return self
+            Target::Guest(id) => {
+                let killed = self
                     .for_player(lp, t, |g, lp| g.kill_target_in_level(lp, Target::Player))
                     .unwrap_or(false);
+                if killed
+                    && let Some((gi, conn)) = self.server.lan.as_ref().and_then(|host| {
+                        host.hub
+                            .guests
+                            .iter()
+                            .enumerate()
+                            .find(|(_, g)| g.entity_id as u32 == id)
+                            .map(|(gi, g)| (gi, g.conn))
+                    })
+                {
+                    self.guest_die(lp, gi, conn);
+                }
+                return killed;
             }
             Target::Player => {
                 if lp
