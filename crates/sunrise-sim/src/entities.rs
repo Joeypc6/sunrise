@@ -2264,6 +2264,8 @@ pub struct ArmorStand {
     pub live: crate::living_attributes::LivingAttributes,
     /// `LivingEntity.getScale` cached when the stand's scale attribute changes.
     scale: f32,
+    /// A scale update to publish at `LivingEntity.refreshDirtyAttributes`.
+    pub scale_dirty: bool,
     /// `Entity.firstTick`: true until its first tick has run.
     pub first_tick: bool,
     pub ground: sunrise_world::ground_support::GroundState,
@@ -2518,6 +2520,7 @@ impl ArmorStand {
             enchantment_equipment: Default::default(),
             live: Default::default(),
             scale: 1.0,
+            scale_dirty: false,
             first_tick: true,
             ground: Default::default(),
             speed_instance: false,
@@ -2667,6 +2670,28 @@ impl ArmorStand {
         // it at 0.5 or less: the damage type `brokenByAnything` receives.
         hit_by.filter(|_| self.health <= 0.5)
     }
+    /// Loading attributes marks the dimensions dirty for the next tick. A
+    /// changed armor-stand metadata flag also refreshes them during the load.
+    pub fn load_scale(
+        &mut self,
+        previous: Option<&Self>,
+        catalog: &std::sync::Arc<sunrise_world::attributes::entity::Catalog>,
+    ) {
+        self.scale = previous.map_or(1.0, |stand| stand.scale);
+        self.scale_dirty = self.live.has_stored_attributes() || self.scale != 1.0;
+        let flags = |stand: &Self| {
+            [
+                stand.small,
+                stand.show_arms,
+                stand.no_base_plate,
+                stand.marker,
+            ]
+        };
+        if flags(self) != previous.map_or([false; 4], flags) {
+            self.refresh_scale(catalog);
+        }
+    }
+
     /// Read the scale from the stand's live attribute map after loading or changing it.
     /// True when the cached value changes.
     pub fn refresh_scale(
@@ -2688,6 +2713,7 @@ impl ArmorStand {
         };
         let changed = self.scale != scale;
         self.scale = scale;
+        self.scale_dirty = false;
         changed
     }
 

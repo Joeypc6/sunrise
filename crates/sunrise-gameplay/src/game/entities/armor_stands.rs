@@ -309,7 +309,7 @@ impl crate::game::ServerGame<'_> {
         cold: sunrise_sim::store::cold::ColdBase,
         mut stand: ArmorStand,
     ) -> EntityKey {
-        stand.refresh_scale(self.common.motion.attributes());
+        stand.load_scale(None, self.common.motion.attributes());
         base.flags.set(BaseFlags::NO_PHYSICS, stand.no_physics());
         let bounds = stand.bounds_at(base.position());
         let kind = base.kind;
@@ -1205,14 +1205,20 @@ impl crate::game::ServerGame<'_> {
             });
         }
         self.commit_stand_motion(lp, key, (pos, vel, fall, fire), on_ground);
-        // ArmorStand.tickHeadTurn copies the view angle to its body after aiStep.
-        if let Some(stand) = lp.common.lv.bodies.armor_stands.get_mut(key) {
+        // `LivingEntity.refreshDirtyAttributes` publishes SCALE near the end of the turn.
+        let resized = if let Some(stand) = lp.common.lv.bodies.armor_stands.get_mut(key) {
             stand.previous_body_yaw = stand.previous_yaw;
             stand.body_yaw = yaw;
             // The end of LivingEntity.tick.
             if stand.impulse_grace > 0 {
                 stand.impulse_grace -= 1;
             }
+            stand.scale_dirty && stand.refresh_scale(self.common.motion.attributes())
+        } else {
+            false
+        };
+        if resized {
+            self.refresh_stand_bounds(lp, key);
         }
         if from != pos {
             self.entity_section_step(lp, id, [from.x, from.y, from.z], [pos.x, pos.y, pos.z]);

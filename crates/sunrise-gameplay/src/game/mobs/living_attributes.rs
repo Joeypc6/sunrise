@@ -742,10 +742,7 @@ impl ServerGame<'_> {
                         .store
                         .by_id(mod_api::EntityId::new(stand)?)?
                         .entity_key()?;
-                    let a = lv.bodies.armor_stands.get_mut(key)?;
-                    if a.refresh_scale(&catalog) {
-                        self.refresh_stand_bounds(lp, key);
-                    }
+                    lv.bodies.armor_stands.get_mut(key)?.scale_dirty = true;
                 }
                 Some(done)
             }

@@ -908,7 +908,7 @@ impl crate::game::ServerGame<'_> {
         };
         a.live
             .retain_supplier(self.common.motion.attributes(), "minecraft:armor_stand");
-        a.refresh_scale(self.common.motion.attributes());
+        a.load_scale(None, self.common.motion.attributes());
         // Entity.<init>: its own random's first draws, saved UUID or not.
         let (mut random, uuid) = with_constructor_random_and_uuid(uuid);
         // LivingEntity initial yaw draw.

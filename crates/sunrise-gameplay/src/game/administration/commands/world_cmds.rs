@@ -1014,11 +1014,12 @@ impl crate::game::ServerGame<'_> {
                     .ok_or_else(no_attribute)?;
                 let v = if stand_scale.is_some() {
                     self.native_target_attribute(lp, target, attribute, ValueKind::Base)
+                        .ok_or_else(no_attribute)?
                 } else {
                     self.generic_attributes(lp, target)
                         .and_then(|map| map.base_value(key).ok())
-                }
-                .ok_or_else(no_attribute)?;
+                        .unwrap_or(0.0)
+                };
                 (
                     "commands.attribute.base_value.reset.success",
                     vec![description.clone(), name.clone(), java_double_text(v)],
