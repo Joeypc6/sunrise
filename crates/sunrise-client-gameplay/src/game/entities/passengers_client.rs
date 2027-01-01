@@ -1,5 +1,4 @@
 use crate::game::ClientGame;
-use indexmap::IndexMap;
 use sunrise_core::geometry::{Aabb, Vec3};
 use sunrise_gameplay_common::game::minecarts::{CartRider, cart_seat};
 use sunrise_gameplay_common::game::native_hooks::rider_position::GameHooks as _;
@@ -8,6 +7,7 @@ use sunrise_gameplay_common::game::passengers_common::{
     turn_mob_in_boat, vehicle_box_width,
 };
 use sunrise_gameplay_common::game::seats_common::Seat;
+use sunrise_gameplay_common::game::side_ops::mobs_rest::MobsRestSideGameExt as _;
 use sunrise_level::fast_hash::FxHashMap;
 use sunrise_sim::mobs::MobRides as _;
 use sunrise_sim::mobs::riders;
@@ -15,9 +15,6 @@ use sunrise_sim::mobs::species::is_animal;
 use sunrise_sim::store::base::EntityBase;
 use sunrise_sim::store::key::EntityKey;
 use sunrise_sim::store::occupant::ClientOccupant;
-
-/// The mobs riding each vehicle, vehicles in the mob store's order.
-type Riding = IndexMap<EntityKey, Vec<EntityKey>>;
 
 /// `EntityType.CUSHION`'s `PASSENGER` attachment height.
 const CUSHION_PASSENGER_Y: f32 = 0.25;
@@ -125,18 +122,6 @@ impl ClientGame<'_> {
         rider: u32,
     ) -> (usize, usize) {
         passenger_place(&self.client_passenger_order(vehicle), Some(rider))
-    }
-
-    /// The mobs riding each vehicle in the riding graph, in the mobs' order.
-    fn client_riding_mobs(&self, lp: &crate::game::ClientTurn) -> Riding {
-        let mut riding = Riding::new();
-        let graph = self.client.replica_store.view().riding();
-        for (key, _) in lp.common.lv.bodies.mobs.iter() {
-            if let Some(vehicle) = graph.vehicle_of(ClientOccupant(key)) {
-                riding.entry(vehicle.key()).or_default().push(key);
-            }
-        }
-        riding
     }
 
     /// Places the mob riders of a boat, minecart, primed TNT or cushion, which seat their own riders.
@@ -345,40 +330,34 @@ impl ClientGame<'_> {
             || bodies.tnts.contains(vehicle)
     }
 
-    fn client_seat_static_mobs(&mut self, lp: &mut crate::game::ClientTurn, riding: &Riding) {
-        for (&vehicle_key, keys) in riding {
-            let Some(vehicle) = self
-                .client
-                .replicas
-                .wire_of_key(vehicle_key)
-                .map(|id| id.get())
-            else {
-                continue;
-            };
-            let Some(seat) = self.client_seat(lp, vehicle) else {
-                continue;
-            };
-            for &key in keys {
-                if self.client.local_chain_seated.contains(&key) {
-                    continue;
-                }
-                let Some(rider) = self.client.replicas.wire_of_key(key) else {
-                    continue;
-                };
-                let position = self.remote_rider_position_override(lp, vehicle, rider.get());
-                let Some(mob) = lp.common.lv.bodies.mobs.get_mut(key) else {
-                    continue;
-                };
-                let at = match position {
-                    Some(at) => at,
-                    None => seat.passenger_position(riders::vehicle_attachment(mob, seat.width)),
-                };
-                mob.extra.passenger = true;
-                self.place_replica(key, at, at);
-                self.unground_replica(key);
-                mob.ai.nav.stop();
-            }
+    /// Places a mob on a vehicle with a static seat: a general row or an armor stand.
+    fn client_seat_static_mob(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        key: EntityKey,
+        vehicle: u32,
+    ) {
+        if self.client.local_chain_seated.contains(&key) {
+            return;
         }
+        let Some(seat) = self.client_seat(lp, vehicle) else {
+            return;
+        };
+        let Some(rider) = self.client.replicas.wire_of_key(key) else {
+            return;
+        };
+        let position = self.remote_rider_position_override(lp, vehicle, rider.get());
+        let Some(mob) = lp.common.lv.bodies.mobs.get_mut(key) else {
+            return;
+        };
+        let at = match position {
+            Some(at) => at,
+            None => seat.passenger_position(riders::vehicle_attachment(mob, seat.width)),
+        };
+        mob.extra.passenger = true;
+        self.place_replica(key, at, at);
+        self.unground_replica(key);
+        mob.ai.nav.stop();
     }
 
     /// Client-side `Entity.positionRider` for a general passenger, whose own vehicle attachment is zero.
@@ -447,7 +426,7 @@ impl ClientGame<'_> {
         Some(Vec3::new(at.x, at.y, at.z))
     }
 
-    /// `EntityAttachment.PASSENGER`'s fallback for a type that declares none: the top of its box.
+    /// `EntityAttachment.PASSENGER`'s height: a declared one, else the top of the vehicle's box.
     fn box_top_attachment(&self, lp: &crate::game::ClientTurn, key: EntityKey) -> Option<f64> {
         let bodies = &lp.common.lv.bodies;
         let height = if bodies.falling.contains(key) || bodies.tnts.contains(key) {
@@ -461,7 +440,7 @@ impl ClientGame<'_> {
         } else if bodies.cushions.contains(key) {
             CUSHION_PASSENGER_Y
         } else {
-            return None;
+            return Some(self.client.replica_store.view().bounds(key)?.size().y);
         };
         Some(f64::from(height))
     }
@@ -794,7 +773,7 @@ impl ClientGame<'_> {
         m.ai.nav.stop();
     }
 
-    /// Client-side `Entity.positionRider` for mobs, displays, interactions, and stands.
+    /// Client-side `Entity.positionRider` for every passenger, each vehicle seated before its own riders as `ClientLevel.tickPassenger` walks a tree.
     pub fn client_position_riders(&mut self, lp: &mut crate::game::ClientTurn) {
         {
             let graph = self.client.replica_store.view().riding();
@@ -804,111 +783,52 @@ impl ClientGame<'_> {
                 }
             }
         }
-        let riding = self.client_riding_mobs(lp);
-        for (&vehicle, riders) in &riding {
-            self.client_seat_vehicle_mobs(lp, vehicle, riders);
-        }
-        // LOOKUP: a mob by wire id
-        let index: FxHashMap<u32, EntityKey> = lp
-            .common
-            .lv
-            .bodies
-            .mobs
-            .iter()
-            .filter_map(|(key, _)| Some((self.client.replicas.wire_of_key(key)?.get(), key)))
-            .collect();
-        let mounted: Vec<(EntityKey, EntityKey, u32)> = riding
-            .iter()
-            .flat_map(|(&vehicle, riders)| {
-                let wire = self.client.replicas.wire_of_key(vehicle).map(|id| id.get());
-                riders
-                    .iter()
-                    .filter_map(move |&key| Some((key, vehicle, wire?)))
-            })
-            .collect();
-        // Seat non-mob-backed rows before mobs use them as vehicles.
-        self.position_remote_general_passengers(lp, false);
-        self.client_seat_static_mobs(lp, &riding);
-        // Riders of riders settle over a few passes.
-        for _ in 0..3 {
-            for &mounted_mob in &mounted {
-                self.client_seat_mounted_mob(lp, mounted_mob, &index);
-            }
-        }
-        // Seat mob-backed rows only after the mobs have reached their seats.
-        self.position_remote_general_passengers(lp, true);
-        let me = self.client.replicas.local_id().map(|id| id.wire.get());
-        let own_seat = lp.common.pl.player.as_ref().map(|p| {
-            p.position
-                .add_vector(Vec3::new(0.0, f64::from(p.dimensions.height), 0.0))
-        });
-        for _ in 0..3 {
-            let mut places: Vec<(u32, u32)> = self
-                .displays()
-                .filter_map(|d| Some((d.wire as u32, self.client_entity_vehicle(d.wire as u32)?)))
-                .chain(
-                    self.client
-                        .interactions
-                        .iter()
-                        .filter_map(|(&id, i)| Some((id as u32, i.vehicle?))),
-                )
-                .collect();
-            places.sort_unstable();
-            places.dedup();
-            // LOOKUP: a passenger's seat by its wire id and its vehicle's
-            let seat_at: FxHashMap<(u32, u32), glam::DVec3> = places
-                .into_iter()
-                .filter_map(|(rider, v)| {
-                    self.client_passenger_riding_position_for(
-                        lp,
-                        v,
-                        Some(rider),
-                        me,
-                        own_seat,
-                        &index,
-                    )
-                    .map(|at| ((rider, v), at))
-                })
-                .collect();
-            let seated: Vec<(EntityKey, i32, glam::DVec3)> = self
-                .displays()
-                .filter_map(|d| {
-                    let vehicle = self.client_entity_vehicle(d.wire as u32)?;
-                    Some((d.key, d.wire, *seat_at.get(&(d.wire as u32, vehicle))?))
-                })
-                .collect();
-            for (key, id, at) in seated {
-                self.client_seat_display(key, id, at);
-            }
-            let seated_interactions: Vec<(i32, glam::DVec3)> = self
-                .client
-                .interactions
-                .iter()
-                .filter_map(|(&id, i)| Some((id, *seat_at.get(&(id as u32, i.vehicle?))?)))
-                .collect();
-            for (id, at) in seated_interactions {
-                self.client_seat_interaction(id, at);
-            }
-        }
-        let stands: Vec<(EntityKey, u32)> = {
-            let graph = self.client.replica_store.view().riding();
-            lp.common
+        let riders = self.client_riders_root_first();
+        if !riders.is_empty() {
+            // LOOKUP: a mob by wire id
+            let index: FxHashMap<u32, EntityKey> = lp
+                .common
                 .lv
                 .bodies
-                .armor_stands
+                .mobs
                 .iter()
-                .filter_map(|(key, _)| {
-                    let vehicle = graph.vehicle_of(ClientOccupant(key))?;
-                    let wire = self.client.replicas.wire_of_key(vehicle.key())?.get();
-                    Some((key, wire))
-                })
-                .collect()
-        };
-        for (key, vehicle) in stands {
-            self.client_seat_stand(lp, key, vehicle, (me, own_seat), &index);
+                .filter_map(|(key, _)| Some((self.client.replicas.wire_of_key(key)?.get(), key)))
+                .collect();
+            let me = self.client.replicas.local_id().map(|id| id.wire.get());
+            let own_seat = lp.common.pl.player.as_ref().map(|p| {
+                p.position
+                    .add_vector(Vec3::new(0.0, f64::from(p.dimensions.height), 0.0))
+            });
+            for (rider, vehicle) in riders {
+                self.client_seat_rider(lp, rider, vehicle, (me, own_seat), &index);
+            }
         }
         self.sync_seated_pick_sections(lp);
         self.client.local_chain_seated.clear();
+    }
+
+    /// Every passenger but the local player, with its vehicle: a vehicle before its own riders.
+    fn client_riders_root_first(&self) -> Vec<(EntityKey, EntityKey)> {
+        let view = self.client.replica_store.view();
+        let graph = view.riding();
+        if !graph.has_entity_riders() {
+            return Vec::new();
+        }
+        let mut riders: Vec<(ClientOccupant, ClientOccupant)> = graph
+            .iter_entity_riders()
+            .filter(|&(_, vehicle)| !graph.is_passenger(vehicle))
+            .collect();
+        let mut next = 0;
+        while let Some(&(vehicle, _)) = riders.get(next) {
+            riders.extend(graph.passengers_of(vehicle).iter().map(|&r| (r, vehicle)));
+            next += 1;
+        }
+        let me = self.client.replicas.local().map(|(key, _)| key);
+        riders
+            .into_iter()
+            .map(|(rider, vehicle)| (rider.key(), vehicle.key()))
+            .filter(|&(rider, _)| Some(rider) != me && view.base(rider).is_some())
+            .collect()
     }
 
     /// Seats a display on its vehicle's passenger point and files it in its pick section.
@@ -936,8 +856,9 @@ impl ClientGame<'_> {
         }
     }
 
-    /// Seats an armor stand on the passenger point of `vehicle`.
-    fn client_seat_stand(
+    /// Seats a passenger that is no player or mob on the passenger point of `vehicle`: it has
+    /// no vehicle attachment of its own.
+    fn client_seat_body(
         &mut self,
         lp: &mut crate::game::ClientTurn,
         key: EntityKey,
@@ -945,10 +866,14 @@ impl ClientGame<'_> {
         (me, own_seat): (Option<u32>, Option<Vec3>),
         index: &FxHashMap<u32, EntityKey>, // LOOKUP
     ) {
-        let stand = self.client.replicas.wire_of_key(key).map(|id| id.get());
-        let Some(at) =
-            self.client_passenger_riding_position_for(lp, vehicle, stand, me, own_seat, index)
-        else {
+        let rider = self.client.replicas.wire_of_key(key).map(|id| id.get());
+        let at = match rider {
+            Some(rider) if Some(vehicle) != me => self
+                .client_general_passenger_position(lp, vehicle, rider)
+                .map(|at| glam::DVec3::new(at.x, at.y, at.z)),
+            _ => self.client_passenger_riding_position_for(lp, vehicle, rider, me, own_seat, index),
+        };
+        let Some(at) = at else {
             return;
         };
         let Some(old) = self.client.replicas.live_pose(key).map(|p| p.old_pos) else {
@@ -960,7 +885,7 @@ impl ClientGame<'_> {
                 let v = lp.common.lv.bodies.mobs.get(j)?;
                 let pose = self.client.replicas.live_pose(j)?;
                 let vehicle_base = self.client_replica_base(j)?;
-                let (seat, count) = passenger_place(&self.client_passenger_order(vehicle), stand);
+                let (seat, count) = passenger_place(&self.client_passenger_order(vehicle), rider);
                 let attachment =
                     sunrise_gameplay_common::game::CommonGame::mob_passenger_attachment(
                         v,
@@ -1014,16 +939,20 @@ impl ClientGame<'_> {
             })
             .collect();
         for (rider, vehicle) in chain {
-            self.client_seat_chain_rider(lp, rider, vehicle, &index);
+            self.client_seat_rider(lp, rider, vehicle, (None, None), &index);
+            if lp.common.lv.bodies.mobs.contains(rider) || self.is_general_row(rider) {
+                self.client.local_chain_seated.push(rider);
+            }
         }
     }
 
-    /// Seats one rider of the local player's chain on `vehicle` as `client_position_riders` seats its kind.
-    fn client_seat_chain_rider(
+    /// `Entity.positionRider` for one rider of `vehicle`, by the rider's kind.
+    fn client_seat_rider(
         &mut self,
         lp: &mut crate::game::ClientTurn,
         rider: EntityKey,
         vehicle: EntityKey,
+        (me, own_seat): (Option<u32>, Option<Vec3>),
         index: &FxHashMap<u32, EntityKey>, // LOOKUP
     ) {
         let (Some(vehicle_wire), Some(rider_wire)) = (
@@ -1033,27 +962,20 @@ impl ClientGame<'_> {
             return;
         };
         if lp.common.lv.bodies.mobs.contains(rider) {
-            let mut riding = Riding::new();
-            riding.insert(vehicle, vec![rider]);
-            self.client_seat_vehicle_mobs(lp, vehicle, &riding[&vehicle]);
-            self.client_seat_static_mobs(lp, &riding);
+            self.client_seat_vehicle_mobs(lp, vehicle, &[rider]);
+            self.client_seat_static_mob(lp, rider, vehicle_wire);
             self.client_seat_mounted_mob(lp, (rider, vehicle, vehicle_wire), index);
-            self.client.local_chain_seated.push(rider);
-        } else if self
-            .client
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.general.rows.contains_key(&(rider_wire as i32)))
-        {
-            self.client.local_chain_seated.push(rider);
-            self.client_seat_general_row(lp, rider, rider_wire, vehicle_wire);
+        } else if self.is_general_row(rider) {
+            if !self.client.local_chain_seated.contains(&rider) {
+                self.client_seat_general_row(lp, rider, rider_wire, vehicle_wire);
+            }
         } else if self.display_key(rider_wire as i32).is_some() {
             if let Some(at) = self.client_passenger_riding_position_for(
                 lp,
                 vehicle_wire,
                 Some(rider_wire),
-                None,
-                None,
+                me,
+                own_seat,
                 index,
             ) {
                 self.client_seat_display(rider, rider_wire as i32, at);
@@ -1063,18 +985,29 @@ impl ClientGame<'_> {
                 lp,
                 vehicle_wire,
                 Some(rider_wire),
-                None,
-                None,
+                me,
+                own_seat,
                 index,
             ) {
                 self.client_seat_interaction(rider_wire as i32, at);
             }
-        } else if lp.common.lv.bodies.armor_stands.contains(rider) {
-            self.client_seat_stand(lp, rider, vehicle_wire, (None, None), index);
+        } else {
+            self.client_seat_body(lp, rider, vehicle_wire, (me, own_seat), index);
         }
     }
 
-    /// Seats one general row on `vehicle` as `position_remote_general_passengers` seats it.
+    /// Whether `key` is a general row the server shows this client.
+    fn is_general_row(&self, key: EntityKey) -> bool {
+        let Some(id) = self.client.replicas.wire_of_key(key) else {
+            return false;
+        };
+        self.client
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.general.rows.contains_key(&(id.get() as i32)))
+    }
+
+    /// `ClientLevel.tickPassenger` for one general row on `vehicle`.
     fn client_seat_general_row(
         &mut self,
         lp: &crate::game::ClientTurn,
@@ -1082,7 +1015,7 @@ impl ClientGame<'_> {
         id: u32,
         vehicle: u32,
     ) {
-        let Some(at) = self.client_general_passenger_position(lp, vehicle, id) else {
+        let Some(at) = self.side_general_passenger_position(lp, vehicle, id) else {
             return;
         };
         let Some(row) = self
@@ -1181,6 +1114,10 @@ impl ClientGame<'_> {
 }
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
+
+#[cfg(test)]
+#[path = "passenger_tree_tests.rs"]
+mod passenger_tree_tests;
 
 #[cfg(test)]
 mod tests {

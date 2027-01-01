@@ -197,6 +197,7 @@ impl crate::game::ServerGame<'_> {
 
     /// Takes `key` out of the level's store; its body column row is the caller's to drop.
     fn discard_stored(&mut self, lp: &mut crate::game::server_side::ServerTurn, key: EntityKey) {
+        self.release_riding(lp, key);
         self.ensure_host_store_scope(lp);
         let Ok(pin) = self
             .server

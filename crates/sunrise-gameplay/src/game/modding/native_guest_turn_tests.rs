@@ -395,15 +395,11 @@ fn a_guests_first_and_respawned_turns_start_from_fresh_values() {
     fn assert_fresh_body(s: &crate::game::server_side::ServerPlayer) {
         assert!(s.last_equipment.is_none());
         assert!(s.potion_enchant_modifiers.is_empty());
-        assert!(
-            s.sculk_steps.is_none() && s.sculk_last_health.is_none() && s.sculk_mount.is_none()
-        );
+        assert!(s.sculk_steps.is_none() && s.sculk_last_health.is_none());
         assert_eq!(s.score_recorded.health_and_absorption, None);
     }
     fn assert_fresh_sculk(s: &crate::game::server_side::ServerPlayer) {
-        assert!(
-            s.sculk_steps.is_none() && s.sculk_last_health.is_none() && s.sculk_mount.is_none()
-        );
+        assert!(s.sculk_steps.is_none() && s.sculk_last_health.is_none());
         assert_eq!(s.score_recorded.health_and_absorption, None);
     }
     with_guests(|game| {
@@ -422,7 +418,6 @@ fn a_guests_first_and_respawned_turns_start_from_fresh_values() {
                 s.left_game = true;
                 s.last_equipment = Some(Default::default());
                 s.sculk_last_health = Some(1.0);
-                s.sculk_mount = Some((5, [0.0; 3]));
             })
             .unwrap();
             // Nothing resets between turns of the same body.

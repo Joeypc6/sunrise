@@ -476,12 +476,18 @@ impl crate::game::ServerGame<'_> {
         self.base_handle_portal(lp, at);
     }
 
-    /// `if (boardingCooldown > 0) --boardingCooldown`, for a mob's own count.
+    /// `if (boardingCooldown > 0) --boardingCooldown`; a player never has one.
     fn base_boarding_cooldown(&mut self, lp: Lp<'_>, at: ServerOccupant) {
         if let ServerOccupant::Entity(key) = at
-            && let Some(mob) = lp.common.lv.bodies.mobs.get_mut(key)
+            && let Some(left) = lp
+                .common
+                .lv
+                .store
+                .base(key)
+                .and_then(|base| base.boarding_cooldown.checked_sub(1))
+            && let Some((mut actor, _)) = self.edit_server(lp).turn_view(key)
         {
-            mob.extra.boarding_cooldown = (mob.extra.boarding_cooldown - 1).max(0);
+            actor.set_boarding_cooldown(left);
         }
     }
 

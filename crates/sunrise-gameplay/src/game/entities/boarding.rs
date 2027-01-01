@@ -21,6 +21,7 @@ use sunrise_sim::lan::{
 };
 use sunrise_sim::store::{
     entity_store::StoreView,
+    key::EntityKey,
     level_lifetime::{LevelInstance, LevelPin, LevelRegistryPin as _},
     occupant::ServerOccupant,
     riding::RideRefusal,
@@ -102,11 +103,25 @@ impl ServerRidePolicy for PlayerVehicleRidePolicy {
     }
 }
 
+/// Where a rider that is no player lands as it leaves its vehicle (`LivingEntity.dismountVehicle`).
+#[derive(Clone, Copy)]
+pub(in crate::game) enum RideExit<'a> {
+    /// Where the vehicle lets it off.
+    Vehicle,
+    /// In the free space around it, no lower than this: its vehicle is gone.
+    Removed(f64),
+    /// Where this cart, in its own tick ahead of its stored row, lets it off.
+    Cart(&'a crate::game::server_side::minecarts::Minecart),
+    /// Where the rider already put itself.
+    Own,
+}
+
 /// `RideTransitionHost` over one server turn: exact resolution and vetoes read the game, edits open one pinned store edit.
 struct ServerGameRideHost<'h, 'g> {
     game: &'h mut ServerGame<'g>,
     lp: &'h mut crate::game::server_side::ServerTurn,
     policy: &'static dyn ServerRidePolicy,
+    exit: RideExit<'h>,
 }
 
 impl ServerGameRideHost<'_, '_> {
@@ -325,6 +340,7 @@ impl RideTransitionHost for ServerGameRideHost<'_, '_> {
         {
             m.extra.passenger = false;
         }
+        self.game.left_vehicle(self.lp, rider, left.0);
         if level == self.lp.common.lv.store.instance()
             && left.1 == 0
             && let ServerOccupant::Entity(vkey) = left.0
@@ -355,6 +371,18 @@ impl RideTransitionHost for ServerGameRideHost<'_, '_> {
         entity_io::settle_vehicle_owner(self.game, self.lp, vehicle_root);
         if rider_root != vehicle_root {
             entity_io::settle_vehicle_owner(self.game, self.lp, rider_root);
+        }
+    }
+
+    fn dismount_vehicle(
+        &mut self,
+        level: LevelInstance,
+        rider: ServerOccupant,
+        vehicle: ServerOccupant,
+    ) {
+        if level == self.lp.common.lv.store.instance() && !self.logically_removed(rider) {
+            self.game
+                .dismount_vehicle(self.lp, rider, vehicle, self.exit);
         }
     }
 
@@ -621,8 +649,52 @@ impl ServerGame<'_> {
             game: self,
             lp,
             policy,
+            exit: RideExit::Vehicle,
         };
-        ride_start(&mut host, rider, vehicle, force, cause)
+        let seat = ride_start(&mut host, rider, vehicle, force, cause)?;
+        if cause.announces() {
+            self.announce_ride(lp, rider);
+        }
+        Ok(seat)
+    }
+
+    /// `Entity.startRiding`'s `sendEventAndTriggers`: `ENTITY_MOUNT` at the vehicle, then `START_RIDING_TRIGGER` for every player on it now.
+    fn announce_ride(&mut self, lp: &mut crate::game::server_side::ServerTurn, rider: ActorRef) {
+        let Ok(rider) = (ServerAtRef { g: self, lp }).resolve_exact(rider) else {
+            return;
+        };
+        let riding = lp.common.lv.store.riding();
+        let Some(vehicle) = riding.vehicle_of(rider.at) else {
+            return;
+        };
+        let aboard: Vec<PlayerBody> = riding
+            .all_passengers_preorder(vehicle)
+            .into_iter()
+            .filter_map(|o| o.player())
+            .collect();
+        self.post_ride_event(lp, "minecraft:entity_mount", rider.at, vehicle);
+        self.server.started_riding.extend(aboard);
+        self.trigger_started_riding(lp);
+    }
+
+    /// `Entity.stopRiding`'s link removal for `rider`, which asks no hook: its boarding cooldown starts, and `ENTITY_DISMOUNT` is heard at the vehicle it left unless the rider was unloaded.
+    pub(in crate::game) fn detach_rider(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        rider: ServerOccupant,
+    ) -> bool {
+        let level = lp.common.lv.store.instance();
+        let mut host = ServerGameRideHost {
+            game: self,
+            lp,
+            policy: &VanillaRidePolicy,
+            exit: RideExit::Vehicle,
+        };
+        let Some((vehicle, _)) = host.edit_stop_riding(level, rider) else {
+            return false;
+        };
+        host.persisted_owner_changed(level, vehicle, rider);
+        true
     }
 
     /// `Entity.stopRiding` for `rider`: false when it rode nothing, `Vetoed` when a listener keeps it seated.
@@ -632,10 +704,22 @@ impl ServerGame<'_> {
         rider: ActorRef,
         force: bool,
     ) -> Result<bool, RideRefusal> {
+        self.stop_riding_to(lp, rider, force, RideExit::Vehicle)
+    }
+
+    /// `stop_riding_actor` that sets a rider other than a player down by `exit`.
+    pub(in crate::game) fn stop_riding_to(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        rider: ActorRef,
+        force: bool,
+        exit: RideExit<'_>,
+    ) -> Result<bool, RideRefusal> {
         let mut host = ServerGameRideHost {
             game: self,
             lp,
             policy: &VanillaRidePolicy,
+            exit,
         };
         ride_stop(&mut host, rider, force)
     }
@@ -696,6 +780,7 @@ impl ServerGame<'_> {
             game: self,
             lp,
             policy: &VanillaRidePolicy,
+            exit: RideExit::Vehicle,
         };
         ride_eject(&mut host, vehicle)
     }
@@ -712,6 +797,7 @@ impl ServerGame<'_> {
             game: self,
             lp,
             policy: &VanillaRidePolicy,
+            exit: RideExit::Vehicle,
         };
         ride_input(&mut host, rider, vehicle, power)
     }
@@ -726,6 +812,7 @@ impl ServerGame<'_> {
             game: self,
             lp,
             policy: &VanillaRidePolicy,
+            exit: RideExit::Vehicle,
         };
         ride_take_jump(&mut host, vehicle)
     }
@@ -798,17 +885,6 @@ impl ServerGame<'_> {
         );
     }
 
-    /// `addPassenger` for the mob `id`, linked to its vehicle just now: it sits on the vehicle's seat.
-    pub fn seat_mob(&mut self, lp: &mut crate::game::server_side::ServerTurn, id: u32) {
-        let Some(rider) = self.level_occupant(lp, id) else {
-            return;
-        };
-        let Some(vehicle) = lp.common.lv.store.riding().vehicle_of(rider) else {
-            return;
-        };
-        self.position_passenger(lp, vehicle, rider);
-    }
-
     /// The riding half of a single conversion once `to` is admitted: `from`'s first passenger moves onto `to`, then `to` takes `from`'s place on its vehicle.
     pub(in crate::game) fn convert_riding(
         &mut self,
@@ -834,17 +910,16 @@ impl ServerGame<'_> {
         };
         if let Some((rider_at, rider)) = passenger {
             let _ = self.stop_riding_actor(lp, rider, false);
-            if let Some(m) = rider_at
-                .entity_key()
-                .and_then(|key| lp.common.lv.bodies.mobs.get_mut(key))
+            if let Some(key) = rider_at.entity_key()
+                && let Some((mut row, _)) = self.edit_server(lp).turn_view(key)
             {
-                m.extra.boarding_cooldown = 0;
+                row.set_boarding_cooldown(0);
             }
             let _ = self.start_riding_actor(lp, rider, to_actor, false, RideCause::MobGoal);
         }
         if let (Some(from_actor), Some(vehicle)) = (from_actor, vehicle) {
             let _ = self.stop_riding_actor(lp, from_actor, false);
-            let _ = self.start_riding_actor(lp, to_actor, vehicle, false, RideCause::MobGoal);
+            let _ = self.start_riding_actor(lp, to_actor, vehicle, false, RideCause::Convert);
         }
     }
 
@@ -882,6 +957,46 @@ impl ServerGame<'_> {
             return;
         };
         self.place_riders(lp, &[(rider, Vec3::new(at.x, at.y, at.z))]);
+    }
+
+    /// `Entity.teleportPassengers`: everything aboard `root` takes its seat by `snapTo`, each vehicle before its own riders.
+    pub(in crate::game) fn teleport_passengers(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        root: ServerOccupant,
+    ) {
+        for rider in lp.common.lv.store.riding().all_passengers_preorder(root) {
+            let Some(vehicle) = lp.common.lv.store.riding().vehicle_of(rider) else {
+                continue;
+            };
+            let Some(key) = rider.entity_key() else {
+                self.position_passenger(lp, vehicle, rider);
+                continue;
+            };
+            if let Some(at) = self.server_passenger_riding_position(lp, vehicle, rider) {
+                self.snap_entity(lp, key, Vec3::new(at.x, at.y, at.z));
+            }
+        }
+    }
+
+    /// `Entity.snapTo(x, y, z)` for the entity of row `key`: its old position moves along and its motion stays.
+    pub(in crate::game) fn snap_entity(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        at: Vec3,
+    ) {
+        let Some(mut base) = lp.common.lv.store.base(key).copied() else {
+            return;
+        };
+        if let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
+            sunrise_sim::mobs::living::teleports::snap_to(m, &mut base, at);
+            self.commit_base(lp, key, &base);
+            return;
+        }
+        if let Some(entity) = self.riding_entity_ref(lp, ServerOccupant::Entity(key)) {
+            let _ = self.entity_set_pos(lp, entity, at.components());
+        }
     }
 
     /// The seat a player passenger takes on `vehicle`: a boat's own, else the vehicle type's override or the shared seat math.
@@ -966,7 +1081,6 @@ mod tests {
     use std::num::NonZeroU32;
     use sunrise_sim::lan::player_record::BodyGuard;
     use sunrise_sim::store::{
-        key::EntityKey,
         riding::{RideRules, RidingGraph},
         riding_authority::Side,
     };
@@ -1143,6 +1257,14 @@ mod tests {
             _level: LevelInstance,
             _vehicle: ServerOccupant,
             _rider: ServerOccupant,
+        ) {
+        }
+
+        fn dismount_vehicle(
+            &mut self,
+            _level: LevelInstance,
+            _rider: ServerOccupant,
+            _vehicle: ServerOccupant,
         ) {
         }
 

@@ -322,7 +322,6 @@ impl crate::game::ServerGame<'_> {
                     slot.extra.passenger = old.extra.passenger;
                     slot.extra.seat = old.extra.seat;
                     slot.extra.vehicle_body = old.extra.vehicle_body;
-                    slot.extra.boarding_cooldown = old.extra.boarding_cooldown;
                     slot.rider = old.rider;
                     // The anger's sounds and alerts, and a bear's stand, are runtime state.
                     if matches!(
@@ -1620,6 +1619,9 @@ impl crate::game::ServerGame<'_> {
         }
         if let Some(key) = super::target_id(t).and_then(|id| entity_key(lp, id)) {
             self.save_live_portal_cooldown(lp, key, &mut tag);
+        }
+        if let Some(rider) = self.riding_target_occupant(lp, t) {
+            crate::game::server_side::entity_io::save_rider_position(self, lp, rider, &mut tag);
         }
         // `Entity.saveWithoutId` writes `Tags` from the live set, only when nonempty.
         if let Tag::Compound(c) = &mut tag {

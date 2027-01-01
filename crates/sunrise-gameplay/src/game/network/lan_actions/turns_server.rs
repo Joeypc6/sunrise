@@ -809,7 +809,6 @@ impl crate::game::ServerGame<'_> {
                         lp.pl.potion_enchant_modifiers = Default::default();
                         lp.pl.sculk_steps = Default::default();
                         lp.pl.sculk_last_health = Default::default();
-                        lp.pl.sculk_mount = Default::default();
                         lp.pl.score_recorded = Default::default();
                     }
                     // A new body starts with no record of the last combat tracker.

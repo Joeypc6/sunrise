@@ -1501,7 +1501,6 @@ impl crate::game::ServerGame<'_> {
         }
         // Only move riders once the new mob's join has succeeded.
         self.convert_riding(lp, from_id, id);
-        self.seat_mob(lp, id);
         if nauseous {
             // `finishConversion` calls the hooked `LivingEntity.addEffect` on the resident mob.
             self.add_mob_effect(
@@ -2050,12 +2049,11 @@ impl crate::game::ServerGame<'_> {
             .base(arrow_key)
             .is_some_and(|b| !b.is_removed())
         {
-            let mut edit = self.edit_server(lp);
-            edit.remove(
+            self.set_removed(
+                lp,
                 arrow_key,
                 sunrise_sim::store::base::RemovalReason::Discarded,
             );
-            drop(edit);
             crate::game::record_departure!(
                 lp.common.lv.dim(),
                 aid,
@@ -3648,15 +3646,7 @@ impl crate::game::ServerGame<'_> {
                 }
                 MobEvent::StartRiding { rider, vehicle } => {
                     if self.mob_goal_start_riding(lp, rider, vehicle) {
-                        self.seat_mob(lp, rider);
                         self.break_leash(lp, rider, true, false);
-                        // sendEventAndTriggers: the server players already on it.
-                        self.server.started_riding.push(vehicle);
-                        if self.server.lan.is_some() && self.server.players.actor_conn().is_none() {
-                            for vehicle in std::mem::take(&mut self.server.started_riding) {
-                                self.trigger_started_riding(lp, vehicle);
-                            }
-                        }
                     }
                 }
                 // The borrowed tick has already applied these fish events,

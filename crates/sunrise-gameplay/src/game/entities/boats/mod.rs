@@ -1150,7 +1150,8 @@ impl crate::game::ServerGame<'_> {
     ) -> Vec3 {
         self.boat_dismount(lp, key, &Rider::mob(m, yaw)).0
     }
-    fn boat_dismount(
+    /// Where the boat `key` lets `rider` off, and the pose it takes there.
+    pub(in crate::game::server_side) fn boat_dismount(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         key: EntityKey,

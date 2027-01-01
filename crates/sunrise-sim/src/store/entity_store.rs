@@ -2862,6 +2862,7 @@ fn unsynced_base_snapshot(base: &EntityBase) -> UnsyncedBaseSnapshot {
         fall_distance: base.fall_distance,
         fire_ticks: base.fire_ticks,
         portal_cooldown: base.portal_cooldown,
+        boarding_cooldown: base.boarding_cooldown,
         tick_count: base.tick_count,
         flags: base.flags,
     }
@@ -2875,6 +2876,7 @@ fn restore_unsynced_base(base: &mut EntityBase, before: UnsyncedBaseSnapshot) {
     base.fall_distance = before.fall_distance;
     base.fire_ticks = before.fire_ticks;
     base.portal_cooldown = before.portal_cooldown;
+    base.boarding_cooldown = before.boarding_cooldown;
     base.tick_count = before.tick_count;
     base.flags = before.flags;
 }
@@ -3430,6 +3432,11 @@ impl<O: Occupant> LiveActorMut<'_, O> {
     pub fn set_portal_cooldown(&mut self, portal_cooldown: i32) {
         self.capture_base();
         self.base.portal_cooldown = portal_cooldown;
+    }
+
+    pub fn set_boarding_cooldown(&mut self, boarding_cooldown: u8) {
+        self.capture_base();
+        self.base.boarding_cooldown = boarding_cooldown;
     }
 
     pub fn tick_count_mut(&mut self) -> &mut u32 {

@@ -174,7 +174,7 @@ impl crate::game::ServerGame<'_> {
             self.ensure_host_store_scope(lp);
             self.journal_scoreboard();
         }
-        self.edit_server(lp).remove(key, reason);
+        self.set_removed(lp, key, reason);
         if family == Family::Knot && !self.common.transactions.is_empty() {
             if let Some(knot) = lp.common.lv.bodies.knots.remove(key) {
                 self.journal_removed_knot(lp, key, knot);

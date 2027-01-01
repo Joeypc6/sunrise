@@ -30,16 +30,6 @@ pub fn trap_horse_scatter(random: &mut LegacyRandom) -> (f64, f64) {
 }
 
 impl ServerGame<'_> {
-    /// `Entity.startRiding` for two mobs.
-    pub(in crate::game::server_side) fn mount_mob(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        rider: u32,
-        vehicle: u32,
-    ) {
-        self.try_mount_mob(lp, rider, vehicle);
-    }
-
     /// `Entity.startRiding` for two mobs: false when a mod canceled it.
     pub fn try_mount_mob(
         &mut self,
@@ -214,7 +204,7 @@ impl ServerGame<'_> {
                 };
                 cart_seat(bodies.carts.get(key)?, pos, base.yaw, rider)
             }
-            Family::Tnt | Family::Cushion => {
+            Family::Cushion => {
                 seat_offset_for_vehicle(kind, pos, offset(vehicle_box_width(kind)?))?
             }
             _ => {

@@ -202,12 +202,12 @@ impl crate::game::ServerGame<'_> {
             g: &mut *self,
             lp: &mut *lp,
         });
-        self.turtle_helmet_tick(lp);
         self.apply_effect_status(lp);
     }
     /// `Player.tick` -> `turtleHelmetTick`: with a turtle helmet on the head
     /// and the eyes out of the water, Water Breathing for 200 ticks (no
-    /// particles, an icon).
+    /// particles, an icon). `Player.tick` runs it after the item in use, so milk
+    /// drunk to the end does not take what this tick grants.
     pub(in crate::game::server_side) fn turtle_helmet_tick(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -691,9 +691,12 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         cloud: Breath,
     ) -> Option<(u32, EntityKey)> {
-        self.spawn_cloud_body_with_saved(lp, cloud, None, None)
+        let (id, key) = self.spawn_cloud_body_with_saved(lp, cloud, None, None)?;
+        self.native_joins_flush(lp, false, 0);
+        self.lan_add_joined(lp, key);
+        Some((id, key))
     }
-    /// `spawn_cloud_body` with the common entity fields, the unknown keys and the UUID of a saved cloud.
+    /// `spawn_cloud_body` with the common entity fields, the unknown keys and the UUID of a saved cloud; the load pass tells its join.
     fn spawn_cloud_body_with_saved(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -730,8 +733,6 @@ impl crate::game::ServerGame<'_> {
         edit.commit()?;
         lp.common.lv.bodies.clouds.insert(key, cloud);
         self.sync_family_slots(lp, key);
-        self.native_joins_flush(lp, false, 0);
-        self.lan_add_joined(lp, key);
         Some((id, key))
     }
     pub fn apply_effect_action(
@@ -1968,7 +1969,7 @@ impl crate::game::ServerGame<'_> {
             self.sync_cloud_slots(lp, key);
             return Ok(());
         }
-        self.edit_server(lp).remove(key, RemovalReason::Discarded);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         crate::game::record_departure!(
             lp.common.lv.dim(),
             id,

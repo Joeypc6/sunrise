@@ -298,10 +298,10 @@ fn a_tnt_cart_detonates_only_when_a_collision_stops_a_moving_one() {
 }
 use sunrise_gameplay::game::server_side::minecarts_server::CartIndex;
 use sunrise_gameplay_common::game::minecarts::{
-    BlockStateId, CartKind, CartRider, Minecart, Species, Vec3, can_ride_cart, cart_is_destroyed,
-    cart_key, cart_seat, container_keep, default_display_offset, display_offset,
-    forget_unreadable_display, offered_pickup, pickup_instead_of_push, push_along,
-    shown_unless_air, takes_push_from_cart, tnt_ignites_by_collision,
+    BlockStateId, CartKind, CartRider, Minecart, Species, Vec3, cart_is_destroyed, cart_key,
+    cart_seat, container_keep, default_display_offset, display_offset, forget_unreadable_display,
+    offered_pickup, pickup_instead_of_push, push_along, shown_unless_air, takes_push_from_cart,
+    tnt_ignites_by_collision,
 };
 
 /// Issue #8624: chest and hopper carts keep 0.995 of their speed when
@@ -599,18 +599,9 @@ fn a_spawner_cart_keeps_its_spawner_and_drops_a_minecart() {
 #[test]
 fn a_cow_boards_an_empty_cart_and_an_iron_golem_does_not() {
     assert!(pickup_instead_of_push(Species::Cow, false, false));
-    assert!(can_ride_cart(Species::Cow, 0));
     assert!(!pickup_instead_of_push(Species::IronGolem, false, false));
     assert!(!pickup_instead_of_push(Species::Cow, false, true));
     assert!(!pickup_instead_of_push(Species::Cow, true, false));
-    assert!(!can_ride_cart(Species::Cow, 60));
-    assert!(!can_ride_cart(Species::Warden, 0));
-}
-
-/// `WitherBoss.canRide` returns false, so a moving cart cannot scoop the boss up.
-#[test]
-fn a_wither_never_rides_a_cart() {
-    assert!(!can_ride_cart(Species::Wither, 0));
 }
 
 #[test]
@@ -757,7 +748,6 @@ fn a_cart_picks_up_a_shulker_but_not_a_dead_one() {
     assert!(!offered_pickup(false, Species::Bat, true));
     assert!(offered_pickup(true, Species::Cow, true));
     assert!(pickup_instead_of_push(Species::Shulker, false, false));
-    assert!(can_ride_cart(Species::Shulker, 0));
 }
 
 /// A shulker already riding a boat is no pickup candidate and `Shulker.push` is a no-op.
