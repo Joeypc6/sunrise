@@ -3146,6 +3146,13 @@ impl crate::game::ServerGame<'_> {
                         thrown.thrower = Some(thrower);
                     }
                 }
+                MobEvent::AllayDropItemOnBlock { player, pos, stack } => {
+                    self.for_each_player(lp, |g, lp| {
+                        if g.acting_uuid(lp) == player && !g.spectator(&lp.common) {
+                            g.trigger_block(lp, "minecraft:allay_drop_item_on_block", pos, &stack);
+                        }
+                    });
+                }
                 MobEvent::DropStack { mob, stack, at } => {
                     self.native_entity_drop_item(lp, mob, &stack.item, stack.count as i32, at);
                     self.spawn_item_own(lp, stack, at, 10);

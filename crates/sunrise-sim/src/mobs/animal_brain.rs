@@ -9,7 +9,8 @@
 //! own random drives positions, sounds and jumps. `RunOne` shuffles with a
 //! random of its own, seeded when it is built.
 use super::{
-    Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld, Species, Who, armadillo,
+    Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld, PlayerView, Species, Who, allay,
+    armadillo,
     brain::{Timed, living_near},
     camel, equine,
     item_sensor::RememberedDrop,
@@ -109,6 +110,7 @@ pub enum Tracker {
         drop: RememberedDrop,
         eye: bool,
     },
+    PlayerByUuid([i32; 4]),
     Block([i32; 3]),
     /// A `BlockPosTracker` of a point, not of a block's middle.
     Point(Vec3),
@@ -138,6 +140,10 @@ impl Tracker {
                 }
                 Some(at.components())
             }
+            Tracker::PlayerByUuid(uuid) => w
+                .player_location_by_uuid(uuid)
+                .filter(|p| !p.spectator)
+                .map(|player| player.eye),
             Tracker::Block(p) => Some([
                 f64::from(p[0]) + 0.5,
                 f64::from(p[1]) + 0.5,
@@ -157,6 +163,10 @@ impl Tracker {
                 }
             }),
             Tracker::Item { ref drop, .. } => Some(block_of(drop.position(w.side.dropped_items()))),
+            Tracker::PlayerByUuid(uuid) => w
+                .player_location_by_uuid(uuid)
+                .filter(|p| !p.spectator)
+                .map(|player| block_of(Vec3::new(player.eye[0], player.eye[1], player.eye[2]))),
             Tracker::Block(p) => Some(p),
             Tracker::Point(p) => Some(block_of(p)),
         }
@@ -192,8 +202,34 @@ impl WalkTarget {
 /// cache of `Sensor.isEntityTargetable`.
 #[derive(Clone, Debug, Default)]
 pub struct Visible {
-    list: Vec<Who>,
-    cache: Vec<(Who, bool)>,
+    list: Vec<VisibleEntity>,
+    cache: Vec<(VisibleEntity, bool)>,
+}
+
+/// A visible player keeps its identity when the tick changes its selected player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VisibleEntity {
+    Mob(u32),
+    Player([i32; 4]),
+}
+
+impl VisibleEntity {
+    fn from_target(w: &MobWorld, who: Who) -> Option<Self> {
+        match who {
+            Who::Mob(id) => Some(Self::Mob(id)),
+            Who::Player => Some(Self::Player(w.selected_player()?.uuid)),
+        }
+    }
+
+    fn target(self, w: &MobWorld) -> Option<Who> {
+        match self {
+            Self::Mob(id) => Some(Who::Mob(id)),
+            Self::Player(uuid) => w
+                .selected_player()
+                .filter(|player| player.uuid == uuid)
+                .map(|_| Who::Player),
+        }
+    }
 }
 
 /// The memories these brains register.
@@ -459,8 +495,7 @@ fn build(m: &mut Mob, seeds: &mut dyn FnMut() -> i64) {
         (kind == Kind::CopperGolem).then(|| 60 + m.random.next_int_bound(40).unwrap_or(0));
     let rates = kind.sensors().iter().map(|s| (*s, s.scan_rate()));
     let (list, sensors) = super::brain::born(&mut m.random, rates, seeds, |seeds| match kind {
-        // The allay's existing goals consume its brain's item sensor.
-        Kind::Allay => Vec::new(),
+        Kind::Allay => allay_package(seeds()),
         Kind::Armadillo => armadillo_package(seeds),
         Kind::Axolotl => axolotl_package(seeds()),
         Kind::Sniffer => sniffer_package(seeds()),
@@ -627,6 +662,9 @@ pub(super) fn tick_until_birth(
     ensure_brain(m, base);
     brain(m)?;
     // forgetOutdatedMemories
+    if m.species() == Species::Allay {
+        allay::start_brain_tick(m);
+    }
     mem(m).tick();
     tick_sensors(m, base, synced.read(), w, level.damage_tags());
     if m.species() == Species::Armadillo {
@@ -837,55 +875,88 @@ pub(super) fn tick_sensors(
 /// `NearestLivingEntitySensor`: everything alive within the follow range,
 /// nearest first.
 fn sense_living(m: &mut Mob, base: &EntityBase, w: &MobWorld) {
-    let list = living_near(m, base, w);
+    let nearby = living_near(m, base, w);
+    let mut list: Vec<_> = nearby
+        .iter()
+        .filter_map(|&who| VisibleEntity::from_target(w, who))
+        .collect();
+    // A remembered owner can be in range even when this tick selected another player.
+    if let Some(uuid) = m.extra.owner.filter(|_| m.extra.tame)
+        && !list.contains(&VisibleEntity::Player(uuid))
+        && let Some((player, _)) = w.player_view_by_uuid(uuid)
+    {
+        let r = m.attrs.follow_range;
+        let area = m.bounds(base).inflate(Vec3::new(r, r, r));
+        if player.alive && player.bounds.intersects(area) {
+            list.push(VisibleEntity::Player(uuid));
+        }
+    }
     let mm = mem(m);
-    mm.mobs.set_list(list.clone());
+    mm.mobs.set_list(nearby);
     mm.visible_mobs.set(Visible {
         list,
         cache: Vec::new(),
     });
 }
+
+/// `TargetingConditions.forNonCombat()` for a player already resolved by the caller.
+fn player_targetable(m: &mut Mob, base: &EntityBase, w: &MobWorld, player: &PlayerView) -> bool {
+    if !player.alive || player.spectator {
+        return false;
+    }
+    let range = (m.attrs.follow_range
+        * w.player_visibility(
+            player,
+            base.id.get(),
+            player.visibility_percent(m.species()),
+        ))
+    .max(2.0);
+    m.distance_sqr(base, player.position) <= range * range
+        && if w
+            .selected_player()
+            .is_some_and(|selected| std::ptr::eq(selected, player))
+        {
+            m.sees(base, w, Who::Player)
+        } else {
+            m.sight_line_to(base, w, player.eye).unwrap_or(false)
+        }
+}
+
 /// `Sensor.isEntityTargetable`: `TargetingConditions.forNonCombat()` within
 /// the follow range, in sight.
 fn targetable(m: &mut Mob, base: &EntityBase, w: &MobWorld, who: Who) -> bool {
-    let range = m.attrs.follow_range;
     match who {
-        Who::Player => {
-            // TargetingConditions.forNonCombat(): in range (scaled by the
-            // player's visibility, at least 2) and in sight.
-            let Some(p) = w.selected_player() else {
-                return false;
-            };
-            if !p.alive || p.spectator {
-                return false;
-            }
-            let r = (range
-                * w.player_visibility(p, base.id.get(), p.visibility_percent(m.species())))
-            .max(2.0);
-            m.distance_sqr(base, p.position) <= r * r && m.sees(base, w, who)
-        }
+        Who::Player => w
+            .selected_player()
+            .is_some_and(|p| player_targetable(m, base, w, p)),
         Who::Mob(id) => {
+            let range = m.attrs.follow_range;
             let Some(s) = w.seen(id) else { return false };
             s.alive && m.distance_sqr(base, s.position) <= range * range && m.sees(base, w, who)
         }
     }
 }
-/// The visible-entities memory's line-of-sight test, cached per memory.
-fn visible_test(m: &mut Mob, base: &EntityBase, w: &MobWorld, who: Who) -> bool {
-    match mem_ref(m).and_then(|mm| mm.visible_mobs.get()) {
-        Some(v) => {
-            if let Some(&(_, r)) = v.cache.iter().find(|(k, _)| *k == who) {
-                return r;
-            }
-        }
-        None => return false,
+
+/// The visible-entities memory's line-of-sight test, cached per entity until the next scan.
+fn visible_test(m: &mut Mob, base: &EntityBase, w: &MobWorld, entity: VisibleEntity) -> bool {
+    let Some(visible) = mem_ref(m).and_then(|mm| mm.visible_mobs.get()) else {
+        return false;
+    };
+    if let Some(&(_, visible)) = visible.cache.iter().find(|(key, _)| *key == entity) {
+        return visible;
     }
-    let r = targetable(m, base, w, who);
-    if let Some(v) = mem(m).visible_mobs.v.as_mut() {
-        v.cache.push((who, r));
+    let result = match entity {
+        VisibleEntity::Mob(id) => targetable(m, base, w, Who::Mob(id)),
+        VisibleEntity::Player(uuid) => w
+            .player_view_by_uuid(uuid)
+            .is_some_and(|(player, _)| player_targetable(m, base, w, player)),
+    };
+    if let Some(visible) = mem(m).visible_mobs.v.as_mut() {
+        visible.cache.push((entity, result));
     }
-    r
+    result
 }
+
 /// `NearestVisibleLivingEntities.findClosest`.
 fn find_closest(
     m: &mut Mob,
@@ -894,15 +965,28 @@ fn find_closest(
     filter: impl Fn(&Mob, Who) -> bool,
 ) -> Option<Who> {
     let list = mem_ref(m)?.visible_mobs.get()?.list.clone();
-    list.into_iter()
-        .find(|&who| filter(m, who) && visible_test(m, base, w, who))
+    list.into_iter().find_map(|entity| {
+        let who = entity.target(w)?;
+        (filter(m, who) && visible_test(m, base, w, entity)).then_some(who)
+    })
 }
+
 /// `NearestVisibleLivingEntities.contains(entity)`.
 fn visible_contains(m: &mut Mob, base: &EntityBase, w: &MobWorld, who: Who) -> bool {
+    VisibleEntity::from_target(w, who)
+        .is_some_and(|entity| visible_entity_contains(m, base, w, entity))
+}
+
+fn visible_entity_contains(
+    m: &mut Mob,
+    base: &EntityBase,
+    w: &MobWorld,
+    entity: VisibleEntity,
+) -> bool {
     let listed = mem_ref(m)
         .and_then(|mm| mm.visible_mobs.get())
-        .is_some_and(|v| v.list.contains(&who));
-    listed && visible_test(m, base, w, who)
+        .is_some_and(|visible| visible.list.contains(&entity));
+    listed && visible_test(m, base, w, entity)
 }
 /// `PlayerSensor`.
 fn sense_players(m: &mut Mob, base: &EntityBase, synced: MobSyncedRef<'_>, w: &MobWorld) {
@@ -1105,6 +1189,7 @@ impl Gate {
 
 #[derive(Clone, Debug)]
 enum B {
+    Allay(AllayBehavior),
     ArmadilloRollOut(bool),
     ArmadilloBallUp(Timed),
     AxolotlAction {
@@ -1179,9 +1264,14 @@ enum B {
     CamelSitting(Timed),
     /// `RandomLookAround(150..250, 30, 0, 0)`.
     LookAround(Timed),
-    /// `SetEntityLookTargetSometimes.create(PLAYER, 6, 40..80)`: running,
+    /// `SetEntityLookTargetSometimes`: running,
     /// and the ticker's ticks until the next start.
-    LookAtPlayerSometimes(bool, i32),
+    LookAtEntitySometimes {
+        running: bool,
+        ticks: i32,
+        filter: LookFilter,
+        delay: (i32, i32),
+    },
     /// `InteractWithDoor.create()`: opens the doors on the path and closes
     /// the ones it has passed.
     InteractWithDoor {
@@ -1193,9 +1283,27 @@ enum B {
     Transport(Box<super::transport_items::Transport>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookFilter {
+    Player,
+    AnyLiving,
+}
+
+fn look_at_entity_sometimes(filter: LookFilter, delay: (i32, i32)) -> B {
+    B::LookAtEntitySometimes {
+        running: false,
+        ticks: 0,
+        filter,
+        delay,
+    }
+}
+
+include!("animal_brain/allay_schedule.rs");
+
 impl B {
     fn running(&self) -> bool {
         match self {
+            B::Allay(behavior) => behavior.timing.running,
             B::ArmadilloBallUp(t)
             | B::PlayDead(t)
             | B::Swim(t)
@@ -1217,7 +1325,7 @@ impl B {
             | B::LookAround(t)
             | B::CountDownTransport(t) => t.running,
             B::Transport(x) => x.running,
-            B::LookAtPlayerSometimes(running, _) => *running,
+            B::LookAtEntitySometimes { running, .. } => *running,
             B::InteractWithDoor { running, .. } => *running,
             B::ArmadilloRollOut(running)
             | B::AxolotlAction { running, .. }
@@ -1233,6 +1341,7 @@ impl B {
     /// cleared with the rest).
     fn reset(&mut self) {
         match self {
+            B::Allay(behavior) => behavior.timing.running = false,
             B::ArmadilloBallUp(t)
             | B::PlayDead(t)
             | B::Swim(t)
@@ -1275,7 +1384,7 @@ impl B {
                 | B::AxolotlAction { .. }
                 | B::WalkToLookTarget { .. }
                 | B::LookAtPlayer(_)
-                | B::LookAtPlayerSometimes(..)
+                | B::LookAtEntitySometimes { .. }
                 | B::InteractWithDoor { .. }
                 | B::Stroll { .. }
                 | B::FollowAdult { .. }
@@ -1287,7 +1396,7 @@ impl B {
             | B::AxolotlAction { running, .. }
             | B::WalkToLookTarget { running, .. }
             | B::LookAtPlayer(running)
-            | B::LookAtPlayerSometimes(running, _)
+            | B::LookAtEntitySometimes { running, .. }
             | B::InteractWithDoor { running, .. }
             | B::Stroll { running, .. }
             | B::FollowAdult { running, .. } => *running = on,
@@ -1306,6 +1415,7 @@ impl B {
         }
         let now = cx.now;
         match self {
+            B::Allay(behavior) => behavior.try_start(m, cx),
             B::ArmadilloBallUp(t) => {
                 if !armadillo::can_start_ball_up(cx.base) || !cx.begin(t) {
                     return false;
@@ -1612,7 +1722,7 @@ impl B {
             | B::AxolotlAction { .. }
             | B::WalkToLookTarget { .. }
             | B::LookAtPlayer(_)
-            | B::LookAtPlayerSometimes(..)
+            | B::LookAtEntitySometimes { .. }
             | B::InteractWithDoor { .. }
             | B::Stroll { .. }
             | B::FollowAdult { .. } => unreachable!("one-shots trigger"),
@@ -1704,7 +1814,12 @@ impl B {
                 interact_with_doors(m, cx, from, next);
                 true
             }
-            B::LookAtPlayerSometimes(_, ref mut ticks) => {
+            B::LookAtEntitySometimes {
+                ref mut ticks,
+                filter,
+                delay: (min, max),
+                ..
+            } => {
                 let mm = mem(m);
                 if mm.look_target.present() || !mm.visible_mobs.present() {
                     return false;
@@ -1712,25 +1827,17 @@ impl B {
                 let w = cx.w;
                 let at = cx.base.position();
                 let found = find_closest(m, cx.base, w, |_, who| {
-                    who == Who::Player
+                    (filter == LookFilter::AnyLiving || who == Who::Player)
                         && w.target_info(who)
                             .is_some_and(|t| t.position.distance_squared(at) <= 36.0)
                 });
                 let Some(t) = found else { return false };
-                // Ticker.tickDownAndCheck (UniformInt 40..80 on the level random).
+                // The look ticker samples the delay from the level random.
                 if *ticks == 0 {
                     let Ok(random) = cx.level.random() else {
                         return false;
                     };
-                    let kind = brain_mut(m).kind;
-                    *ticks = if matches!(
-                        kind,
-                        Kind::Axolotl | Kind::Tadpole | Kind::Camel | Kind::Armadillo
-                    ) {
-                        30 + random.next_int_bound(31).unwrap_or(0) - 1
-                    } else {
-                        40 + random.next_int_bound(41).unwrap_or(0) - 1
-                    };
+                    *ticks = min + random.next_int_bound(max - min + 1).unwrap_or(0) - 1;
                     return false;
                 }
                 *ticks -= 1;
@@ -1822,6 +1929,7 @@ impl B {
         }
         let now = cx.now;
         match self {
+            B::Allay(behavior) => behavior.tick_or_stop(m, cx),
             B::ArmadilloBallUp(t) => {
                 if t.timed_out(now) || !armadillo::scared(m) {
                     self.do_stop(m, cx);
@@ -2087,7 +2195,7 @@ impl B {
             B::ArmadilloRollOut(_)
             | B::WalkToLookTarget { .. }
             | B::LookAtPlayer(_)
-            | B::LookAtPlayerSometimes(..)
+            | B::LookAtEntitySometimes { .. }
             | B::InteractWithDoor { .. }
             | B::Stroll { .. }
             | B::FollowAdult { .. } => {}
@@ -2102,6 +2210,7 @@ impl B {
         }
         let now = cx.now;
         match self {
+            B::Allay(behavior) => behavior.timing.running = false,
             B::ArmadilloBallUp(t) => {
                 t.running = false;
                 if !armadillo::can_stay_rolled_up(m, cx.base, cx.w.rides) {
@@ -2225,7 +2334,7 @@ impl B {
             B::ArmadilloRollOut(_)
             | B::WalkToLookTarget { .. }
             | B::LookAtPlayer(_)
-            | B::LookAtPlayerSometimes(..)
+            | B::LookAtEntitySometimes { .. }
             | B::InteractWithDoor { .. }
             | B::Stroll { .. }
             | B::FollowAdult { .. } => {}
@@ -2259,6 +2368,11 @@ fn tracker_visible(m: &mut Mob, base: &EntityBase, w: &MobWorld, t: Tracker) -> 
         }
         // EntityTracker only checks the visible-living memory for living targets.
         Tracker::Item { .. } | Tracker::Block(_) | Tracker::Point(_) => true,
+        Tracker::PlayerByUuid(uuid) => {
+            w.player_view_by_uuid(uuid)
+                .is_some_and(|(player, _)| player.alive)
+                && visible_entity_contains(m, base, w, VisibleEntity::Player(uuid))
+        }
     }
 }
 /// `MoveToTargetSink.reachedTarget`.
@@ -2514,7 +2628,11 @@ fn armadillo_package(seeds: &mut dyn FnMut() -> i64) -> Vec<Entry> {
     let e = |prio, act, b| Entry { prio, act, b };
     vec![
         e(0, Act::Core, B::Swim(Timed::new(60, 60))),
-        e(0, Act::Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(
+            0,
+            Act::Idle,
+            look_at_entity_sometimes(LookFilter::Player, (30, 60)),
+        ),
         e(0, Act::Panic, B::ArmadilloBallUp(Timed::new(6000, 6000))),
         e(
             1,
@@ -2689,7 +2807,11 @@ fn copper_golem_package(seed: i64) -> Vec<Entry> {
         e(0, Act::Idle, B::Transport(Box::default())),
         // Priority 1.
         e(1, Act::Core, B::LookAtTargetSink(Timed::new(45, 90))),
-        e(1, Act::Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(
+            1,
+            Act::Idle,
+            look_at_entity_sometimes(LookFilter::Player, (40, 80)),
+        ),
         // Priority 2: RunOne(stroll or do nothing) while there is no walk
         // target and the transport cools down.
         e(2, Act::Core, move_to_target_sink(150, 250)),
@@ -2753,7 +2875,11 @@ fn camel_package(seeds: &mut dyn FnMut() -> i64) -> Vec<Entry> {
     vec![
         // Priority 0.
         e(0, Core, B::Swim(Timed::new(60, 60))),
-        e(0, Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(
+            0,
+            Idle,
+            look_at_entity_sometimes(LookFilter::Player, (30, 60)),
+        ),
         // Priority 1.
         e(
             1,
@@ -3334,7 +3460,11 @@ fn tadpole_package(seed: i64) -> Vec<Entry> {
                 speed: 2.0,
             },
         ),
-        e(0, Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(
+            0,
+            Idle,
+            look_at_entity_sometimes(LookFilter::Player, (30, 60)),
+        ),
         // Priority 1.
         e(1, Core, B::LookAtTargetSink(Timed::new(45, 90))),
         e(
@@ -3458,7 +3588,11 @@ fn axolotl_package(seed: i64) -> Vec<Entry> {
     vec![
         // Native activity slots, merged by behavior priority.
         e(0, Core, B::LookAtTargetSink(Timed::new(45, 90))),
-        e(0, Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(
+            0,
+            Idle,
+            look_at_entity_sometimes(LookFilter::Player, (30, 60)),
+        ),
         e(0, Fight, action(StopAttack)),
         e(0, PlayDead, B::PlayDead(Timed::new(200, 200))),
         e(1, Core, move_to_target_sink(150, 250)),
@@ -3547,6 +3681,7 @@ fn tracker(t: &Tracker) -> String {
         Tracker::Entity { who: e, .. } => who(*e),
         Tracker::Item { drop, .. } => format!("e{}", drop.id().get()),
         Tracker::Block(p) => pos(*p),
+        Tracker::PlayerByUuid(_) => "player".into(),
         Tracker::Point(p) => pos(block_of(*p)),
     }
 }
@@ -3758,8 +3893,8 @@ mod axolotl_parity_tests {
                 let prey_id = prey.base.id.get();
                 let mut brain = empty_brain();
                 brain.mem.visible_mobs.set(Visible {
-                    list: vec![Who::Mob(prey_id)],
-                    cache: vec![(Who::Mob(prey_id), true)],
+                    list: vec![VisibleEntity::Mob(prey_id)],
+                    cache: vec![(VisibleEntity::Mob(prey_id), true)],
                 });
                 axolotl.extra.animal_brain = Some(Box::new(brain));
                 sense_axolotl_attackables(&mut axolotl.mob, &axolotl.base, &w);

@@ -101,6 +101,30 @@ impl sunrise_sim::mobs::WhoLookup for crate::game::server_side::ServerAtRef<'_, 
         self.g.resolve_who_by_uuid(self.lp, uuid)
     }
 
+    fn player_location(&self, uuid: [i32; 4]) -> Option<sunrise_sim::mobs::PlayerLocation> {
+        use sunrise_sim::lan::playerdata::ints_uuid;
+
+        let body = self.lp.common.lv.store.by_uuid(ints_uuid(uuid))?.player()?;
+        let player = self.g.view_player(self.lp, body.key).ok()?;
+        let [x, y, z] = player.body().body.position();
+        let eye = if let Some(identity) = player.records.identity(body.key) {
+            let host = self.g.server.lan.as_ref()?;
+            let guest = host.hub.guest(identity.conn)?;
+            if guest.is_fake() || !host.hub.here(self.lp.lv.hub_level(), guest) {
+                return None;
+            }
+            guest.eye(player.body(), player.mode())
+        } else {
+            player.target.location.ok()?.eye
+        };
+        Some(sunrise_sim::mobs::PlayerLocation {
+            uuid,
+            position: Vec3::new(x, y, z),
+            eye,
+            spectator: player.mode().spectator(),
+        })
+    }
+
     fn mob_uuid(&self, id: u32) -> Option<[i32; 4]> {
         let lv = &self.lp.common.lv;
         mod_api::EntityId::new(id)

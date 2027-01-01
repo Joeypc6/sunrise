@@ -103,7 +103,7 @@ fn a_mob_in_love_passes_over_a_panicking_partner() {
             let seen = b.seen(&crate::mobs::EmptyRides, None, &items);
             with_prepared_test_world(&[seen], |w, _| {
                 mem(&mut a.mob).visible_mobs.set(Visible {
-                    list: vec![Who::Mob(2)],
+                    list: vec![VisibleEntity::Mob(2)],
                     ..Visible::default()
                 });
                 let partner = breed_partner(&mut a.mob, &a.base, a.synced.read(), w);
