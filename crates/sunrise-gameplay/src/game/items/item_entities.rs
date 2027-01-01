@@ -1753,6 +1753,108 @@ impl crate::game::ServerGame<'_> {
         Some(id)
     }
 
+    /// `Player.drop(stack, false)`: drop an item that did not fit in the acting player's inventory.
+    pub(in crate::game::server_side) fn drop_from_player(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        stack: ItemStack,
+    ) {
+        let Some(eye) = self.common.eye_position(&lp.common) else {
+            return;
+        };
+        // LivingEntity.drop swings the main hand on every drop.
+        self.swing_hand(lp, Hand::Main, SwingAnimation::DEFAULT);
+        self.throw_from_eyes(lp, stack, eye, false, false);
+    }
+
+    /// `Player.drop(stack, false)` for a player record not currently installed in `lp`.
+    pub(in crate::game::server_side) fn drop_from_player_record(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        player: sunrise_sim::lan::PlayerKey,
+        stack: ItemStack,
+    ) {
+        let Some((eye, v)) = self.server.players.get_mut(player).and_then(|record| {
+            let p = record.common.player.as_mut()?;
+            let eye = [
+                p.position.x,
+                p.position.y + f64::from(p.dimensions.eye_height),
+                p.position.z,
+            ];
+            let v = sunrise_sim::entities::drop_motion(
+                &mut p.random,
+                record.common.yaw,
+                record.common.pitch,
+                false,
+            );
+            Some((eye, v))
+        }) else {
+            return;
+        };
+        let at = [eye[0], eye[1] - f64::from(0.3_f32), eye[2]];
+        self.toss_item(lp, stack, at, v, None);
+    }
+
+    /// `BehaviorUtils.throwItem`: toss a stack from `0.3F` below a mob's eyes toward `target`.
+    pub(in crate::game::server_side) fn throw_mob_item(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        stack: ItemStack,
+        target: [f64; 3],
+    ) {
+        let Some((id, pos, eye)) = lp
+            .common
+            .lv
+            .bodies
+            .mobs
+            .get(key)
+            .zip(lp.common.lv.store.base(key))
+            .map(|(m, base)| (base.id.get(), base.position(), m.eye_y(base)))
+        else {
+            return;
+        };
+        let k = f64::from(0.3_f32);
+        let from = [pos.x, eye - k, pos.z];
+        let d = [target[0] - pos.x, target[1] - pos.y, target[2] - pos.z];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let v = if len < 1.0e-5 {
+            [0.0; 3]
+        } else {
+            [d[0] / len * k, d[1] / len * k, d[2] / len * k]
+        };
+        self.spawn_item_thrown(lp, stack, from, v, 10);
+        let uuid = self.mob_uuid(lp, id);
+        if let Some(item) = self.just_spawned_item(lp) {
+            item.thrower = Some(uuid);
+        }
+    }
+
+    /// `Mob.shearItem`: spawn sheared equipment at the mob's average `PASSENGER` attachment.
+    pub(in crate::game::server_side) fn mob_shear_drop(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        stack: ItemStack,
+    ) {
+        let Some(at) = lp
+            .common
+            .lv
+            .bodies
+            .mobs
+            .get(key)
+            .zip(lp.common.lv.store.base(key))
+            .map(|(m, base)| {
+                let pos = base.position();
+                let off = sunrise_sim::mobs::riders::average_passenger_attachment(m, base);
+                [pos.x + off[0], pos.y + off[1], pos.z + off[2]]
+            })
+        else {
+            return;
+        };
+        self.spawn_item_own(lp, stack, at, 10);
+    }
+
     /// `LivingEntity.createItemStackToDrop` draws the spread from the player's own random.
     pub(in crate::game) fn player_drop_motion(
         &mut self,

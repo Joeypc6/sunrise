@@ -2095,8 +2095,8 @@ pub enum MobEvent {
     },
     /// A villager throws a hero's gift (a loot table) toward the player.
     ThrowGift {
+        mob: u32,
         table: String,
-        from: [f64; 3],
         to: [f64; 3],
     },
     /// A patrol leader hands its patrol target to a companion.

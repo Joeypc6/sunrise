@@ -3723,7 +3723,7 @@ impl crate::game::ServerGame<'_> {
                 MobEvent::Firework { at, color, flight } => {
                     self.villager_firework(lp, at, color, flight)
                 }
-                MobEvent::ThrowGift { table, from, to } => self.throw_gift(lp, &table, from, to),
+                MobEvent::ThrowGift { mob, table, to } => self.throw_gift(lp, mob, &table, to),
                 MobEvent::PatrolTarget { mob, target } => {
                     if let Some(m) = self.mob_object_mut(lp, mob) {
                         sunrise_sim::mobs::raider::set_patrol_target(m, target);
@@ -4147,15 +4147,7 @@ impl crate::game::ServerGame<'_> {
             self.break_leash(lp, id as u32, true, false);
             self.remove_mob_now(lp, id as u32, false);
             if lp.common.pl.creative {
-                if let Some(rest) = self.add_stack_to_inventory(lp, filled) {
-                    self.spawn_item_thrown(
-                        lp,
-                        rest,
-                        self.common.eye_position(&lp.common).unwrap_or([0.0; 3]),
-                        [0.0; 3],
-                        40,
-                    );
-                }
+                self.give_or_drop_stack(lp, filled);
             } else {
                 *self.common.held_mut(&mut lp.common) = Some(filled);
             }
@@ -5027,9 +5019,8 @@ impl crate::game::ServerGame<'_> {
             }
             if self.common.stack_in(&lp.common, selected).is_none() {
                 *self.common.stack_in_mut(&mut lp.common, selected) = Some(stack);
-            } else if let Some(rest) = self.add_stack_to_inventory(lp, stack) {
-                let at = self.common.eye_position(&lp.common).unwrap_or(center);
-                self.spawn_item_thrown(lp, rest, at, [0.0, 0.0, 0.0], 40);
+            } else {
+                self.give_or_drop_stack(lp, stack);
             }
         }
         if let Some(stack) = armor_drop {
@@ -5037,13 +5028,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(target) = self.mob_view(lp, key) {
                 self.trigger_item_entity(lp, "minecraft:player_sheared_equipment", &stack, &target);
             }
-            self.spawn_item_thrown(
-                lp,
-                stack,
-                [center[0], center[1] + 0.5, center[2]],
-                [0.0; 3],
-                10,
-            );
+            self.mob_shear_drop(lp, key, stack);
         }
         if let Some(equip) = equip_event
             && let Some(pos) = lp.common.lv.store.base(key).map(|b| b.position())

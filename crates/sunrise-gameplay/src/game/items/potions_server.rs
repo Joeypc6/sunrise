@@ -1378,7 +1378,6 @@ impl crate::game::ServerGame<'_> {
         if &*stack.item != "minecraft:potion" && !ominous {
             return false;
         }
-        let eye = self.common.eye_position(&lp.common).unwrap_or_default();
         self.clear_using_item(lp);
         self.send_use_item_complete(lp);
         let consumable = self.consumable(stack);
@@ -1415,8 +1414,8 @@ impl crate::game::ServerGame<'_> {
                 let bottle = ItemStack::new("minecraft:glass_bottle", 1);
                 if self.common.stack_in(&lp.common, slot).is_none() {
                     *self.common.stack_in_mut(&mut lp.common, slot) = Some(bottle);
-                } else if let Some(rest) = self.add_stack_to_inventory(lp, bottle) {
-                    self.spawn_item_thrown(lp, rest, eye, [0.0, 0.1, 0.0], 40);
+                } else {
+                    self.give_or_drop_stack(lp, bottle);
                 }
             }
         }

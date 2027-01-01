@@ -145,24 +145,8 @@ impl ServerGame<'_> {
             && let Some(p) = lp.common.lv.store.base(key).map(|b| b.position())
         {
             // spawnAtLocation(level, stack, 0.5F)
-            self.spawn_item(lp, rest, [p.x, p.y + 0.5, p.z], [0.0, 0.2, 0.0], 10);
+            self.spawn_item_own(lp, rest, [p.x, p.y + 0.5, p.z], 10);
         }
-    }
-    /// `BehaviorUtils.throwItem`: toss a stack from a villager's hand toward
-    /// a point.
-    pub(in crate::game::server_side) fn villager_throw(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        from: Vec3,
-        eye: f64,
-        to: Vec3,
-        stack: ItemStack,
-    ) {
-        // The hand drop and the velocity are the float 0.3F, widened.
-        let k = f64::from(0.3_f32);
-        let at = [from.x, eye - k, from.z];
-        let d = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
-        self.spawn_item(lp, stack, at, [d.x * k, d.y * k, d.z * k], 10);
     }
 
     /// `TradeWithVillager.tick` for one pair: gossip, then surplus food and wanted wares tossed over.
@@ -183,7 +167,7 @@ impl ServerGame<'_> {
             return;
         };
         for stack in meeting.thrown {
-            self.villager_throw(lp, meeting.from, meeting.eye, meeting.to, stack);
+            self.throw_mob_item(lp, ka, stack, meeting.to.components());
         }
         if meeting.gossiped {
             self.villager_golem_check(lp, a, 5);
