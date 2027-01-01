@@ -281,7 +281,8 @@ impl Hub {
             let Some(chunk) = world.chunks.get(&(x, z)) else {
                 continue;
             };
-            let body = self.encoder.light_update(shape, chunk, sections);
+            let support = world.supported_light_sections((x, z));
+            let body = self.encoder.light_update(shape, chunk, support, sections);
             self.send_to_holders(level, &viewers, &body);
         }
     }

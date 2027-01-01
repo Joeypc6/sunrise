@@ -123,7 +123,7 @@ ChunkSkyLightSources.fill	inline	crates/sunrise-level/src/light.rs::light_chunk	
 LevelLightEngine.checkBlock	inline	crates/sunrise-level/src/light.rs::relight	changed positions are passed in, no queue
 LevelLightEngine.hasLightWork	skip:other		relight runs synchronously; there is no pending work to query
 LevelLightEngine.runLightUpdates	inline	crates/sunrise-level/src/light.rs::relight	block then sky pass, run immediately
-LevelLightEngine.updateSectionStatus	skip:other		no section-empty state; relight works cell by cell
+LevelLightEngine.updateSectionStatus	skip:other		layer wrapper; World.update_edited_light_support updates the shared occupancy mask
 LevelLightEngine.setLightEnabled	inline	crates/sunrise-level/src/light.rs::light_chunk	chunk lit when loaded
 LevelLightEngine.propagateLightSources	inline	crates/sunrise-level/src/light.rs::light_chunk	emitters seeded inside light_chunk
 LevelLightEngine.getLayerListener	skip:other		listener API; relight returns the changed positions instead

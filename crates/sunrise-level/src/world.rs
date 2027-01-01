@@ -420,11 +420,9 @@ pub struct World {
     pub bulk_log: FxHashSet<(i32, i32)>, // LOOKUP
     /// Explicit resends with their light-completion markers (`ChunkResend`). Unlike bulk edits,
     pub chunk_resends: FxHashMap<(i32, i32), ChunkResend>, // LOOKUP
-    /// The sections whose light changed since the log was last drained, as
-    /// a bit per section of each column, kept while `block_log` is
-    /// (`ChunkHolder.sectionLightChanged`).
-    /// Pending network light updates, indexed from the column's lower light pad.
-    pub light_log: Option<crate::fast_hash::FxHashMap<(i32, i32), SectionMask>>, // LOOKUP
+    /// Pending sky and block light updates, each indexed from the lower light pad
+    /// (`ChunkHolder.sectionLightChanged`). Kept while the level is open to the network.
+    pub light_log: Option<FxHashMap<(i32, i32), [SectionMask; 2]>>, // LOOKUP
     /// The villager POIs of each section (`PoiManager`'s sections).
     pub pois: crate::poi_sections::PoiSections<sunrise_world::poi::PoiIdentity>,
     /// Moving-piston states removed during the last tick; retained until the
@@ -707,6 +705,35 @@ impl World {
         world.revision = 0;
         Ok(world)
     }
+    /// `ChunkHolder.sectionLightChanged`: save a resident column affected by
+    /// either light layer, and remember the independent masks for its next packet.
+    pub(crate) fn mark_light_sections(&mut self, key: (i32, i32), layers: [SectionMask; 2]) {
+        let first = (self.shape.min_section() - (self.layout().min_y() >> 4)) as usize;
+        let valid =
+            SectionMask::below(first + self.shape.section_count() + 2) & !SectionMask::below(first);
+        let sky = if self.shape.sky_light {
+            layers[0] & valid
+        } else {
+            SectionMask::EMPTY
+        };
+        let layers = [sky, layers[1] & valid];
+        if (layers[0] | layers[1]).is_empty() {
+            return;
+        }
+        let Some(chunk) = self.chunks.resident_get(&key) else {
+            return;
+        };
+        self.modified.insert(key);
+        if chunk.lit
+            && let Some(log) = &mut self.light_log
+        {
+            let entry = log.entry(key).or_default();
+            for (mask, added) in entry.iter_mut().zip(layers) {
+                *mask |= added;
+            }
+        }
+    }
+
     /// A changed mesh input also affects its neighbouring sections.
     pub fn light_updated(&mut self, x: i32, z: i32, sections: &[usize]) {
         for &sy in sections {

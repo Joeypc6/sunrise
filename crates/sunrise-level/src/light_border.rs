@@ -7,6 +7,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use crate::chunk::{Chunk, Light, StoredLight, index};
+use crate::fast_hash::FxHashMap;
 use crate::light::{SectionStatus, remove_light_layers, update_light_layers};
 use crate::section_mask::SectionMask;
 use crate::world::World;
@@ -30,22 +31,82 @@ fn neighbours((x, z): (i32, i32)) -> impl Iterator<Item = (i32, i32)> {
 }
 
 impl World {
-    fn border_support(&self, key: (i32, i32), except: Option<(i32, i32)>) -> SectionMask {
-        neighbours(key).filter(|&near| except != Some(near)).fold(
-            SectionMask::EMPTY,
-            |support, near| {
-                support
-                    | self.chunks.resident_get(&near).map_or_else(
-                        || {
-                            self.proto_light_support
-                                .get(&near)
-                                .copied()
-                                .unwrap_or_default()
-                        },
-                        |chunk| chunk.light_support,
-                    )
+    fn column_light_support(&self, key: (i32, i32)) -> SectionMask {
+        self.chunks.resident_get(&key).map_or_else(
+            || {
+                self.proto_light_support
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_default()
             },
+            |chunk| chunk.light_support,
         )
+    }
+
+    fn border_support(&self, key: (i32, i32), except: Option<(i32, i32)>) -> SectionMask {
+        neighbours(key)
+            .filter(|&near| except != Some(near))
+            .fold(SectionMask::EMPTY, |support, near| {
+                support | self.column_light_support(near)
+            })
+    }
+
+    /// The light sections backed by this column's or its neighbours' terrain status.
+    pub fn supported_light_sections(&self, key: (i32, i32)) -> SectionMask {
+        self.column_light_support(key) | self.border_support(key, None)
+    }
+
+    /// `LayerLightSectionStorage.initializeSection` publishes each newly supported
+    /// light section and its neighbours. Removing support alone publishes no changes.
+    pub(crate) fn update_edited_light_support(
+        &mut self,
+        key: (i32, i32),
+        occupied: SectionMask,
+        affected: &mut FxHashMap<(i32, i32), SectionMask>, // LOOKUP
+    ) {
+        let Some(chunk) = self.chunks.resident_get_mut(&key) else {
+            return;
+        };
+        if chunk.light_occupied == occupied {
+            return;
+        }
+        let before = chunk.light_support;
+        let chunk = Arc::make_mut(chunk);
+        chunk.light_occupied = occupied;
+        chunk.light_support = SectionMask::EMPTY;
+        for s in occupied.iter() {
+            chunk.add_light_support(s);
+        }
+
+        let current = chunk.light_support;
+        let added = current & !before;
+        let last = self.layout().sections() + 1;
+        if !added.is_empty() {
+            for center in std::iter::once(key).chain(neighbours(key)) {
+                let mut previous = self.border_support(center, Some(key));
+                if center != key {
+                    previous |= self.column_light_support(center);
+                }
+                let initialized = added & !previous;
+                if initialized.is_empty() {
+                    continue;
+                }
+                let mut sections = SectionMask::EMPTY;
+                for b in initialized.iter() {
+                    for s in b.saturating_sub(1)..=(b + 1).min(last) {
+                        sections.insert(s);
+                    }
+                }
+                for column in std::iter::once(center).chain(neighbours(center)) {
+                    *affected.entry(column).or_default() |= sections;
+                }
+            }
+            if let Some(chunk) = self.chunks.resident_get_mut(&key) {
+                let (_, changed) = restore_saved_layers(chunk, added, None);
+                self.light_updated(key.0, key.1, &changed);
+            }
+        }
+        self.publish_light_support(key, before, current, false);
     }
 
     /// `SkyLightSectionStorage.getLightValue`: an unstored section uses the bottom row of
@@ -117,7 +178,7 @@ impl World {
             self.proto_light_support.insert(key, support)
         }
         .unwrap_or_default();
-        self.publish_light_support(key, before, support);
+        self.publish_light_support(key, before, support, true);
     }
 
     /// A newly published non-air section can initialize layers in an adjacent saved column.
@@ -133,20 +194,28 @@ impl World {
             if !changed.is_empty() {
                 self.light_updated(x, z, &changed);
             }
-            if !stored.is_empty()
+            if stored != [SectionMask::EMPTY; 2]
                 && let Some(log) = &mut self.light_log
             {
-                *log.entry((x, z)).or_default() |= stored;
+                for (mask, added) in log.entry((x, z)).or_default().iter_mut().zip(stored) {
+                    *mask |= added;
+                }
             }
         }
     }
 
     /// A resident saved column may lose storage even though the column itself stays loaded.
-    fn expire_saved_neighbour_support(&mut self, key: (i32, i32), lost: SectionMask) {
+    fn expire_saved_neighbour_support(
+        &mut self,
+        key: (i32, i32),
+        lost: SectionMask,
+        mark_unsaved: bool,
+    ) {
         if lost.is_empty() {
             return;
         }
-        for near in neighbours(key) {
+        let center = (!mark_unsaved).then_some(key);
+        for near in center.into_iter().chain(neighbours(key)) {
             let Some(chunk) = self.chunks.get(&near) else {
                 continue;
             };
@@ -164,7 +233,9 @@ impl World {
             }
             let chunk = self.chunks.get_mut(&near).expect("resident saved column");
             let changed = remove_light_layers(Arc::make_mut(chunk), removed);
-            self.modified.insert(near);
+            if mark_unsaved {
+                self.modified.insert(near);
+            }
             if !changed.is_empty() {
                 self.light_updated(near.0, near.1, &changed);
             }
@@ -176,7 +247,7 @@ impl World {
         if self.border.remove(&key).is_some() {
             self.chunks.bump_content_revision();
         }
-        self.publish_light_support(key, before, self.chunks[&key].light_support);
+        self.publish_light_support(key, before, self.chunks[&key].light_support, true);
     }
 
     fn publish_light_support(
@@ -184,13 +255,14 @@ impl World {
         key: (i32, i32),
         before: SectionMask,
         current: SectionMask,
+        mark_expired_unsaved: bool,
     ) {
         if current == before {
             return;
         }
         self.chunks.bump_content_revision();
         self.publish_saved_neighbour_support(key, current & !before);
-        self.expire_saved_neighbour_support(key, before & !current);
+        self.expire_saved_neighbour_support(key, before & !current, mark_expired_unsaved);
         for near in neighbours(key).filter(|near| self.chunks.resident_get(near).is_none()) {
             let other = self.border_support(near, Some(key));
             let added = current & !before;
@@ -248,7 +320,7 @@ impl World {
 
     /// The column has just left: keep only its actually stored layers a neighbour still supports.
     pub(crate) fn retain_border(&mut self, key: (i32, i32), chunk: &Chunk) {
-        self.expire_saved_neighbour_support(key, chunk.light_support);
+        self.expire_saved_neighbour_support(key, chunk.light_support, true);
         let supported = self.border_support(key, None);
         let kept: Vec<_> = supported
             .iter()
@@ -314,7 +386,7 @@ fn restore_saved_layers(
     chunk: &mut Arc<Chunk>,
     supported: SectionMask,
     initializing: Option<InitialSky<'_>>,
-) -> (SectionMask, Vec<usize>) {
+) -> ([SectionMask; 2], Vec<usize>) {
     let Some(StoredLight {
         masks: [sky, block],
         saved_arrays: Some(mut arrays),
@@ -443,7 +515,7 @@ fn restore_saved_layers(
         .as_mut()
         .expect("light update stored layers")
         .saved_arrays = Some(arrays);
-    (added, changed)
+    ([new_sky, new_block], changed)
 }
 
 #[cfg(test)]
@@ -451,6 +523,50 @@ mod tests {
     use super::*;
     use crate::{chunk::SECTIONS, light::light_from_layers};
     use sunrise_world::registry::BlockStateId;
+
+    #[test]
+    fn first_light_section_invalidates_two_columns_out_and_removal_does_not() {
+        let key = (0, 0);
+        let section = 15;
+        let mut world = World::new(BlockStateId(0), 0);
+        for z in -3..=3 {
+            for x in -3..=3 {
+                let mut chunk = Chunk::empty(x, z);
+                chunk.lit = true;
+                world.chunks.insert((x, z), Arc::new(chunk));
+            }
+        }
+
+        let occupied = SectionMask::single(section);
+        let mut affected = FxHashMap::default(); // LOOKUP
+        world.update_edited_light_support(key, occupied, &mut affected);
+        assert_eq!(affected.len(), 25);
+        let layers = SectionMask::from_iter(14..=18);
+        for z in -2..=2 {
+            for x in -2..=2 {
+                assert_eq!(affected[&(x, z)], layers);
+            }
+        }
+
+        affected.clear();
+        world.update_edited_light_support(key, occupied, &mut affected);
+        assert!(affected.is_empty());
+        world.update_edited_light_support(key, SectionMask::EMPTY, &mut affected);
+        assert!(affected.is_empty());
+        assert!(world.supported_light_sections(key).is_empty());
+
+        // An existing source immediately east already supports six of the
+        // nine columns. Only three new storage columns fan out their halo.
+        world.update_edited_light_support((1, 0), occupied, &mut affected);
+        affected.clear();
+        world.update_edited_light_support(key, occupied, &mut affected);
+        assert_eq!(affected.len(), 15);
+        for z in -2..=2 {
+            for x in -2..=0 {
+                assert_eq!(affected[&(x, z)], layers);
+            }
+        }
+    }
 
     #[test]
     fn saved_padding_uses_initialization_and_already_stored_sky() {
@@ -492,7 +608,7 @@ mod tests {
         );
         assert_eq!(
             without_proto.light_log.as_ref().unwrap()[&(0, 0)],
-            SectionMask::single(3)
+            [SectionMask::single(3); 2]
         );
 
         world.set_proto_light_support((1, 0), SectionMask::from_iter([1, 2, 3]));

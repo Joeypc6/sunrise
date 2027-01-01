@@ -13,7 +13,7 @@ ChunkGenerationTask.waitForScheduledLayer	skip:java		future bookkeeping
 ChunkHolder.addSendDependency	skip:java		future combinator; chunks are only sent once lit (Hub::next_batch)
 ChunkHolder.addSaveDependency	skip:java		future combinator; saving snapshots resident chunks directly
 ChunkHolder.blockChanged	port	crates/sunrise-level/src/world.rs::World::set	pushes the position to block_log; block entity only changes go through Game::mark_block_entity_updated
-ChunkHolder.sectionLightChanged	port	crates/sunrise-level/src/chunk_streamer.rs::ChunkState::mark_light_changes	light_log bit per section; the unsaved mark is world.modified in the Lit result
+ChunkHolder.sectionLightChanged	port	crates/sunrise-level/src/world.rs::World::mark_light_sections	mark the column unsaved and accumulate sky and block notification masks separately
 ChunkHolder.hasChangesToBroadcast	inline	crates/sunrise-sim/src/lan/hub/block_changes.rs::Hub::broadcast_block_changes	both broadcast fns return early when their log is empty
 ChunkHolder.broadcastBlockEntity	port	crates/sunrise-sim/src/lan/hub/block_changes.rs::Hub::broadcast_block_changes	BlockEntityData for changed positions with data the client shows
 ChunkHolder.scheduleFullChunkPromotion	inline	crates/sunrise-gameplay/src/game/game_server.rs::Game::start_ticking_chunks	ticking promotion unpacks saved ticks; ticket levels are read directly

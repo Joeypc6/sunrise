@@ -878,6 +878,8 @@ pub struct Chunk {
     /// inside the column and has no computed pads yet.
     pub(crate) light_layers: Option<StoredLight>,
     pub(crate) light_sky: bool,
+    /// Non-air terrain sections last published to the light engine.
+    pub(crate) light_occupied: crate::section_mask::SectionMask,
     /// Padded light sections kept by this column's published non-air sections.
     pub light_support: crate::section_mask::SectionMask,
     /// `Heightmap.Types.WORLD_SURFACE` per column (`z << 4 | x`): one above
@@ -961,6 +963,7 @@ impl Chunk {
             pad_above: None,
             light_layers: None,
             light_sky: true,
+            light_occupied: crate::section_mask::SectionMask::EMPTY,
             light_support: crate::section_mask::SectionMask::EMPTY,
             surface: Heights::default(),
             motion_blocking: Heights::default(),
@@ -1349,6 +1352,7 @@ impl Chunk {
     /// Publish that terrain section `s` is non-air: it supports the three light sections
     /// touching it, in this column and its eight neighbours.
     pub fn add_light_support(&mut self, s: usize) {
+        self.light_occupied.insert(s);
         for b in s..=s + 2 {
             self.light_support.insert(b);
         }

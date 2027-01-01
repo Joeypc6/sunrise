@@ -9,7 +9,7 @@ SimulationChunkTracker.getLevel	port	crates/sunrise-sim/src/ticket_levels.rs::Ma
 SimulationChunkTracker.setLevel	inline	crates/sunrise-sim/src/ticket_levels.rs::compute	the whole level map is rebuilt from player and forced tickets instead of updated per node
 ThreadedLevelLightEngine.checkBlock	inline	crates/sunrise-level/src/light.rs::relight	a block change relights resident chunks directly, no queued PRE_UPDATE task
 ThreadedLevelLightEngine.updateChunkStatus	skip:other		Sunrise lights a chunk in one flood fill and keeps no per-section light state to reset
-ThreadedLevelLightEngine.updateSectionStatus	skip:other		no per-section empty flags: light_chunk reads the sections directly
+ThreadedLevelLightEngine.updateSectionStatus	skip:other		queue wrapper; ChunkState.publish_edited_light_sections coalesces occupancy writes
 ThreadedLevelLightEngine.propagateLightSources	inline	crates/sunrise-level/src/light.rs::light_chunk	light_chunk seeds sky and block sources and propagates in one pass
 ThreadedLevelLightEngine.setLightEnabled	skip:other		no light-enabled flag per chunk; relight only touches resident, lit chunks
 ThreadedLevelLightEngine.queueSectionData	inline	crates/sunrise-level/src/light.rs::update_light_layers	light layers from a chunk packet are applied at once, not queued

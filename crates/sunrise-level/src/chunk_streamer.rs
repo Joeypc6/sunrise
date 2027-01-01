@@ -1964,6 +1964,7 @@ impl ChunkState {
             return;
         }
         let edits = std::mem::take(&mut world.light_edits);
+        self.publish_edited_light_sections(world, &edits);
         let mut markers: Vec<_> = world
             .chunk_resends
             .iter()
@@ -1998,6 +1999,66 @@ impl ChunkState {
             self.relight_edit_batch(world, &edits[start..], |_| {});
         }
     }
+    /// Only writes that cross the air boundary can change a section's occupancy.
+    /// Check each such section once, before solving or saving light for the edit batch.
+    fn publish_edited_light_sections(&self, world: &mut World, edits: &[LightEdit]) {
+        let mut touched: FxHashMap<_, SectionMask> = FxHashMap::default(); // LOOKUP
+        let min_section = world.layout().min_y() >> 4;
+        for &((x, y, z), old, new) in edits {
+            if self.light_tables.is_air(old) == self.light_tables.is_air(new) {
+                continue;
+            }
+            let section = y >> 4;
+            if world.shape.has_section(section) {
+                touched
+                    .entry((x >> 4, z >> 4))
+                    .or_default()
+                    .insert((section - min_section) as usize);
+            }
+        }
+
+        let mut affected = FxHashMap::default(); // LOOKUP
+        // Apply additions before expirations: a pending removal keeps its old layer
+        // if another terrain section starts supporting it during this batch.
+        let mut removals = Vec::new();
+        // ORDER-FREE: adding support and unioning affected masks commute.
+        for (key, sections) in touched {
+            let Some(chunk) = world.chunks.resident_get(&key) else {
+                continue;
+            };
+            let before = chunk.light_occupied;
+            let mut occupied = before;
+            for s in sections.iter() {
+                if self.light_tables.section_occupied(&chunk.sections[s]) {
+                    occupied.insert(s);
+                } else {
+                    occupied.remove(s);
+                }
+            }
+            // An initially empty section with an air-status write was occupied
+            // during the batch, even if a later write made it empty again.
+            let during = before | sections;
+            if during != before {
+                world.update_edited_light_support(key, during, &mut affected);
+            }
+            if during != occupied {
+                removals.push((key, occupied));
+            }
+        }
+        for (key, occupied) in removals {
+            world.update_edited_light_support(key, occupied, &mut affected);
+        }
+        // ORDER-FREE: each column receives the union of its light-section notifications.
+        for (key, mask) in affected {
+            let sky = if world.shape.sky_light {
+                mask
+            } else {
+                SectionMask::EMPTY
+            };
+            world.mark_light_sections(key, [sky, mask]);
+        }
+    }
+
     /// Apply a batch in place or, for a large group of edits, hand the columns that can
     /// be lit whole to the workers.
     fn relight_edit_batch(
@@ -2077,17 +2138,18 @@ impl ChunkState {
             world.chunks.get(&(x, z)).is_some_and(|c| !c.lit)
         })
     }
-    /// Sections whose meshes sample a changed light value (faces and corners
-    /// read light from neighbouring blocks). Every column whose stored light
-    /// changed is saved again (`ChunkHolder.sectionLightChanged` marks the
-    /// chunk unsaved): an edit's light reaches up to 15 blocks into columns
-    /// the edit itself did not mark, which may already have been saved.
+    /// Save and notify each resident column reached by stored light writes, then
+    /// dirty the meshes that also sample inherited light.
     fn mark_light_changes(world: &mut World, changed: &LightChanges) {
-        for (x, sy, z) in changed.sections() {
-            world.modified.insert((x, z));
-            if let Some(log) = &mut world.light_log {
-                log.entry((x, z)).or_default().insert(sy as usize + 1);
-            }
+        let mut affected: FxHashMap<_, [SectionMask; 2]> = FxHashMap::default(); // LOOKUP
+        for layer in 0..2 {
+            changed.affected_light_sections(layer, |(x, sy, z)| {
+                affected.entry((x, z)).or_default()[layer].insert((sy + 1) as usize);
+            });
+        }
+        // ORDER-FREE: each column receives the union of its light-section notifications.
+        for (column, layers) in affected {
+            world.mark_light_sections(column, layers);
         }
         changed.dirty_sections(|section| {
             world.dirty_sections.insert(section);

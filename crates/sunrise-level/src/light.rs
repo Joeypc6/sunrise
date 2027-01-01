@@ -108,15 +108,12 @@ impl LightTables {
     pub fn publish_section_status(&self, chunk: &mut Chunk, shape: LevelShape) -> SectionStatus {
         let first = chunk.min_y() >> 4;
         let mut status = SectionStatus::default();
+        chunk.light_occupied = SectionMask::EMPTY;
         chunk.light_support = SectionMask::EMPTY;
         chunk.light_sky = shape.sky_light;
         // ORDER-FREE: chunk.sections is a Vec
         for s in 0..chunk.sections.len() {
-            if shape.has_section(first + s as i32)
-                && chunk.sections[s]
-                    .blocks
-                    .has(|id| !self.air_states.get(id as usize).copied().unwrap_or(true))
-            {
+            if shape.has_section(first + s as i32) && self.section_occupied(&chunk.sections[s]) {
                 chunk.add_light_support(s);
                 status.occupied.insert(s);
             }
@@ -332,6 +329,14 @@ impl LightTables {
     pub fn dampening(&self, state: u32) -> u8 {
         self.cells[state as usize].dampening
     }
+    pub(crate) fn is_air(&self, state: u32) -> bool {
+        self.air_states.get(state as usize).copied().unwrap_or(true)
+    }
+
+    pub(crate) fn section_occupied(&self, section: &Section) -> bool {
+        section.blocks.has(|id| !self.is_air(id))
+    }
+
     /// Whether a state change can change light (`hasDifferentLightProperties`). A
     /// `dynamic_light` state always can, even set to itself: its cell's answer may have changed.
     pub fn differs(&self, old: u32, new: u32) -> bool {
@@ -929,74 +934,59 @@ pub fn apply_relighting(chunk: &mut Chunk, lights: Vec<Light>, changed: &mut Lig
     // ORDER-FREE: chunk.sections is a Vec
     for (sy, light) in lights.into_iter().take(chunk.sections.len()).enumerate() {
         let classes = light_diff_classes(&chunk.sections[sy].light, &light);
-        if classes != 0 {
-            changed.add((chunk.x, sy as i32, chunk.z), classes);
+        if classes != [0; 2] {
+            changed.record_layers((chunk.x, sy as i32, chunk.z), classes);
             write_computed_light(chunk, sy, light, Some(changed));
         }
     }
 }
 
-/// Bitmask of `LightChanges` cell classes where `old` and `new` differ.
-fn light_diff_classes(old: &Light, new: &Light) -> u32 {
-    const ALL_CLASSES: u32 = (1 << 27) - 1;
+/// Cell classes where stored sky light and block light differ, in that order.
+fn light_diff_classes(old: &Light, new: &Light) -> [u32; 2] {
+    const ALL: u32 = (1 << 27) - 1;
+    let uniform = |a, b| if a == b { 0 } else { ALL };
     match (old, new) {
         (Light::Uniform(a), Light::Uniform(b)) => {
-            if a == b {
-                0
-            } else {
-                ALL_CLASSES
-            }
+            [uniform(a >> 4, b >> 4), uniform(a & 15, b & 15)]
         }
-        (Light::Sky(a, ba), Light::Sky(b, bb)) => {
-            if ba != bb {
-                ALL_CLASSES
-            } else if a == b {
-                0
-            } else {
-                LightChanges::classes_differing_nibbles(a, b)
-            }
-        }
-        (Light::Block(a, sa), Light::Block(b, sb)) => {
-            if sa != sb {
-                ALL_CLASSES
-            } else if a == b {
-                0
-            } else {
-                LightChanges::classes_differing_nibbles(a, b)
-            }
-        }
-        (Light::Full(a), Light::Full(b)) => {
-            if a == b {
-                0
-            } else {
-                LightChanges::classes_differing(a, b)
-            }
-        }
-        (Light::Uniform(u), Light::Full(arr)) | (Light::Full(arr), Light::Uniform(u)) => {
-            LightChanges::classes_differing_uniform(arr, *u)
-        }
+        (Light::Sky(a, ba), Light::Sky(b, bb)) => [
+            LightChanges::classes_differing_nibbles(a, b),
+            uniform(*ba, *bb),
+        ],
+        (Light::Block(a, sa), Light::Block(b, sb)) => [
+            uniform(*sa, *sb),
+            LightChanges::classes_differing_nibbles(a, b),
+        ],
         (Light::Uniform(u), Light::Sky(arr, b)) | (Light::Sky(arr, b), Light::Uniform(u)) => {
-            if (u & 0x0F) != *b {
-                ALL_CLASSES
-            } else {
-                let s = u >> 4;
-                LightChanges::classes_differing_nibbles_uniform(arr, s | (s << 4))
-            }
+            let sky = u >> 4;
+            [
+                LightChanges::classes_differing_nibbles_uniform(arr, sky | (sky << 4)),
+                uniform(u & 15, *b),
+            ]
         }
         (Light::Uniform(u), Light::Block(arr, s)) | (Light::Block(arr, s), Light::Uniform(u)) => {
-            if (u >> 4) != *s {
-                ALL_CLASSES
-            } else {
-                let b = u & 0x0F;
-                LightChanges::classes_differing_nibbles_uniform(arr, b | (b << 4))
-            }
+            let block = u & 15;
+            [
+                uniform(u >> 4, *s),
+                LightChanges::classes_differing_nibbles_uniform(arr, block | (block << 4)),
+            ]
+        }
+        (Light::Full(a), Light::Full(b)) => LightChanges::packed_layer_classes(
+            a.as_chunks::<16>().0.iter().copied(),
+            b.as_chunks::<16>().0.iter().copied(),
+        ),
+        (Light::Uniform(u), Light::Full(arr)) | (Light::Full(arr), Light::Uniform(u)) => {
+            LightChanges::packed_layer_classes(
+                arr.as_chunks::<16>().0.iter().copied(),
+                std::iter::repeat_n([*u; 16], 256),
+            )
         }
         _ => {
-            let mut classes = 0;
+            let mut classes = [0; 2];
             for i in 0..4096 {
-                if old.get(i) != new.get(i) {
-                    let (x, y, z) = (i as i32 & 15, (i >> 8) as i32, (i >> 4) as i32 & 15);
-                    classes |= 1 << LightChanges::class(x, y, z);
+                let diff = old.get(i) ^ new.get(i);
+                if diff != 0 {
+                    LightChanges::record_cell(&mut classes, i, diff);
                 }
             }
             classes
@@ -1528,7 +1518,7 @@ struct Slot {
     light: Option<Box<[u8; 4096]>>,
     /// Accumulated `LightChanges` class mask for cells written in this slot,
     /// flushed once per section in `Region::finish`.
-    changed_classes: u32,
+    changed_classes: [u32; 2],
 }
 impl Slot {
     #[inline(always)]
@@ -1549,7 +1539,7 @@ impl Slot {
         } else {
             (old & 0xF0) | value
         };
-        self.changed_classes |= 1 << LightChanges::class_index(i);
+        self.changed_classes[usize::from(!sky)] |= 1 << LightChanges::class_index(i);
     }
 }
 const NONE: u32 = u32::MAX;
@@ -1591,7 +1581,7 @@ impl<'w> Region<'w> {
                     key,
                     section: section.clone(),
                     light: None,
-                    changed_classes: 0,
+                    changed_classes: [0; 2],
                 });
                 (self.slots.len() - 1) as u32
             }
@@ -1648,8 +1638,8 @@ impl<'w> Region<'w> {
             .slots
             .into_iter()
             .filter_map(|slot| {
-                if slot.changed_classes != 0 {
-                    changed.add(slot.key, slot.changed_classes);
+                if slot.changed_classes != [0; 2] {
+                    changed.record_layers(slot.key, slot.changed_classes);
                 }
                 let light = slot.light?;
                 let differs = match &slot.section.light {
@@ -1683,10 +1673,17 @@ type Pos = (i32, i32, i32);
 /// class says which neighbouring sections a change dirties too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LightChanges {
-    sections: FxHashMap<Pos, u32>, // LOOKUP
+    sections: FxHashMap<Pos, SectionLightChanges>, // LOOKUP
     /// The column the section indexes count in.
     layout: ColumnLayout,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SectionLightChanges {
+    layers: [u32; 2],
+    /// Inherited sky caches and block replacements are only used to dirty meshes.
+    mesh_only: u32,
+}
+
 impl LightChanges {
     /// Changes in chunks of `layout`: what the relighter or a light job adds
     /// after this (they all come from one level).
@@ -1694,16 +1691,38 @@ impl LightChanges {
         debug_assert!(self.sections.is_empty() || self.layout == layout);
         self.layout = layout;
     }
-    /// A cell whose stored light changed.
-    #[inline]
-    pub fn push(&mut self, (x, y, z): Pos) {
-        let key = (x >> 4, (y - self.layout.min_y()) >> 4, z >> 4);
-        *self.sections.entry(key).or_default() |= 1 << Self::class(x, y, z);
+    fn record_layers(&mut self, key: Pos, layers: [u32; 2]) {
+        let entry = self.sections.entry(key).or_default();
+        entry.layers[0] |= layers[0];
+        entry.layers[1] |= layers[1];
     }
-    /// Cells of section `key` (x, section index, z) in the given classes.
+
+    /// Cells of section `key` (x, section index, z) that dirty nearby meshes.
     pub fn add(&mut self, key: Pos, classes: u32) {
-        *self.sections.entry(key).or_default() |= classes;
+        self.sections.entry(key).or_default().mesh_only |= classes;
     }
+
+    #[inline]
+    fn record_cell(layers: &mut [u32; 2], i: usize, diff: u8) {
+        let class = 1 << Self::class_index(i);
+        if diff & 0xF0 != 0 {
+            layers[0] |= class;
+        }
+        if diff & 0x0F != 0 {
+            layers[1] |= class;
+        }
+    }
+
+    #[cfg(test)]
+    fn push(&mut self, (x, y, z): Pos, diff: u8) {
+        let key = (x >> 4, (y - self.layout.min_y()) >> 4, z >> 4);
+        Self::record_cell(
+            &mut self.sections.entry(key).or_default().layers,
+            index(x, y, z),
+            diff,
+        );
+    }
+
     /// The class of a cell in its section: per axis 0 on the low face, 1
     /// inside, 2 on the high face.
     #[inline]
@@ -1746,26 +1765,33 @@ impl LightChanges {
         }
         classes
     }
-    fn classes_differing_uniform(a: &[u8; 4096], uniform: u8) -> u32 {
-        let mut classes = 0;
-        let fill = [uniform; 16];
-        for (row, ra) in a.as_chunks::<16>().0.iter().enumerate() {
-            if ra == &fill {
+    fn packed_layer_classes(
+        a: impl Iterator<Item = [u8; 16]>,
+        b: impl Iterator<Item = [u8; 16]>,
+    ) -> [u32; 2] {
+        let mut classes = [0; 2];
+        for (row, (a, b)) in a.zip(b).enumerate() {
+            let diff = u128::from_le_bytes(a) ^ u128::from_le_bytes(b);
+            if diff == 0 {
                 continue;
             }
             let yz = 3 * Self::axis((row >> 4) as i32) + 9 * Self::axis((row & 15) as i32);
-            if ra[0] != uniform {
-                classes |= 1 << yz;
-            }
-            if ra[1..15] != fill[1..15] {
-                classes |= 1 << (1 + yz);
-            }
-            if ra[15] != uniform {
-                classes |= 1 << (2 + yz);
+            for (layer, nibble) in [(0, [0xF0; 16]), (1, [0x0F; 16])] {
+                let diff = diff & u128::from_le_bytes(nibble);
+                if diff & 0xFF != 0 {
+                    classes[layer] |= 1 << yz;
+                }
+                if diff & (u128::MAX >> 8 & !0xFF) != 0 {
+                    classes[layer] |= 1 << (1 + yz);
+                }
+                if diff >> 120 != 0 {
+                    classes[layer] |= 1 << (2 + yz);
+                }
             }
         }
         classes
     }
+
     fn classes_differing_nibbles(a: &[u8; 2048], b: &[u8; 2048]) -> u32 {
         let mut classes = 0;
         let (rows_a, rows_b) = (a.as_chunks::<8>().0, b.as_chunks::<8>().0);
@@ -1820,10 +1846,34 @@ impl LightChanges {
             .copied()
             .filter(move |&(_, s, _)| range.contains(&s))
     }
-    /// Every section (x, section index, z) whose cells lie within one block
-    /// of a changed cell, section indexes outside the column left out (a
-    /// section next to several changed ones comes once for each).
+    /// Every section whose mesh samples a changed cell, within the build height.
     pub fn dirty_sections(&self, mut out: impl FnMut(Pos)) {
+        self.for_each_affected(
+            |changed| {
+                let layers = changed.layers;
+                layers[0] | layers[1] | changed.mesh_only
+            },
+            0..self.layout.sections() as i32,
+            &mut out,
+        );
+    }
+
+    /// `SectionPos.aroundAndAtBlockPos` for writes to one stored light layer.
+    /// Includes both light pads beyond the build height.
+    pub(crate) fn affected_light_sections(&self, layer: usize, mut out: impl FnMut(Pos)) {
+        self.for_each_affected(
+            |changed| changed.layers[layer],
+            -1..self.layout.sections() as i32 + 1,
+            &mut out,
+        );
+    }
+
+    fn for_each_affected(
+        &self,
+        classes_for: impl Fn(SectionLightChanges) -> u32,
+        range: std::ops::Range<i32>,
+        mut out: impl FnMut(Pos),
+    ) {
         // Per class, the bit set of neighbour offsets (dx, dy, dz in -1..=1,
         // bit (dx + 1) + 3 (dy + 1) + 9 (dz + 1)) its cells reach.
         const REACH: [u32; 27] = {
@@ -1848,11 +1898,10 @@ impl LightChanges {
             }
             reach
         };
-        let sections = self.layout.sections() as i32;
         // ORDER-FREE: production callers insert into sets
-        for (&(x, sy, z), &classes) in &self.sections {
+        for (&(x, sy, z), &changed) in &self.sections {
             let mut offsets = 0;
-            let mut rest = classes;
+            let mut rest = classes_for(changed);
             while rest != 0 {
                 offsets |= REACH[rest.trailing_zeros() as usize];
                 rest &= rest - 1;
@@ -1861,7 +1910,7 @@ impl LightChanges {
                 let o = offsets.trailing_zeros() as i32;
                 offsets &= offsets - 1;
                 let s = sy + o / 3 % 3 - 1;
-                if (0..sections).contains(&s) {
+                if range.contains(&s) {
                     out((x + o % 3 - 1, s, z + o / 9 - 1));
                 }
             }
@@ -2839,7 +2888,10 @@ pub mod tests {
             for i in 0..4096 {
                 if old.light(i) != new.light(i) {
                     let (x, y, z) = (i as i32 & 15, (i >> 8) as i32, (i >> 4) as i32 & 15);
-                    expected.push((16 + x, MIN_Y + sy as i32 * 16 + y, -16 + z));
+                    expected.push(
+                        (16 + x, MIN_Y + sy as i32 * 16 + y, -16 + z),
+                        old.light(i) ^ new.light(i),
+                    );
                 }
             }
         }
@@ -2879,7 +2931,7 @@ pub mod tests {
             for start in 0..cells.len().min(8) {
                 let some: Vec<Pos> = cells.iter().copied().cycle().skip(start).take(n).collect();
                 let mut changes = LightChanges::default();
-                some.iter().for_each(|&c| changes.push(c));
+                some.iter().for_each(|&c| changes.push(c, 0x01));
                 let mut dirty = std::collections::BTreeSet::new();
                 changes.dirty_sections(|s| {
                     dirty.insert(s);
@@ -3799,11 +3851,15 @@ pub mod tests {
 
         for a in &variants {
             for b in &variants {
-                let mut expected_classes = 0u32;
+                let mut expected_classes = [0; 2];
                 for i in 0..4096 {
-                    if a.get(i) != b.get(i) {
-                        let (x, y, z) = (i as i32 & 15, (i >> 8) as i32, (i >> 4) as i32 & 15);
-                        expected_classes |= 1 << LightChanges::class(x, y, z);
+                    let diff = a.get(i) ^ b.get(i);
+                    let (x, y, z) = (i as i32 & 15, (i >> 8) as i32, (i >> 4) as i32 & 15);
+                    let class = 1 << LightChanges::class(x, y, z);
+                    for (mask, bits) in expected_classes.iter_mut().zip([0xF0, 0x0F]) {
+                        if diff & bits != 0 {
+                            *mask |= class;
+                        }
                     }
                 }
                 assert_eq!(light_diff_classes(a, b), expected_classes);
