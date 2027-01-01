@@ -4,7 +4,9 @@ use crate::game::server_side::entity_io::encode_entity_with_children;
 use crate::game::{
     ServerGame,
     native_entity_refs::tests::{bind_local_player, with_resident_game},
-    native_guest_turn_tests::{add_fixture_guest, open_fixture_hub, with_guest_body},
+    native_guest_turn_tests::{
+        add_fixture_guest_listening, give_admitted_guest_body, open_fixture_hub, with_guest_body,
+    },
 };
 use sunrise_core::nbt::Tag;
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
@@ -186,7 +188,12 @@ fn a_picked_up_boat_is_loaded_back_onto_its_cart() {
     with_resident_game(|game| {
         game.with_turn(|game, lp| {
             lay_track(game, lp);
-            let id = game.load_cart(lp, saved.clone(), None, "minecraft:minecart");
+            let id = game
+                .load_entity_recursive(lp, "minecraft:minecart", saved.clone(), |game, lp, tag| {
+                    game.load_cart(lp, tag, None, "minecraft:minecart");
+                    Ok(())
+                })
+                .unwrap();
             let cart = live_key_of_wire(lp, id.unwrap()).unwrap();
             let [boat] = riders(lp, cart)[..] else {
                 panic!("no boat on the loaded cart");
@@ -303,6 +310,7 @@ fn an_old_cart_meets_boats_mobs_and_carts_in_level_order() {
 fn met_host(
     cart_nbt: &str,
     boat_z: f64,
+    player_first: bool,
     prepare: impl Fn(&mut ServerGame<'_>, &mut ServerTurn),
 ) -> (f64, bool, f64) {
     let mut out = None;
@@ -310,11 +318,19 @@ fn met_host(
         game.with_turn(|game, lp| {
             lay_track(game, lp);
             let cart = summon(game, lp, "minecart", 0.5, cart_nbt);
+            let place_host = |game: &mut ServerGame<'_>, lp: &mut ServerTurn| {
+                let at = Vec3::new(0.5, 200.0625, 1.6);
+                let player = sunrise_sim::motion::PlayerMotion::new(game.motion, at);
+                game.hold_console_body(lp, Box::new(player));
+                bind_local_player(game, lp, 500, 500);
+            };
+            if player_first {
+                place_host(game, lp);
+            }
             let boat = summon(game, lp, "oak_boat", boat_z, "");
-            let at = Vec3::new(0.5, 200.0625, 1.6);
-            let player = sunrise_sim::motion::PlayerMotion::new(game.motion, at);
-            game.hold_console_body(lp, Box::new(player));
-            bind_local_player(game, lp, 500, 500);
+            if !player_first {
+                place_host(game, lp);
+            }
             prepare(game, lp);
             game.tick_entities_walk(lp, true).unwrap();
             out = Some((
@@ -327,25 +343,48 @@ fn met_host(
     out.unwrap()
 }
 
-/// A player is pushed by an empty moving minecart and never boards it, which leaves the seat to the boat behind; one who climbs, sleeps or is on a team without collisions is not met.
+/// A player is pushed by an empty moving minecart and never boards it, in section order with mobs and boats; one who climbs, sleeps or is on a team without collisions is not met.
 #[test]
 #[ignore = "daily"]
 fn an_empty_moving_cart_pushes_players_and_takes_the_boat_behind_them() {
-    let alone = met_host(MOVING, 4.5, |_, _| {});
+    let alone = met_host(MOVING, 4.5, true, |_, _| {});
     assert_eq!(alone, (0.14456583439065018, false, 0.04743416560934983));
-    let (motion, boarded, _) = met_host(MOVING, 1.95, |_, _| {});
+    // Player ahead of the boat in section order slows the empty cart before the boat boards.
+    let (motion, boarded, _) = met_host(MOVING, 1.95, true, |_, _| {});
     assert_eq!((motion, boarded), (0.14456583439065018, true));
+    // Boat ahead of the player in section order boards first, so the cart keeps full speed.
+    let (motion, boarded, _) = met_host(MOVING, 1.95, false, |_, _| {});
+    assert_eq!((motion, boarded), (0.192, true));
+    // Same when an earlier mob in section order boards before the player.
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            lay_track(game, lp);
+            let cart = summon(game, lp, "minecart", 0.5, MOVING);
+            let pig = summon(game, lp, "pig", 1.7, "");
+            let at = Vec3::new(0.5, 200.0625, 1.6);
+            let player = sunrise_sim::motion::PlayerMotion::new(game.motion, at);
+            game.hold_console_body(lp, Box::new(player));
+            bind_local_player(game, lp, 500, 500);
+            game.tick_entities_walk(lp, true).unwrap();
+            assert_eq!(cart_velocity(lp, cart).z, 0.192);
+            assert_eq!(riders(lp, cart), [pig]);
+            assert_eq!(
+                lp.common.pl.player.as_ref().unwrap().velocity.z,
+                0.04743416560934983
+            );
+        });
+    });
     let unmet = (0.192, false, 0.0);
-    let climbing = met_host(MOVING, 4.5, |game, lp| {
+    let climbing = met_host(MOVING, 4.5, true, |game, lp| {
         let ladder = game.pack.assets.registry.default_state("minecraft:ladder");
         lp.common.lv.world.set(0, 200, 1, ladder.unwrap()).unwrap();
     });
     assert_eq!(climbing, unmet);
-    let sleeping = met_host(MOVING, 4.5, |_, lp| {
+    let sleeping = met_host(MOVING, 4.5, true, |_, lp| {
         lp.common.pl.sleeping = Some([0, 200, 1])
     });
     assert_eq!(sleeping, unmet);
-    let calm = met_host(MOVING, 4.5, |game, lp| {
+    let calm = met_host(MOVING, 4.5, true, |game, lp| {
         for command in ["team add calm", "team modify calm collisionRule never"] {
             assert!(game.as_console(lp, |g, lp| g.run_command(lp, command)));
         }
@@ -355,24 +394,71 @@ fn an_empty_moving_cart_pushes_players_and_takes_the_boat_behind_them() {
     assert_eq!(calm, unmet);
     // An occupied cart pushes the player but keeps its own speed.
     let pig = r#"Motion:[0d,0d,0.2d],Passengers:[{id:"minecraft:pig",NoAI:1b}]"#;
-    let occupied = met_host(pig, 4.5, |_, _| {});
+    let occupied = met_host(pig, 4.5, true, |_, _| {});
     assert_eq!((occupied.0, occupied.1), (0.19940000000000002, false));
     assert!(occupied.2 > 0.0);
 }
 
-/// A LAN guest slows the cart down as the host does.
+/// A LAN guest slows an empty cart down and receives the reciprocal collision impulse in section order.
 #[test]
 #[ignore = "daily"]
 fn an_empty_moving_cart_pushes_guests() {
     const GUEST: u32 = 40;
-    let (motion, boarded, _) = met_host(MOVING, 1.95, |game, lp| {
-        open_fixture_hub(game, lp);
-        add_fixture_guest(game, GUEST);
-        let hub = &mut game.server.lan.as_mut().unwrap().hub;
-        hub.update_guest(GUEST, |g| g.loaded = true).unwrap();
-        let at = [0.5, 200.0625, 1.6];
-        with_guest_body(game, GUEST, |guest| guest.body.set_position(at));
-        lp.common.pl.player.as_mut().unwrap().position = Vec3::new(8.5, 200.0625, 8.5);
-    });
-    assert_eq!((motion, boarded), (0.14456583439065018, true));
+    for (guest_first, expected_cart_z) in [(true, 0.14456583439065018), (false, 0.192)] {
+        with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                lay_track(game, lp);
+                let cart = summon(game, lp, "minecart", 0.5, MOVING);
+                let host = sunrise_sim::motion::PlayerMotion::new(
+                    game.motion,
+                    Vec3::new(8.5, 200.0625, 8.5),
+                );
+                game.hold_console_body(lp, Box::new(host));
+                bind_local_player(game, lp, 500, 500);
+                open_fixture_hub(game, lp);
+                let rx = add_fixture_guest_listening(game, GUEST);
+                let place_guest = |game: &mut ServerGame<'_>, lp: &mut ServerTurn| {
+                    let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                    hub.update_guest(GUEST, |g| g.loaded = true).unwrap();
+                    let guest_motion = sunrise_sim::motion::PlayerMotion::new(
+                        game.motion,
+                        Vec3::new(0.5, 200.0625, 1.6),
+                    );
+                    give_admitted_guest_body(game, lp, GUEST, guest_motion, true);
+                };
+                if guest_first {
+                    place_guest(game, lp);
+                }
+                let boat = summon(game, lp, "oak_boat", 1.95, "");
+                if !guest_first {
+                    place_guest(game, lp);
+                }
+                game.tick_entities_walk(lp, true).unwrap();
+                assert_eq!(cart_velocity(lp, cart).z, expected_cart_z);
+                assert_eq!(riders(lp, cart), [boat]);
+                let guest_z = with_guest_body(game, GUEST, |guest| {
+                    guest.body.motion().expect("guest motion body").velocity.z
+                });
+                assert_eq!(guest_z, 0.04743416560934983);
+                let sent_z = rx.try_iter().find_map(|out| match out {
+                    sunrise_sim::lan::Out::Packet(packet) => {
+                        let mut reader = sunrise_protocol::buf::Reader::new(&packet);
+                        let id = reader.varint().ok()?;
+                        let sunrise_protocol::packets::play::Clientbound::SetEntityMotion(m) =
+                            sunrise_protocol::packets::play::Clientbound::decode(id, reader.rest())
+                                .ok()?
+                        else {
+                            return None;
+                        };
+                        (m.id == GUEST as i32).then_some(m.velocity[2])
+                    }
+                    _ => None,
+                });
+                assert!(
+                    sent_z.is_some_and(|z| (z - 0.04743416560934983).abs() < 1e-4),
+                    "expected SetEntityMotion near 0.047434, got {sent_z:?}"
+                );
+            });
+        });
+    }
 }

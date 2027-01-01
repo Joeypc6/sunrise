@@ -48,7 +48,7 @@ use sunrise_sim::store::entity_store::{EntityStore, FamilyBody};
 use sunrise_sim::store::family::Family;
 use sunrise_sim::store::key::EntityKey;
 use sunrise_sim::store::occupant::ServerOccupant;
-use sunrise_sim::store::query::{FamilyTest, KindTest, QueryControl, QueryHit, QueryRoute};
+use sunrise_sim::store::query::{FamilyTest, KindTest, QueryControl};
 use sunrise_world::registry::BlockStateId;
 
 #[path = "minecarts/save_lending_server.rs"]
@@ -1688,7 +1688,7 @@ impl crate::game::ServerGame<'_> {
         lp.pl.open_container_slots = None;
         self.server_set_acting_use(lp, false);
     }
-    /// What rideable cart `key` meets in `hitbox`, as `meet` says: the mobs, and for `Both` the players, then mobs, boats and carts together in the level's order. Each eligible mob or boat boards it (`startRiding`) and the others get `Entity.push(cart)`. True when a mob boarded (`Pickup`) or one was pushed (`Push`), as `NewMinecartBehavior` counts them.
+    /// What rideable cart `key` meets in `hitbox`, as `meet` says: the mobs, and for `Both` players, mobs, boats and carts together in the level's section order. Each eligible mob or boat boards it (`startRiding`) and the others get `Entity.push(cart)`. True when a mob boarded (`Pickup`) or one was pushed (`Push`), as `NewMinecartBehavior` counts them.
     fn cart_meets(
         &mut self,
         lp: &mut ServerTurn,
@@ -1696,78 +1696,98 @@ impl crate::game::ServerGame<'_> {
         hitbox: Aabb,
         meet: Meet,
     ) -> bool {
+        enum CartMeet {
+            Entity(EntityKey),
+            Player { at: Vec3, target: Target },
+        }
         let Some(id) = cart_id(lp, key) else {
             return false;
         };
         let pos = cart_position(lp, key);
         let cart_at = ServerOccupant::Entity(key);
         let mut occupied = self.has_seated_passengers(lp, id);
-        if meet == Meet::Both {
-            self.push_cart_from_players(lp, key, id, hitbox, occupied);
-        }
         let mut near = Vec::new();
-        lp.common.lv.store.visit(
-            hitbox,
-            QueryRoute::Typed {
-                test: &|base: &EntityBase| {
-                    FamilyTest(Family::Mob).matches(base)
-                        || meet == Meet::Both
-                            && (FamilyTest(Family::Cart).matches(base)
-                                || FamilyTest(Family::Boat).matches(base))
-                },
-                max: 0,
-            },
-            |hit| {
-                if let QueryHit::Occupant(ServerOccupant::Entity(met)) = hit
-                    && met != key
-                {
-                    near.push(met);
+        lp.common
+            .lv
+            .store
+            .sections()
+            .visit_sections_in_aabb(hitbox, |occupant| {
+                match occupant {
+                    ServerOccupant::Entity(met) if met != key => {
+                        let keep = lp.common.lv.store.base(met).is_some_and(|base| {
+                            FamilyTest(Family::Mob).matches(base)
+                                || meet == Meet::Both
+                                    && (FamilyTest(Family::Cart).matches(base)
+                                        || FamilyTest(Family::Boat).matches(base))
+                        });
+                        if keep {
+                            near.push(occupant);
+                        }
+                    }
+                    ServerOccupant::Player(_) if meet == Meet::Both => {
+                        near.push(occupant);
+                    }
+                    _ => {}
                 }
                 QueryControl::Continue
-            },
-        );
-        let candidates: Vec<EntityKey> = {
-            let store = &lp.common.lv.store;
-            near.retain(|&mob| {
-                store.base(mob).is_some_and(|b| !b.is_removed())
-                    && (lp.common.lv.bodies.carts.contains(mob)
-                        || store.riding().vehicle_of(ServerOccupant::Entity(mob)) != Some(cart_at))
-                    && store.bounds(mob).is_some_and(|b| hitbox.intersects(b))
             });
-            if near.is_empty() {
-                Vec::new()
-            } else {
-                let at = crate::game::server_side::ServerAtRef { g: self, lp: &*lp };
-                let teams = at.teams_view();
-                let own = self.team_with_owner(lp, id, || None);
-                let rides = self.mob_rides(lp);
-                near.iter()
-                    .copied()
-                    .filter(|&mob| {
+        let candidates: Vec<CartMeet> = if near.is_empty() {
+            Vec::new()
+        } else {
+            let store = &lp.common.lv.store;
+            let at = crate::game::server_side::ServerAtRef { g: self, lp: &*lp };
+            let teams = at.teams_view();
+            let own = self.team_with_owner(lp, id, || None);
+            let rides = self.mob_rides(lp);
+            near.into_iter()
+                .filter_map(|occupant| match occupant {
+                    ServerOccupant::Player(body) => {
+                        let (bounds, target, player_id) = self.player_outside_body(lp, id, body)?;
+                        (hitbox.intersects(bounds)
+                            && self.cart_pushes_player(lp, (key, id), &target, player_id))
+                        .then_some(CartMeet::Player {
+                            at: bounds.center(),
+                            target,
+                        })
+                    }
+                    ServerOccupant::Entity(mob) => {
+                        let base = store.base(mob).filter(|b| !b.is_removed())?;
                         let bodies = &lp.common.lv.bodies;
+                        if !bodies.carts.contains(mob)
+                            && store.riding().vehicle_of(ServerOccupant::Entity(mob))
+                                == Some(cart_at)
+                        {
+                            return None;
+                        }
+                        if !store.bounds(mob).is_some_and(|b| hitbox.intersects(b)) {
+                            return None;
+                        }
                         if bodies.carts.contains(mob) || bodies.boats.contains(mob) {
                             let team = cart_id(lp, mob)
                                 .and_then(|id| self.team_with_owner(lp, id, || None));
-                            return pushable_by(own, team, true);
+                            return pushable_by(own, team, true).then_some(CartMeet::Entity(mob));
                         }
-                        let (Some(m), Some(base), Some(synced)) = (
-                            lp.common.lv.bodies.mobs.get(mob),
-                            store.base(mob),
-                            sunrise_sim::mobs::mob_synced_ref(&lp.common.lv.store, mob),
-                        ) else {
-                            return false;
-                        };
-                        offered_pickup(
+                        let m = bodies.mobs.get(mob)?;
+                        let synced = sunrise_sim::mobs::mob_synced_ref(store, mob)?;
+                        (offered_pickup(
                             m.pushable(synced, base.id.get(), &rides),
                             m.species(),
                             synced.alive(),
-                        ) && pushable_by(own, teams.of(Who::Mob(base.id.get())), true)
-                    })
-                    .collect()
-            }
+                        ) && pushable_by(own, teams.of(Who::Mob(base.id.get())), true))
+                        .then_some(CartMeet::Entity(mob))
+                    }
+                })
+                .collect()
         };
         let mut met = false;
-        for mob in candidates {
+        for candidate in candidates {
+            let mob = match candidate {
+                CartMeet::Player { at, target } => {
+                    self.push_cart_from_player(lp, key, at, target, occupied);
+                    continue;
+                }
+                CartMeet::Entity(mob) => mob,
+            };
             if lp.common.lv.bodies.carts.contains(mob) {
                 self.push_cart_from(lp, mob, key, false);
                 continue;
@@ -1892,35 +1912,78 @@ impl crate::game::ServerGame<'_> {
         }
         false
     }
-    /// `player.push(cart)` from each player in `hitbox` that `pushableBy(cart)` lets through: not one who climbs or sleeps.
-    fn push_cart_from_players(
+    /// Bounds, target and wire id of the player `body` if it can push cart `id` (living, not spectator, not riding `id`).
+    fn player_outside_body(
+        &self,
+        lp: &ServerTurn,
+        id: u32,
+        body: sunrise_sim::lan::player_record::PlayerBody,
+    ) -> Option<(Aabb, Target, u32)> {
+        if self.server_acting_body(lp) == Some(body) {
+            let p = lp.common.pl.player.as_ref()?;
+            return (self.server_acting_vehicle_id(lp) != Some(id)
+                && !self.common.spectator(&lp.common)
+                && !p.health.dead_or_dying())
+            .then(|| {
+                (
+                    p.bounds(),
+                    Target::Player,
+                    self.server_own_entity_id(lp) as u32,
+                )
+            });
+        }
+        let host = self.server.lan.as_ref()?;
+        let records = crate::game::server_side::players::ServerPlayersRef::new(
+            &self.server.players,
+            &lp.common.pl,
+            &lp.pl,
+        );
+        let level = lp.lv.hub_level();
+        let g = host
+            .hub
+            .guests
+            .iter()
+            .filter(|g| g.player == body.key)
+            .find_map(|g| sunrise_sim::lan::GuestRead::of(g, &records))?;
+        (g.body.body.current_guard() == Some(body.guard)
+            && Some(g.conn) != self.server.players.actor_conn()
+            && host.hub.here(level, &g)
+            && g.loaded
+            && !g.body.death.dead
+            && !g.spectator()
+            && self.server_vehicle_id_of(lp, body) != Some(id))
+        .then(|| (g.bounds(), Target::Guest(g.conn), g.entity_id as u32))
+    }
+    /// `player.push(cart)` for one player at `at`: slows an empty cart and gives host or LAN guest the reciprocal impulse.
+    fn push_cart_from_player(
         &mut self,
         lp: &mut ServerTurn,
         cart: EntityKey,
-        id: u32,
-        hitbox: Aabb,
+        at: Vec3,
+        target: Target,
         occupied: bool,
     ) {
-        let met: Vec<(Vec3, bool)> = self
-            .players_outside(lp, id)
-            .into_iter()
-            .filter(|(bounds, target, player)| {
-                hitbox.intersects(*bounds)
-                    && self.cart_pushes_player(lp, (cart, id), target, *player)
-            })
-            .map(|(bounds, target, _)| (bounds.center(), target == Target::Player))
-            .collect();
-        for (at, own) in met {
-            let Some(v) = push_impulse(cart_position(lp, cart), at) else {
-                continue;
-            };
-            if !occupied {
-                let now = cart_velocity(lp, cart);
-                self.put_body_velocity(lp, cart, now.subtract(v));
+        let Some(v) = push_impulse(cart_position(lp, cart), at) else {
+            return;
+        };
+        if !occupied {
+            let now = cart_velocity(lp, cart);
+            self.put_body_velocity(lp, cart, now.subtract(v));
+        }
+        match target {
+            Target::Player => {
+                if let Some(p) = lp.common.pl.player.as_mut() {
+                    p.velocity = p.velocity.add_vector(v);
+                }
             }
-            if own && let Some(p) = lp.common.pl.player.as_mut() {
-                p.velocity = p.velocity.add_vector(v);
+            Target::Guest(conn) => {
+                self.guest_hit_by(lp, conn, |_, lp| {
+                    if let Some(p) = lp.common.pl.player.as_mut() {
+                        p.velocity = p.velocity.add_vector(v);
+                    }
+                });
             }
+            _ => {}
         }
     }
     fn cart_pushes_player(
