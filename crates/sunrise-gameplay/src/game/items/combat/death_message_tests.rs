@@ -411,3 +411,46 @@ fn a_hit_of_a_cause_that_is_not_living_keeps_the_last_attacker() {
         assert_eq!(hit(true), None, "a living cause without credit replaces it");
     });
 }
+
+/// A mob's damage record keeps a named nonliving cause for `TamableAnimal.die`.
+#[test]
+#[ignore = "daily"]
+fn mob_death_message_names_a_minecart_cause() {
+    with_survival_player(|game, lp| {
+        let wolf = spawn_vanilla(game, lp, "wolf", [13, 0, 0, 1], Some("Pet"));
+        let cart = spawn_vanilla(game, lp, "minecart", [13, 0, 0, 2], Some("Cart"));
+        assert!(game.hurt_target(
+            lp,
+            wolf,
+            1.0,
+            "minecraft:mob_attack",
+            Some(cart),
+            Some(cart),
+            None,
+        ));
+        let Target::Mob(id) = wolf else {
+            panic!("wolf target did not resolve as a mob");
+        };
+        let key = lp
+            .common
+            .lv
+            .store
+            .by_id(mod_api::EntityId::new(id).unwrap())
+            .and_then(|occupant| occupant.entity_key())
+            .unwrap();
+        let mob = lp.common.lv.bodies.mobs.get(key).unwrap().clone();
+        let tick = lp.common.lv.store.base(key).unwrap().tick_count;
+        let synced = crate::game::server_side::creatures_server::borrowed_tick::lend_mob_synced(
+            &lp.common.lv.store,
+            key,
+        )
+        .unwrap();
+        let message = game.mob_death_message(lp, &mob, synced.read(), tick, None);
+        let component = message.component();
+        assert_eq!(component["translate"], "death.attack.mob");
+        let names = component["with"].as_array().unwrap();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0]["text"], "Pet");
+        assert_eq!(names[1]["text"], "Cart");
+    });
+}

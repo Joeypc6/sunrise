@@ -1013,19 +1013,32 @@ impl crate::game::ServerGame<'_> {
             .entries
             .iter()
             .map(|e| {
-                let attacker = e.source.attacker.and_then(|w| name(self, w));
+                let attacker = e
+                    .source
+                    .attacker
+                    .and_then(|who| name(self, who))
+                    .or_else(|| name(self, Who::Mob(e.causing?.get())));
                 let item = (e.source.attacker == Some(Who::Player))
                     .then(|| player_item.clone())
                     .flatten();
-                // AbstractArrow.onHitEntity: an arrow nobody shot is its own
-                // cause; a rocket nobody fired still names itself.
-                let direct = match e.source.kind {
-                    _ if attacker.is_some() => None,
-                    DamageKind::Arrow => Some(Text::translate("entity.minecraft.arrow", &[])),
-                    DamageKind::Fireworks => {
-                        Some(Text::translate("entity.minecraft.firework_rocket", &[]))
-                    }
-                    _ => None,
+                // DamageSource.getLocalizedDeathMessage names the direct entity
+                // when the cause is absent. A vanished projectile can still
+                // use its type name.
+                let direct = if attacker.is_some() {
+                    None
+                } else {
+                    e.direct
+                        .and_then(|id| name(self, Who::Mob(id.get())))
+                        .map(|(_, text)| text)
+                        .or_else(|| match e.source.kind {
+                            DamageKind::Arrow => {
+                                Some(Text::translate("entity.minecraft.arrow", &[]))
+                            }
+                            DamageKind::Fireworks => {
+                                Some(Text::translate("entity.minecraft.firework_rocket", &[]))
+                            }
+                            _ => None,
+                        })
                 };
                 Entry {
                     damage_type: sunrise_sim::health::source_damage_type(e.source).to_owned(),

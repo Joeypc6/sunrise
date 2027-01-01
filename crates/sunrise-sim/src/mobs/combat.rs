@@ -10,6 +10,9 @@ use sunrise_core::{geometry::Vec3, random::RandomSource};
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
     pub source: Damage,
+    /// DamageSource entities used in the death message, whether living or not.
+    pub causing: Option<mod_api::EntityId>,
+    pub direct: Option<mod_api::EntityId>,
     pub damage: f32,
     /// `FallLocation.getCurrentFallLocation` is `WATER`. Sunrise keeps no
     /// `lastClimbablePos` for mobs, so the climbable locations are not known.
@@ -293,6 +296,8 @@ mod tests {
                 direct_on_fire: false,
                 attacker_species: None,
             },
+            causing: None,
+            direct: None,
             damage: 2.0,
             in_water: false,
             fall_distance: 0.0,
