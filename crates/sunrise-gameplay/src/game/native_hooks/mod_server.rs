@@ -208,6 +208,7 @@ impl crate::game::ServerGame<'_> {
             direct: None,
             direct_kind: None,
             direct_type: None,
+            falling_block_state: None,
             position: None,
             raw_position: None,
             projectile_weapon: None,

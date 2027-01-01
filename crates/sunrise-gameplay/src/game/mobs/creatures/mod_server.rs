@@ -2537,14 +2537,14 @@ impl crate::game::ServerGame<'_> {
                 } => self.add_fangs(lp, at, yaw, delay, owner),
                 MobEvent::Shoot(..) => {}
                 MobEvent::ExplosionSource {
-                    entity,
+                    source,
                     charged,
-                    name,
                     in_water,
                     kind,
                 } => {
-                    let mob = entity.id as u32;
-                    exploding_entity = Some(entity);
+                    let mob = source.entity.id as u32;
+                    let name = self.recorded_damage_name(&source, &kind);
+                    exploding_entity = Some(source);
                     lp.pl.combat.0.explosion_source = Some(mob);
                     lp.pl.combat.0.explosion_in_water = in_water;
                     // The creeper causes the blast's damage, but it is out of

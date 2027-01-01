@@ -1669,7 +1669,7 @@ impl crate::game::ServerGame<'_> {
                                 let source = sunrise_sim::mobs::Damage::of(
                                     sunrise_sim::mobs::DamageKind::GenericKill,
                                 );
-                                t.mob.record_damage(t.base, source, f32::MAX);
+                                t.mob.record_damage(t.base, source, f32::MAX, None);
                                 t.mob.accepted_hit = None;
                                 t.mob.last_damage =
                                     Some(sunrise_sim::health::CommittedBlow::synthetic(
