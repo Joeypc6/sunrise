@@ -1575,6 +1575,7 @@ mod boat_leash_change_tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn set_leash_to_knot_creates_knot_and_discards_fresh_knot_on_miss() {
         with_game(|game| {
             game.with_turn(|game, lp| {
