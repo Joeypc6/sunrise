@@ -175,6 +175,7 @@ pub struct PackParts {
 impl CommonGame<'_> {
     /// Play with `res`, whose item defaults the stack models and names follow.
     pub fn install_resources(&mut self, res: Arc<Resources>) {
+        res.item_data().defaults().install_stack_ceilings();
         self.pack.bind_item_defaults(res.item_data());
         self.res = res;
     }

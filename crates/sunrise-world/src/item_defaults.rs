@@ -325,9 +325,19 @@ pub const VANILLA_STACK_CEILING: i32 = 99;
 /// process and answer every load alike, so a load only adds entries.
 static RAISED_STACK_SIZES: RwLock<BTreeMap<String, i32>> = RwLock::new(BTreeMap::new()); // LOOKUP
 
+/// Per-world `max_stack_size` override ceilings for the active resource load.
+static OVERRIDE_STACK_SIZES: RwLock<BTreeMap<String, i32>> = RwLock::new(BTreeMap::new()); // LOOKUP
+
 /// The highest count and stack size a codec takes for `item` (a namespaced id): vanilla's 99, or
-/// the default a native mod raised past it.
+/// the default raised past it by a native mod or active default-component override.
 pub fn stack_ceiling(item: &str) -> i32 {
+    if let Some(&size) = OVERRIDE_STACK_SIZES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(item)
+    {
+        return size;
+    }
     RAISED_STACK_SIZES
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -391,8 +401,12 @@ fn validate_pack_ints(item: &str, components: &mut Value) -> io::Result<()> {
 pub fn override_value(component: &str, value: &Value) -> Result<Value, String> {
     let checked = Value::Object(Map::from_iter([(component.to_owned(), value.clone())]));
     validate_component_map(&checked)?;
-    sunrise_core::json_nbt::json_to_tag(value).map_err(|error| error.to_string())?;
+    let tag = sunrise_core::json_nbt::json_to_tag(value).map_err(|error| error.to_string())?;
     let Some((_, min, _)) = PACK_BOUNDED_INTS.iter().find(|(key, ..)| *key == component) else {
+        if crate::component_value::types::builtin_component_id(component).is_some() {
+            crate::component_value::source::from_component_tag(component, &tag)
+                .map_err(|error| error.to_string())?;
+        }
         return Ok(value.clone());
     };
     let whole = value.as_i64().or_else(|| {
@@ -553,6 +567,25 @@ impl ItemDefaults {
         &self.overrides
     }
 
+    /// Publish this snapshot's overridden `max_stack_size` ceilings for stack codecs.
+    pub fn install_stack_ceilings(&self) {
+        let mut ceilings = BTreeMap::new();
+        // ORDER-FREE: sorted keys
+        for (item, components) in self.overrides.as_ref() {
+            if let Some(value) = components.get(STACK_SIZE) {
+                let ceiling = value
+                    .as_ref()
+                    .and_then(Value::as_i64)
+                    .map(|n| (n as i32).max(VANILLA_STACK_CEILING))
+                    .unwrap_or(VANILLA_STACK_CEILING);
+                ceilings.insert(item.clone(), ceiling);
+            }
+        }
+        *OVERRIDE_STACK_SIZES
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = ceilings;
+    }
+
     /// The entries as startup loaded them, without a world's overrides.
     pub fn startup_entries(&self) -> Cow<'_, BTreeMap<String, Value>> {
         if self.replaced.is_empty() {
@@ -709,6 +742,31 @@ mod tests {
         ] {
             assert!(size(bad.clone()).is_err(), "{bad}");
         }
+        assert!(override_value("minecraft:rarity", &json!("rare")).is_ok());
+        assert!(override_value("minecraft:rarity", &json!(123)).is_err());
+        assert!(override_value("minecraft:rarity", &json!("not_a_rarity")).is_err());
+        assert!(override_value("minecraft:enchantment_glint_override", &json!(true)).is_ok());
+        assert!(override_value("minecraft:enchantment_glint_override", &json!("yes")).is_err());
+    }
+
+    #[test]
+    fn override_stack_ceilings_publish_and_revert() {
+        let startup =
+            ItemDefaults::decode(br#"{"test:override_ceiling":{"minecraft:max_stack_size":64}}"#)
+                .unwrap();
+        let raised = startup
+            .with_overrides(&BTreeMap::from([(
+                "test:override_ceiling".to_owned(),
+                BTreeMap::from([("minecraft:max_stack_size".to_owned(), Some(json!(250)))]),
+            )]))
+            .unwrap();
+        raised.install_stack_ceilings();
+        assert_eq!(super::stack_ceiling("test:override_ceiling"), 250);
+        assert!(super::stack_count_in_range("test:override_ceiling", 250));
+        assert!(!super::stack_count_in_range("test:override_ceiling", 251));
+        startup.install_stack_ceilings();
+        assert_eq!(super::stack_ceiling("test:override_ceiling"), 99);
+        assert!(!super::stack_count_in_range("test:override_ceiling", 250));
     }
 
     #[test]

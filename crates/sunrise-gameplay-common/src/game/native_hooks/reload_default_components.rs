@@ -1,5 +1,5 @@
 use super::*;
-use crate::game::{function_pack_stack::PackStack, packs_common::reload_files};
+use crate::game::packs_common::reload_files;
 use mod_api::{
     __private::{BoundItemTags, game::*},
     DefaultComponentError, DefaultComponentOverrides, FileToIdConverter, ItemKey,
@@ -7,6 +7,7 @@ use mod_api::{
 };
 use serde_json::Value;
 use sunrise_items::items::{ItemInfo, Items};
+use sunrise_level::datapack::{DataPack, DataPacks};
 use sunrise_world::item_defaults::{DefaultOverrides, ItemDefaults, override_value};
 
 pub fn native_reload_default_components(
@@ -18,7 +19,7 @@ pub fn native_reload_default_components(
 
 /// One data load's overrides over the startup defaults.
 pub struct DefaultComponentEdits<'a> {
-    stack: &'a PackStack,
+    data: &'a DataPacks,
     items: &'a Items,
     startup: &'a ItemDefaults,
     tags: BoundItemTags,
@@ -29,10 +30,10 @@ pub struct DefaultComponentEdits<'a> {
 
 impl<'a> DefaultComponentEdits<'a> {
     /// `items` has this load's item tags bound. None before the item keys are published.
-    pub fn new(stack: &'a PackStack, items: &'a Items, startup: &'a ItemDefaults) -> Option<Self> {
+    pub fn new(data: &'a DataPacks, items: &'a Items, startup: &'a ItemDefaults) -> Option<Self> {
         let registry = items.registry_order.iter().map(AsRef::as_ref).collect();
         Some(Self {
-            stack,
+            data,
             items,
             startup,
             tags: BoundItemTags::bind(&items.item_tag_order, &registry)?,
@@ -144,13 +145,8 @@ impl<'a> DefaultComponentEdits<'a> {
 impl DefaultComponentOverrides for DefaultComponentEdits<'_> {
     fn files(&self, converter: &FileToIdConverter) -> ServerReloadContext {
         let listener = Identifier::parse("sunrise:reload_default_components").expect("a valid id");
-        let packs: Vec<_> = self
-            .stack
-            .builtin
-            .iter()
-            .chain(self.stack.enabled_packs())
-            .collect();
-        ServerReloadContext::new(reload_files("data", &packs, &listener, converter))
+        let pack = DataPack::from_source("data".into(), self.data.source().clone());
+        ServerReloadContext::new(reload_files("data", &[&pack], &listener, converter))
     }
     fn items_in_tag(&self, tag: &Identifier) -> Option<&[ItemKey]> {
         self.tags.named(&tag.to_string())

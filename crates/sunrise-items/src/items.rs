@@ -2061,9 +2061,6 @@ impl Items {
                 arm_pose: mod_arm_poses.get(name).copied(),
             };
             items.insert(id.clone(), ItemInfo::from_components(&id, c, fixed)?);
-            if let Some(parsed) = worn_mob_visibility(c, entity_tags) {
-                mob_visibility.insert(id.clone(), parsed);
-            }
             order.push(id);
         }
         let registry_order = registry_order(root, &order);

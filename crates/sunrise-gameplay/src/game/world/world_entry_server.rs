@@ -543,7 +543,7 @@ impl crate::game::ServerGame<'_> {
     fn stage_item_defaults(
         &self,
         root: &std::path::Path,
-        stack: &sunrise_gameplay_common::game::function_pack_stack::PackStack,
+        data: &sunrise_level::datapack::DataPacks,
         startup: &Arc<Resources>,
         items: &mut Items,
     ) -> Result<Arc<Resources>> {
@@ -553,7 +553,7 @@ impl crate::game::ServerGame<'_> {
         }
         let load = lan::sync::server_data_load(root, startup.item_data())?;
         let mut edits =
-            hook::DefaultComponentEdits::new(stack, items, startup.item_data().defaults())
+            hook::DefaultComponentEdits::new(data, items, startup.item_data().defaults())
                 .ok_or("item default overrides need the published item keys")?;
         hook::native_reload_default_components(
             &sunrise_level::api_context::LoadReader(&load).context(),
@@ -644,7 +644,7 @@ impl crate::game::ServerGame<'_> {
         }
         items.share_encoder_cache(self.common.res.items());
         class_tags::install(&mut items, self.common.res.facts());
-        let resources = self.stage_item_defaults(root, stack, &startup, &mut items)?;
+        let resources = self.stage_item_defaults(root, &data, &startup, &mut items)?;
         use sunrise_sim::lan::data::{
             BIOME_REGISTRY, REGISTRY_KINDS, SyncData, bind_static_layer, is_dynamic_registry,
         };
