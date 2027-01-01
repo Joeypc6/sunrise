@@ -1140,6 +1140,8 @@ impl crate::game::ServerGame<'_> {
         conn: u32,
         entity: Option<u32>,
     ) {
+        // Replacement ServerPlayer starts with no active item use (PlayerList.respawn).
+        self.as_player(lp, conn, |g, lp| g.clear_using_item(lp));
         let Some(entity) = entity else {
             return;
         };
