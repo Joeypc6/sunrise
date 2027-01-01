@@ -167,7 +167,7 @@ impl ServerGame<'_> {
             return;
         };
         for stack in meeting.thrown {
-            self.throw_mob_item(lp, ka, stack, meeting.to.components());
+            self.throw_mob_item(lp, ka, stack, meeting.to.components(), (0.3, 0.3, 0.3), 0.3);
         }
         if meeting.gossiped {
             self.villager_golem_check(lp, a, 5);

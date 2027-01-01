@@ -100,14 +100,14 @@ pub fn type_attachment(v: &Mob, base: &EntityBase) -> [f64; 3] {
 pub fn average_passenger_attachment(v: &Mob, base: &EntityBase) -> [f64; 3] {
     if !v.kind.passenger_attachments.is_empty() {
         let s = scale(v);
-        let n = v.kind.passenger_attachments.len() as f64;
+        let n = f64::from(1.0_f32 / v.kind.passenger_attachments.len() as f32);
         let mut sum = [0.0; 3];
         for [x, y, z] in &v.kind.passenger_attachments {
             sum[0] += f64::from(*x) * s;
             sum[1] += f64::from(*y) * s;
             sum[2] += f64::from(*z) * s;
         }
-        return [sum[0] / n, sum[1] / n, sum[2] / n];
+        return [sum[0] * n, sum[1] * n, sum[2] * n];
     }
     if v.species() == Species::HappyGhast {
         let baby = v.is_baby();

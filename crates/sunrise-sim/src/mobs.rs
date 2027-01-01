@@ -1804,6 +1804,11 @@ pub enum MobEvent {
         motion: [f64; 3],
         pickup_delay: i32,
     },
+    AllayThrowItem {
+        mob: u32,
+        stack: crate::items::ItemStack,
+        target: [f64; 3],
+    },
     /// `AllayAi.throwItem` credits the player whose item the allay holds.
     AllayDropItemOnBlock {
         player: [i32; 4],

@@ -3146,6 +3146,11 @@ impl crate::game::ServerGame<'_> {
                         thrown.thrower = Some(thrower);
                     }
                 }
+                MobEvent::AllayThrowItem { mob, stack, target } => {
+                    if let Some(key) = self.mob_key_by_id(lp, mob) {
+                        self.throw_mob_item(lp, key, stack, target, (0.2, 0.3, 0.2), 0.2);
+                    }
+                }
                 MobEvent::AllayDropItemOnBlock { player, pos, stack } => {
                     self.for_each_player(lp, |g, lp| {
                         if g.acting_uuid(lp) == player && !g.spectator(&lp.common) {

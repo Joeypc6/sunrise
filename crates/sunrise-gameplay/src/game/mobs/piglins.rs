@@ -255,7 +255,7 @@ impl ServerGame<'_> {
         target_pos: [f64; 3],
         stack: ItemStack,
     ) {
-        self.throw_mob_item(lp, key, stack, target_pos);
+        self.throw_mob_item(lp, key, stack, target_pos, (0.3, 0.3, 0.3), 0.3);
     }
     /// `PiglinAi.isWearingSafeArmor` for the acting player: a stack in an armour
     /// slot (feet, legs, chest, head, `EquipmentSlotGroup.ARMOR`'s order) in

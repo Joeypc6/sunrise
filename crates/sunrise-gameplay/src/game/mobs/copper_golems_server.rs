@@ -120,7 +120,7 @@ impl ServerGame<'_> {
                 .player
                 .as_ref()
                 .map_or(at, |p| p.position.components());
-            self.throw_mob_item(lp, key, h, target);
+            self.throw_mob_item(lp, key, h, target, (0.3, 0.3, 0.3), 0.3);
             return true;
         }
         let name = item;

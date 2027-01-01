@@ -1696,7 +1696,7 @@ impl crate::game::ServerGame<'_> {
             .roll_table_at(lp, table, None, None, None, 0.0)
             .unwrap_or_default();
         for stack in drops {
-            self.throw_mob_item(lp, key, stack, to);
+            self.throw_mob_item(lp, key, stack, to, (0.3, 0.3, 0.3), 0.3);
         }
     }
 }

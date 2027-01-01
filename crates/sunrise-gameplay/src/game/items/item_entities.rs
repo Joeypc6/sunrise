@@ -1308,7 +1308,7 @@ impl crate::game::ServerGame<'_> {
         let len_sqr = roughly.iter().map(|v| v * v).sum::<f64>();
         // Vec3.normalize: a vector shorter than 1e-5 has no direction.
         let len = len_sqr.sqrt();
-        let unit = if len < 1.0e-5 {
+        let unit = if len < f64::from(1.0e-5_f32) {
             [0.0; 3]
         } else {
             roughly.map(|v| v / len)
@@ -1795,13 +1795,15 @@ impl crate::game::ServerGame<'_> {
         self.toss_item(lp, stack, at, v, None);
     }
 
-    /// `BehaviorUtils.throwItem`: toss a stack from `0.3F` below a mob's eyes toward `target`.
+    /// `BehaviorUtils.throwItem`: toss a stack from a mob toward `target`.
     pub(in crate::game::server_side) fn throw_mob_item(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
         stack: ItemStack,
         target: [f64; 3],
+        velocity: (f32, f32, f32),
+        y_offset: f32,
     ) {
         let Some((id, pos, eye)) = lp
             .common
@@ -1814,14 +1816,17 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        let k = f64::from(0.3_f32);
-        let from = [pos.x, eye - k, pos.z];
+        let from = [pos.x, eye - f64::from(y_offset), pos.z];
         let d = [target[0] - pos.x, target[1] - pos.y, target[2] - pos.z];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let v = if len < 1.0e-5 {
+        let v = if len < f64::from(1.0e-5_f32) {
             [0.0; 3]
         } else {
-            [d[0] / len * k, d[1] / len * k, d[2] / len * k]
+            [
+                d[0] / len * f64::from(velocity.0),
+                d[1] / len * f64::from(velocity.1),
+                d[2] / len * f64::from(velocity.2),
+            ]
         };
         self.spawn_item_thrown(lp, stack, from, v, 10);
         let uuid = self.mob_uuid(lp, id);
