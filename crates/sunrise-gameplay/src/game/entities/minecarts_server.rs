@@ -1936,6 +1936,25 @@ impl crate::game::ServerGame<'_> {
         lp: &ServerTurn,
         body: sunrise_sim::lan::player_record::PlayerBody,
     ) -> Option<(Aabb, Vec3, Target, u32)> {
+        let player_id = if self.server_acting_body(lp) == Some(body) {
+            self.server_own_entity_id(lp) as u32
+        } else {
+            let host = self.server.lan.as_ref()?;
+            let records = crate::game::server_side::players::ServerPlayersRef::new(
+                &self.server.players,
+                &lp.common.pl,
+                &lp.pl,
+            );
+            host.hub
+                .guests
+                .iter()
+                .filter(|g| g.player == body.key)
+                .find_map(|g| sunrise_sim::lan::GuestRead::of(g, &records))?
+                .entity_id as u32
+        };
+        if self.player_is_climbing(lp, player_id) {
+            return None;
+        }
         if self.server_acting_body(lp) == Some(body) {
             let p = lp.common.pl.player.as_ref()?;
             return (!self.common.spectator(&lp.common) && !p.health.dead_or_dying()).then(|| {
@@ -1976,6 +1995,16 @@ impl crate::game::ServerGame<'_> {
             )
         })
     }
+    fn player_is_climbing(&self, lp: &ServerTurn, player: u32) -> bool {
+        self.effect_living_ref(lp, Some(player as i32))
+            .and_then(|l| self.living_is_climbing(lp, l))
+            .unwrap_or(false)
+    }
+    fn player_is_sleeping(&self, lp: &ServerTurn, player: u32) -> bool {
+        self.effect_living_ref(lp, Some(player as i32))
+            .and_then(|l| self.living_is_sleeping(lp, l))
+            .unwrap_or(false)
+    }
     /// `Entity.push` between vehicle `vehicle` and player `target` (`player_id` at `player_pos`).
     /// Checks `isPassengerOfSameVehicle` live, slows an unoccupied vehicle, and updates host or
     /// LAN guest server velocity without sending a self `SetEntityMotion` packet.
@@ -1988,16 +2017,16 @@ impl crate::game::ServerGame<'_> {
         target: Target,
         player_id: u32,
         player_pos: Vec3,
-    ) -> bool {
+    ) {
         let riding = lp.common.lv.store.riding();
         if self
             .level_occupant(lp, player_id)
             .is_some_and(|at| riding.root_of(at) == riding.root_of(ServerOccupant::Entity(vehicle)))
         {
-            return false;
+            return;
         }
         let Some(v) = push_impulse(vehicle_pos, player_pos) else {
-            return false;
+            return;
         };
         if !vehicle_occupied {
             self.change_velocity(lp, vehicle, |vel| vel.subtract(v));
@@ -2017,7 +2046,6 @@ impl crate::game::ServerGame<'_> {
             }
             _ => {}
         }
-        true
     }
     fn cart_pushes_player(
         &self,
@@ -2160,11 +2188,15 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         let own = self.team_with_owner(lp, id, || None);
-        let host_allowed = host_hit && pushable_by(own, self.player_team(lp), true);
+        let host_id = self.server_own_entity_id(lp) as u32;
+        let host_allowed = host_hit
+            && !self.player_is_climbing(lp, host_id)
+            && pushable_by(own, self.player_team(lp), true);
         let guest_targets: Vec<(u32, u32, Vec3)> = guest_hits
             .into_iter()
-            .filter(|(_, _, _, name)| {
-                pushable_by(own, self.common.score.board.players_team(name), true)
+            .filter(|(_, id, _, name)| {
+                !self.player_is_climbing(lp, *id)
+                    && pushable_by(own, self.common.score.board.players_team(name), true)
             })
             .map(|(conn, entity_id, g_pos, _)| (conn, entity_id, g_pos))
             .collect();
@@ -2174,20 +2206,24 @@ impl crate::game::ServerGame<'_> {
             .collect();
         let mut pushed = false;
         if host_allowed && let Some(p_pos) = lp.common.pl.player.as_ref().map(|p| p.position) {
-            let host_id = self.server_own_entity_id(lp) as u32;
-            pushed |=
+            pushed = true;
+            if !self.player_is_sleeping(lp, host_id) {
                 self.vehicle_push_player(lp, key, pos, occupied, Target::Player, host_id, p_pos);
+            }
         }
         for (conn, entity_id, g_pos) in guest_targets {
-            pushed |= self.vehicle_push_player(
-                lp,
-                key,
-                pos,
-                occupied,
-                Target::Guest(conn),
-                entity_id,
-                g_pos,
-            );
+            pushed = true;
+            if !self.player_is_sleeping(lp, entity_id) {
+                self.vehicle_push_player(
+                    lp,
+                    key,
+                    pos,
+                    occupied,
+                    Target::Guest(conn),
+                    entity_id,
+                    g_pos,
+                );
+            }
         }
         for (boat, b_id, b_pos) in allowed_boats {
             pushed = true;
