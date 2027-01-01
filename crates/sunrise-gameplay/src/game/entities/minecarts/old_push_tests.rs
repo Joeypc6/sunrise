@@ -404,7 +404,11 @@ fn an_empty_moving_cart_pushes_players_and_takes_the_boat_behind_them() {
 #[ignore = "daily"]
 fn an_empty_moving_cart_pushes_guests() {
     const GUEST: u32 = 40;
-    for (guest_first, expected_cart_z) in [(true, 0.14456583439065018), (false, 0.192)] {
+    for (boat_z, guest_first, expected_cart_z, expected_guest_z) in [
+        (4.5, true, 0.14456583439065018, 0.04743416560934983),
+        (1.95, true, 0.14456583439065018, -0.011726633103210905),
+        (1.95, false, 0.192, -0.011726633103210905),
+    ] {
         with_resident_game(|game| {
             game.with_turn(|game, lp| {
                 lay_track(game, lp);
@@ -429,17 +433,18 @@ fn an_empty_moving_cart_pushes_guests() {
                 if guest_first {
                     place_guest(game, lp);
                 }
-                let boat = summon(game, lp, "oak_boat", 1.95, "");
+                let boat = summon(game, lp, "oak_boat", boat_z, "");
                 if !guest_first {
                     place_guest(game, lp);
                 }
                 game.tick_entities_walk(lp, true).unwrap();
                 assert_eq!(cart_velocity(lp, cart).z, expected_cart_z);
-                assert_eq!(riders(lp, cart), [boat]);
+                assert_eq!(riders(lp, cart) == [boat], boat_z < 2.0);
                 let guest_z = with_guest_body(game, GUEST, |guest| {
                     guest.body.motion().expect("guest motion body").velocity.z
                 });
-                assert_eq!(guest_z, 0.04743416560934983);
+                assert_eq!(guest_z, expected_guest_z);
+                // Entity.push only marks needsSync for trackers; Java never sends SetEntityMotion to the guest itself.
                 let sent_z = rx.try_iter().find_map(|out| match out {
                     sunrise_sim::lan::Out::Packet(packet) => {
                         let mut reader = sunrise_protocol::buf::Reader::new(&packet);
@@ -455,10 +460,38 @@ fn an_empty_moving_cart_pushes_guests() {
                     _ => None,
                 });
                 assert!(
-                    sent_z.is_some_and(|z| (z - 0.04743416560934983).abs() < 1e-4),
-                    "expected SetEntityMotion near 0.047434, got {sent_z:?}"
+                    sent_z.is_none(),
+                    "Entity.push must not send self SetEntityMotion to the guest, got {sent_z:?}"
                 );
             });
         });
     }
+    // Player riding a boat that boards the cart first in section order is now on the same vehicle and must not be pushed.
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            lay_track(game, lp);
+            let cart = summon(game, lp, "minecart", 0.5, MOVING);
+            let boat = summon(game, lp, "oak_boat", 1.95, "");
+            let boat_id = lp.common.lv.store.base(boat).unwrap().id.get();
+            let at = Vec3::new(0.5, 200.0625, 1.95);
+            let player = sunrise_sim::motion::PlayerMotion::new(game.motion, at);
+            game.hold_console_body(lp, Box::new(player));
+            bind_local_player(game, lp, 500, 500);
+            let host_id = game.server_own_entity_id(lp) as u32;
+            let rider = game.mint_wire_actor(lp, host_id).expect("host actor");
+            let vehicle = game.mint_wire_actor(lp, boat_id).expect("boat actor");
+            game.start_riding_actor(
+                lp,
+                rider,
+                vehicle,
+                true,
+                crate::game::server_side::ride_transitions::RideCause::Load,
+            )
+            .unwrap();
+            game.tick_entities_walk(lp, true).unwrap();
+            assert_eq!(cart_velocity(lp, cart).z, 0.192);
+            assert_eq!(riders(lp, cart), [boat]);
+            assert_eq!(lp.common.pl.player.as_ref().unwrap().velocity.z, 0.0);
+        });
+    });
 }

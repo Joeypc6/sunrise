@@ -1698,7 +1698,11 @@ impl crate::game::ServerGame<'_> {
     ) -> bool {
         enum CartMeet {
             Entity(EntityKey),
-            Player { at: Vec3, target: Target },
+            Player {
+                at: Vec3,
+                target: Target,
+                player_id: u32,
+            },
         }
         let Some(id) = cart_id(lp, key) else {
             return false;
@@ -1742,12 +1746,14 @@ impl crate::game::ServerGame<'_> {
             near.into_iter()
                 .filter_map(|occupant| match occupant {
                     ServerOccupant::Player(body) => {
-                        let (bounds, target, player_id) = self.player_outside_body(lp, id, body)?;
+                        let (bounds, player_pos, target, player_id) =
+                            self.player_outside_body(lp, body)?;
                         (hitbox.intersects(bounds)
-                            && self.cart_pushes_player(lp, (key, id), &target, player_id))
+                            && self.cart_pushes_player(lp, id, &target, player_id))
                         .then_some(CartMeet::Player {
-                            at: bounds.center(),
+                            at: player_pos,
                             target,
+                            player_id,
                         })
                     }
                     ServerOccupant::Entity(mob) => {
@@ -1782,8 +1788,20 @@ impl crate::game::ServerGame<'_> {
         let mut met = false;
         for candidate in candidates {
             let mob = match candidate {
-                CartMeet::Player { at, target } => {
-                    self.push_cart_from_player(lp, key, at, target, occupied);
+                CartMeet::Player {
+                    at,
+                    target,
+                    player_id,
+                } => {
+                    self.vehicle_push_player(
+                        lp,
+                        key,
+                        cart_position(lp, key),
+                        occupied,
+                        target,
+                        player_id,
+                        at,
+                    );
                     continue;
                 }
                 CartMeet::Entity(mob) => mob,
@@ -1912,21 +1930,18 @@ impl crate::game::ServerGame<'_> {
         }
         false
     }
-    /// Bounds, target and wire id of the player `body` if it can push cart `id` (living, not spectator, not riding `id`).
+    /// Bounds, exact position, target and wire id of the player `body` if it is living and not a spectator.
     fn player_outside_body(
         &self,
         lp: &ServerTurn,
-        id: u32,
         body: sunrise_sim::lan::player_record::PlayerBody,
-    ) -> Option<(Aabb, Target, u32)> {
+    ) -> Option<(Aabb, Vec3, Target, u32)> {
         if self.server_acting_body(lp) == Some(body) {
             let p = lp.common.pl.player.as_ref()?;
-            return (self.server_acting_vehicle_id(lp) != Some(id)
-                && !self.common.spectator(&lp.common)
-                && !p.health.dead_or_dying())
-            .then(|| {
+            return (!self.common.spectator(&lp.common) && !p.health.dead_or_dying()).then(|| {
                 (
                     p.bounds(),
+                    p.position,
                     Target::Player,
                     self.server_own_entity_id(lp) as u32,
                 )
@@ -1950,25 +1965,42 @@ impl crate::game::ServerGame<'_> {
             && host.hub.here(level, &g)
             && g.loaded
             && !g.body.death.dead
-            && !g.spectator()
-            && self.server_vehicle_id_of(lp, body) != Some(id))
-        .then(|| (g.bounds(), Target::Guest(g.conn), g.entity_id as u32))
+            && !g.spectator())
+        .then(|| {
+            let [x, y, z] = g.position();
+            (
+                g.bounds(),
+                Vec3::new(x, y, z),
+                Target::Guest(g.conn),
+                g.entity_id as u32,
+            )
+        })
     }
-    /// `player.push(cart)` for one player at `at`: slows an empty cart and gives host or LAN guest the reciprocal impulse.
-    fn push_cart_from_player(
+    /// `Entity.push` between vehicle `vehicle` and player `target` (`player_id` at `player_pos`).
+    /// Checks `isPassengerOfSameVehicle` live, slows an unoccupied vehicle, and updates host or
+    /// LAN guest server velocity without sending a self `SetEntityMotion` packet.
+    pub(in crate::game::server_side) fn vehicle_push_player(
         &mut self,
         lp: &mut ServerTurn,
-        cart: EntityKey,
-        at: Vec3,
+        vehicle: EntityKey,
+        vehicle_pos: Vec3,
+        vehicle_occupied: bool,
         target: Target,
-        occupied: bool,
-    ) {
-        let Some(v) = push_impulse(cart_position(lp, cart), at) else {
-            return;
+        player_id: u32,
+        player_pos: Vec3,
+    ) -> bool {
+        let riding = lp.common.lv.store.riding();
+        if self
+            .level_occupant(lp, player_id)
+            .is_some_and(|at| riding.root_of(at) == riding.root_of(ServerOccupant::Entity(vehicle)))
+        {
+            return false;
+        }
+        let Some(v) = push_impulse(vehicle_pos, player_pos) else {
+            return false;
         };
-        if !occupied {
-            let now = cart_velocity(lp, cart);
-            self.put_body_velocity(lp, cart, now.subtract(v));
+        if !vehicle_occupied {
+            self.change_velocity(lp, vehicle, |vel| vel.subtract(v));
         }
         match target {
             Target::Player => {
@@ -1977,7 +2009,7 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Guest(conn) => {
-                self.guest_hit_by(lp, conn, |_, lp| {
+                self.as_player(lp, conn, |_, lp| {
                     if let Some(p) = lp.common.pl.player.as_mut() {
                         p.velocity = p.velocity.add_vector(v);
                     }
@@ -1985,11 +2017,12 @@ impl crate::game::ServerGame<'_> {
             }
             _ => {}
         }
+        true
     }
     fn cart_pushes_player(
         &self,
         lp: &ServerTurn,
-        (cart, cart_id): (EntityKey, u32),
+        cart_id: u32,
         target: &Target,
         player: u32,
     ) -> bool {
@@ -2002,12 +2035,7 @@ impl crate::game::ServerGame<'_> {
         let own = self.team_with_owner(lp, cart_id, || None);
         let living = self.effect_living_ref(lp, Some(player as i32));
         let is = |read: Option<bool>| read.unwrap_or(false);
-        let riding = lp.common.lv.store.riding();
-        let aboard = self
-            .level_occupant(lp, player)
-            .is_some_and(|at| riding.root_of(at) == riding.root_of(ServerOccupant::Entity(cart)));
-        !aboard
-            && !is(living.and_then(|l| self.living_is_climbing(lp, l)))
+        !is(living.and_then(|l| self.living_is_climbing(lp, l)))
             && !is(living.and_then(|l| self.living_is_sleeping(lp, l)))
             && pushable_by(own, team, true)
     }
@@ -2072,15 +2100,14 @@ impl crate::game::ServerGame<'_> {
         };
         let pos = cart_position(lp, key);
         let occupied = self.has_seated_passengers(lp, id);
-        let host_hit = self.server_acting_vehicle_id(lp) != Some(id)
-            && !self.common.spectator(&lp.common)
+        let host_hit = !self.common.spectator(&lp.common)
             && lp
                 .common
                 .pl
                 .player
                 .as_ref()
                 .is_some_and(|p| !p.health.dead_or_dying() && hitbox.intersects(p.bounds()));
-        let guest_hits: Vec<(Vec3, String)> = match self.server.lan.as_ref() {
+        let guest_hits: Vec<(u32, u32, Vec3, String)> = match self.server.lan.as_ref() {
             Some(host) => {
                 let players = crate::game::server_side::players::ServerPlayersRef::new(
                     &self.server.players,
@@ -2097,12 +2124,16 @@ impl crate::game::ServerGame<'_> {
                             && g.loaded
                             && !g.body.death.dead
                             && !g.spectator()
-                            && self.server_player_vehicle_id(lp, g.row.player) != Some(id)
                             && hitbox.intersects(g.bounds())
                     })
                     .map(|g| {
                         let [x, y, z] = g.position();
-                        (Vec3::new(x, y, z), g.name.clone())
+                        (
+                            g.conn,
+                            g.entity_id as u32,
+                            Vec3::new(x, y, z),
+                            g.name.clone(),
+                        )
                     })
                     .collect()
             }
@@ -2130,40 +2161,33 @@ impl crate::game::ServerGame<'_> {
         }
         let own = self.team_with_owner(lp, id, || None);
         let host_allowed = host_hit && pushable_by(own, self.player_team(lp), true);
-        let guest_positions: Vec<Vec3> = guest_hits
+        let guest_targets: Vec<(u32, u32, Vec3)> = guest_hits
             .into_iter()
-            .filter(|(_, name)| pushable_by(own, self.common.score.board.players_team(name), true))
-            .map(|(g_pos, _)| g_pos)
+            .filter(|(_, _, _, name)| {
+                pushable_by(own, self.common.score.board.players_team(name), true)
+            })
+            .map(|(conn, entity_id, g_pos, _)| (conn, entity_id, g_pos))
             .collect();
         let allowed_boats: Vec<(EntityKey, u32, Vec3)> = boat_hits
             .into_iter()
             .filter(|(_, b_id, _)| pushable_by(own, self.team_with_owner(lp, *b_id, || None), true))
             .collect();
         let mut pushed = false;
-        if host_allowed {
-            pushed = true;
-            if let Some(p_pos) = lp.common.pl.player.as_ref().map(|p| p.position)
-                && let Some(v) =
-                    sunrise_gameplay_common::game::boats_common::push_impulse(pos, p_pos)
-            {
-                if !occupied {
-                    let now = cart_velocity(lp, key);
-                    self.put_body_velocity(lp, key, now.subtract(v));
-                }
-                if let Some(p) = lp.common.pl.player.as_mut() {
-                    p.velocity = p.velocity.add_vector(v);
-                }
-            }
+        if host_allowed && let Some(p_pos) = lp.common.pl.player.as_ref().map(|p| p.position) {
+            let host_id = self.server_own_entity_id(lp) as u32;
+            pushed |=
+                self.vehicle_push_player(lp, key, pos, occupied, Target::Player, host_id, p_pos);
         }
-        for g_pos in guest_positions {
-            pushed = true;
-            if !occupied
-                && let Some(v) =
-                    sunrise_gameplay_common::game::boats_common::push_impulse(pos, g_pos)
-            {
-                let now = cart_velocity(lp, key);
-                self.put_body_velocity(lp, key, now.subtract(v));
-            }
+        for (conn, entity_id, g_pos) in guest_targets {
+            pushed |= self.vehicle_push_player(
+                lp,
+                key,
+                pos,
+                occupied,
+                Target::Guest(conn),
+                entity_id,
+                g_pos,
+            );
         }
         for (boat, b_id, b_pos) in allowed_boats {
             pushed = true;
