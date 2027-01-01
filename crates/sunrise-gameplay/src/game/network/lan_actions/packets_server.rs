@@ -994,6 +994,7 @@ impl crate::game::ServerGame<'_> {
                 // RELEASE_USE_ITEM: ServerPlayer.releaseUsingItem.
                 6 => {
                     self.as_player(lp, conn, |g, lp| {
+                        g.server_set_acting_use(lp, false);
                         g.release_using_item(lp);
                     });
                 }

@@ -95,6 +95,9 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         stack: &ItemStack,
     ) {
+        if self.server.players.actor_conn().is_some() {
+            self.server_set_acting_use(lp, true);
+        }
         self.tell_trackers_used_stack(lp, stack);
         lp.pl.presence.living_flags_dirty = true;
         self.use_vibration(lp, stack, "minecraft:item_interact_start");
