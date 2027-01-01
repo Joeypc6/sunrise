@@ -409,5 +409,19 @@ fn a_hit_of_a_cause_that_is_not_living_keeps_the_last_attacker() {
         };
         assert_eq!(hit(false), Some(7));
         assert_eq!(hit(true), None, "a living cause without credit replaces it");
+        lp.pl.combat.0.pending.clear();
+        let previous = ((7, Text::literal("zombie")), game.level_data.game_time);
+        lp.pl.combat.0.last_hurt_by = Some(previous);
+        game.note_named_attacker(
+            lp,
+            "minecraft:mob_attack_no_aggro",
+            11,
+            Text::literal("goat"),
+        );
+        game.commit_pending_hurt_memories(lp, "minecraft:mob_attack_no_aggro", None);
+        assert_eq!(
+            lp.pl.combat.0.last_hurt_by.as_ref().map(|((id, _), _)| *id),
+            Some(7)
+        );
     });
 }

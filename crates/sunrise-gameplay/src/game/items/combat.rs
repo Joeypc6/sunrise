@@ -481,6 +481,15 @@ impl crate::game::ServerGame<'_> {
             Some((false, _)) => {}
         }
     }
+    /// `LivingEntity.resolveMobResponsibleForDamage` for the current player body.
+    fn remembers_player_attacker(&self, damage_type: &str) -> bool {
+        sunrise_sim::mobs::remembers_mob_attacker(
+            damage_type,
+            mod_api::__private::entity_types::PLAYER,
+            server_damage_tags!(self),
+        )
+    }
+
     /// Commit accepted hurt memories while its source is still in the pending queue.
     /// Knockback needs this before the later event drain consumes RecordedDamage.
     pub(in crate::game::server_side) fn commit_pending_hurt_memories(
@@ -497,7 +506,7 @@ impl crate::game::ServerGame<'_> {
         };
         let id = pending.attacker.0;
         // `resolveMobResponsibleForDamage`: a cause that is not living leaves the last attacker.
-        if pending.living {
+        if pending.living && self.remembers_player_attacker(damage_type) {
             lp.pl.combat.0.last_hurt_by = pending
                 .credit
                 .then(|| (pending.attacker.clone(), self.level_data.game_time));
@@ -602,7 +611,7 @@ impl crate::game::ServerGame<'_> {
             let (fall_location, fall_distance) = self.fall_location(lp);
             let now = self.level_data.game_time;
             if let Some(a) = &attacker {
-                if living {
+                if living && self.remembers_player_attacker(&name) {
                     lp.pl.combat.0.last_hurt_by = credit.then(|| (a.clone(), now));
                 }
                 recorded = Some((name.clone(), a.0));
