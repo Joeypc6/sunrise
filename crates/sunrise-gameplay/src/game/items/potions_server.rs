@@ -140,58 +140,53 @@ impl crate::game::ServerGame<'_> {
             self.tick_mob_effects(lp)
         });
     }
+    /// `LivingEntity.triggerOnDeathMobEffects` when a dead player is removed at `death_time == 20`.
+    pub(in crate::game::server_side) fn trigger_player_death_mob_effects(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+    ) {
+        let Some(player) = lp.common.pl.player.as_ref() else {
+            return;
+        };
+        let w = f64::from(player.dimensions.width) / 2.0;
+        let bounds = Aabb::new(
+            Vec3::new(
+                player.position.x - w,
+                player.position.y,
+                player.position.z - w,
+            ),
+            Vec3::new(
+                player.position.x + w,
+                player.position.y + f64::from(player.dimensions.height),
+                player.position.z + w,
+            ),
+        );
+        let ids: Vec<&'static str> = lp
+            .common
+            .pl
+            .potion_effects
+            .list
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        lp.common.pl.potion_effects.clear();
+        if !ids.is_empty() {
+            let silent = sunrise_gameplay_common::game::entity_sounds_common::saved_silent(
+                lp.pl.data.persistent.as_ref(),
+            ) || self
+                .server_acting_body(lp)
+                .and_then(|body| lp.common.lv.store.player_body(body))
+                .is_some_and(|body| body.synced_base().silent());
+            self.effects_on_death(lp, &ids, bounds, silent, None, None);
+        }
+    }
     /// `LivingEntity.tickEffects` (server side) for `self.player`, the local
     /// player or a guest acting (`as_player`), then its attribute modifiers
     /// and status flags.
     pub fn tick_mob_effects(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
         self.clear_dead_player_target(lp);
-        let Some(player) = lp.common.pl.player.as_ref() else {
+        if lp.common.pl.player.is_none() {
             return;
-        };
-        if player.health.dead_or_dying() {
-            // LivingEntity.die → removeAllEffects. Vanilla runs the effects
-            // that act on death (`onMobRemoved`) when the dead player is
-            // removed, up to 20 ticks later; here it is as the effects go.
-            let w = f64::from(player.dimensions.width) / 2.0;
-            let bounds = Aabb::new(
-                Vec3::new(
-                    player.position.x - w,
-                    player.position.y,
-                    player.position.z - w,
-                ),
-                Vec3::new(
-                    player.position.x + w,
-                    player.position.y + f64::from(player.dimensions.height),
-                    player.position.z + w,
-                ),
-            );
-            let ids: Vec<&'static str> = lp
-                .common
-                .pl
-                .potion_effects
-                .list
-                .iter()
-                .map(|e| e.id)
-                .collect();
-            let indices: Vec<_> = lp
-                .common
-                .pl
-                .potion_effects
-                .list
-                .iter()
-                .map(|e| e.registry_index)
-                .collect();
-            lp.common.pl.potion_effects.clear();
-            if !ids.is_empty() {
-                self.remove_player_effect_attributes(lp, &indices);
-                let silent = sunrise_gameplay_common::game::entity_sounds_common::saved_silent(
-                    lp.pl.data.persistent.as_ref(),
-                ) || self
-                    .server_acting_body(lp)
-                    .and_then(|body| lp.common.lv.store.player_body(body))
-                    .is_some_and(|body| body.synced_base().silent());
-                self.effects_on_death(lp, &ids, bounds, silent, None, None);
-            }
         }
         // Keep `self.common.potions.effects` live on `ServerGame` during the pass so
         // tick-driven `addEffect` (`BadOmenMobEffect` -> `RaidOmen`) runs

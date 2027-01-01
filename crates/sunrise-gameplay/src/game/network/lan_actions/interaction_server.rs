@@ -670,6 +670,7 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         gi: usize,
+        conn: u32,
     ) {
         let mut players =
             ServerPlayers::new(&mut self.server.players, &mut lp.common.pl, &mut lp.pl);
@@ -693,6 +694,9 @@ impl crate::game::ServerGame<'_> {
             if !death_canceled {
                 self.guest_drop_carried(lp, gi);
             }
+            self.as_player(lp, conn, |game, lp| {
+                game.trigger_player_death_mob_effects(lp);
+            });
         }
     }
     /// `ServerGamePacketListenerImpl.handleUseItem` for guest `conn` (at `gi`) using the item in

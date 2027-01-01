@@ -239,3 +239,126 @@ fn a_chorus_fruit_teleport_drops_the_moves_before_it() {
         },
     );
 }
+
+/// `LivingEntity.tick` still runs `updatingUsingItem` and `tickEffects` while dead until
+/// `death_time == 20` removal: with `keep_inventory true` the held apple finishes and effects tick down.
+#[test]
+#[ignore = "daily"]
+fn a_dead_guest_with_keep_inventory_finishes_its_apple_and_ticks_effects_until_removal() {
+    with_resident_guests(|game| {
+        game.with_turn(|game, lp| {
+            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+            hub.update_guest(GUEST, |guest| {
+                guest.loaded = true;
+                guest.load_timeout = 0;
+            })
+            .unwrap();
+            assert!(game.common.ui.rules.set_string("keep_inventory", "true"));
+            game.as_player(lp, GUEST, |game, lp| {
+                lp.common.pl.creative = false;
+                lp.common.pl.selected = 0;
+                lp.common.pl.inventory[0] = Some(ItemStack::new("minecraft:golden_apple", 1));
+                game.server_set_acting_use(lp, true);
+                assert!(game.start_using_item(lp));
+            })
+            .unwrap();
+            for tick in 1..USE_TICKS {
+                game.tick_guest_connections(lp, false).unwrap();
+                assert!(state(game, lp).using, "tick {tick}");
+            }
+            half_heart(game, lp);
+            game.as_player(lp, GUEST, |game, lp| {
+                assert!(game.add_player_effect(lp, EffectInstance::new("wither", 40, 0)));
+            })
+            .unwrap();
+            // Tick 0 (kill + finish): Wither kills in baseTick, apple still finishes in updatingUsingItem.
+            game.tick_guest_connections(lp, false).unwrap();
+            let t0 = state(game, lp);
+            assert!(!t0.using);
+            assert_eq!((t0.health, t0.absorption), (0.0, 4.0));
+            assert_eq!(
+                t0.effects,
+                [("absorption", 2400), ("regeneration", 100), ("wither", 39)]
+            );
+            // Tick 1 (death_time == 1): active effects tick down while dead, health stays 0.
+            game.tick_guest_connections(lp, false).unwrap();
+            let t1 = state(game, lp);
+            assert_eq!((t1.health, t1.absorption), (0.0, 4.0));
+            assert_eq!(
+                t1.effects,
+                [("absorption", 2399), ("regeneration", 99), ("wither", 38)]
+            );
+            // Ticks 2..=19 (death_time == 19): effects keep ticking down.
+            for _ in 0..18 {
+                game.tick_guest_connections(lp, false).unwrap();
+            }
+            let t19 = state(game, lp);
+            assert_eq!(
+                t19.effects,
+                [("absorption", 2381), ("regeneration", 81), ("wither", 20)]
+            );
+            // Tick 20 (death_time == 20): triggerOnDeathMobEffects clears active effects; absorption stays.
+            game.tick_guest_connections(lp, false).unwrap();
+            let t20 = state(game, lp);
+            assert_eq!((t20.health, t20.absorption), (0.0, 4.0));
+            assert!(t20.effects.is_empty());
+        });
+    });
+}
+
+/// With `keep_inventory true`, a guest killed mid-use keeps ticking `updatingUsingItem` while dead.
+#[test]
+#[ignore = "daily"]
+fn a_dead_guest_with_keep_inventory_keeps_ticking_an_in_progress_use() {
+    with_resident_guests(|game| {
+        game.with_turn(|game, lp| {
+            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+            hub.update_guest(GUEST, |guest| {
+                guest.loaded = true;
+                guest.load_timeout = 0;
+            })
+            .unwrap();
+            assert!(game.common.ui.rules.set_string("keep_inventory", "true"));
+            game.as_player(lp, GUEST, |game, lp| {
+                lp.common.pl.creative = false;
+                lp.common.pl.selected = 0;
+                lp.common.pl.inventory[0] = Some(ItemStack::new("minecraft:golden_apple", 1));
+                game.server_set_acting_use(lp, true);
+                assert!(game.start_using_item(lp));
+            })
+            .unwrap();
+            for tick in 1..=15 {
+                game.tick_guest_connections(lp, false).unwrap();
+                assert!(state(game, lp).using, "tick {tick}");
+            }
+            half_heart(game, lp);
+            game.as_player(lp, GUEST, |game, lp| {
+                assert!(game.add_player_effect(lp, EffectInstance::new("wither", 40, 0)));
+            })
+            .unwrap();
+            // Tick 16 kills the guest; ticks 17..=31 continue counting down while dead.
+            for tick in 16..USE_TICKS {
+                game.tick_guest_connections(lp, false).unwrap();
+                let s = state(game, lp);
+                assert_eq!(s.health, 0.0, "tick {tick}");
+                assert!(s.using, "tick {tick}");
+            }
+            // Tick 32 finishes the apple while dead (death_time == 16).
+            game.tick_guest_connections(lp, false).unwrap();
+            let finish = state(game, lp);
+            assert!(!finish.using);
+            assert_eq!((finish.health, finish.absorption), (0.0, 4.0));
+            assert_eq!(
+                finish.effects,
+                [("absorption", 2400), ("regeneration", 100), ("wither", 23)]
+            );
+            // Tick 33 ticks the newly granted effects down by 1.
+            game.tick_guest_connections(lp, false).unwrap();
+            let after = state(game, lp);
+            assert_eq!(
+                after.effects,
+                [("absorption", 2399), ("regeneration", 99), ("wither", 22)]
+            );
+        });
+    });
+}
