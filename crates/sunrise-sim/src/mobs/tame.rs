@@ -217,16 +217,12 @@ fn owner_player<'a>(m: &Mob, w: &'a MobWorld) -> Option<(&'a PlayerView, Option<
     if !m.extra.tame {
         return None;
     }
-    let owner = m.extra.owner?;
-    if let Some(p) = w.selected_player().filter(|p| p.uuid == owner) {
-        return Some((p, w.selected_player_identity().map(|(_, id)| id)));
-    }
-    let p = w.player_selection?.by_uuid(owner)?;
-    Some((&p.view, Some(p.entity_id)))
+    w.player_view_by_uuid(m.extra.owner?)
 }
-/// The owner's position, eye height and spectator flag when tame.
+/// The owner's location and game mode stay available until the player leaves the level.
 fn owner(m: &Mob, w: &MobWorld) -> Option<(Vec3, f64, bool)> {
-    let p = owner_view(m, w)?;
+    let uuid = m.extra.owner.filter(|_| m.extra.tame)?;
+    let p = w.player_location_by_uuid(uuid)?;
     Some((p.position, p.eye[1], p.spectator))
 }
 /// Whether the player the mob sees is the one saved as its owner (with
@@ -248,7 +244,7 @@ fn unable_to_move_to_owner(m: &Mob, w: &MobWorld) -> bool {
         || m.extra.passenger
         || m.extra.leash.is_some()
         || m.extra.leash_pending.is_some()
-        || owner_view(m, w).is_some_and(|p| p.spectator)
+        || owner(m, w).is_some_and(|(_, _, spectator)| spectator)
 }
 /// `TamableAnimal.tryToTeleportToOwner`: ten tries around the owner.
 fn teleport_to_owner(m: &mut Mob, base: &mut EntityBase, w: &MobWorld) {
@@ -691,7 +687,10 @@ pub fn reads_another_player<'v>(
     is_player: impl Fn(u32) -> bool,
 ) -> bool {
     // The pets the mob tick binds to their owner: the ones with owner goals.
-    if !matches!(m.species(), Species::Wolf | Species::Cat | Species::Parrot) {
+    if !matches!(
+        m.species(),
+        Species::Wolf | Species::Cat | Species::Parrot | Species::Allay
+    ) {
         return false;
     }
     let Some(owner) = m.extra.owner.filter(|_| m.extra.tame) else {

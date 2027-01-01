@@ -5,7 +5,6 @@
 use super::level_sounds_common::LevelSound;
 use crate::game::server_side::creatures_server::borrowed_tick::mob_read;
 use mod_api::SoundSource;
-use sunrise_gameplay::allays::{AllayLevel, AllayPlayer};
 use {
     sunrise_items::items::ItemStack, sunrise_sim::first_person_sim::Hand,
     sunrise_sim::mobs::Species, sunrise_sim::mobs::allay, sunrise_sim::store::key::EntityKey,

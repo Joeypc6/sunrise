@@ -1804,6 +1804,12 @@ pub enum MobEvent {
         motion: [f64; 3],
         pickup_delay: i32,
     },
+    /// `AllayAi.throwItem` credits the player whose item the allay holds.
+    AllayDropItemOnBlock {
+        player: [i32; 4],
+        pos: [i32; 3],
+        stack: crate::items::ItemStack,
+    },
     /// `Goat.dropHorn`: a horn from goat `mob` (`Goat.createHorn` picks the
     /// instrument from its UUID), thrown with `motion` as
     /// `new ItemEntity(.., deltaX, deltaY, deltaZ)`.
@@ -3792,6 +3798,28 @@ impl MobWorld<'_> {
         }
     }
 
+    /// The active view and entity ID of the player this UUID names, if the tick has its view.
+    pub(super) fn player_view_by_uuid(&self, uuid: [i32; 4]) -> Option<(&PlayerView, Option<u32>)> {
+        if let Some(player) = self.selected_player().filter(|player| player.uuid == uuid) {
+            return Some((player, self.selected_player_identity().map(|(_, id)| id)));
+        }
+        let player = self.player_selection?.by_uuid(uuid)?;
+        Some((&player.view, Some(player.entity_id)))
+    }
+
+    /// Resolve a location in this level even when the player is absent from the tick's AI roster.
+    pub(super) fn player_location_by_uuid(&self, uuid: [i32; 4]) -> Option<PlayerLocation> {
+        if let Some((player, _)) = self.player_view_by_uuid(uuid) {
+            return Some(PlayerLocation {
+                uuid,
+                position: player.position,
+                eye: player.eye,
+                spectator: player.spectator,
+            });
+        }
+        self.who_lookup?.player_location(uuid)
+    }
+
     /// Capture a player-directed event's recipient after a listener switches
     /// the selected player. Before the first switch retain the plain event and
     /// the existing allocation-free routing path.
@@ -3872,12 +3900,25 @@ impl MobWorld<'_> {
         visibility.clamp(0.0, 10.0)
     }
 }
+/// The location and game mode of a player referenced by UUID.
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerLocation {
+    pub uuid: [i32; 4],
+    pub position: Vec3,
+    pub eye: [f64; 3],
+    pub spectator: bool,
+}
+
 /// `Level.getEntity(UUID)` for a reference a mob stored: the entity that UUID
 /// names while it is in the level, never some other entity as a stand-in. Only
 /// the game layer keeps entity UUIDs, so it answers this (`Game::who_by_uuid`)
 /// and the mob layer reaches it through `MobWorld`.
 pub trait WhoLookup {
     fn who_by_uuid(&self, uuid: [i32; 4]) -> Option<Who>;
+    /// A player resident in this level, including on the death screen.
+    fn player_location(&self, _uuid: [i32; 4]) -> Option<PlayerLocation> {
+        None
+    }
     /// The identity of a particular live mob, including the one lent out for this tick.
     fn mob_uuid(&self, id: u32) -> Option<[i32; 4]>;
 }

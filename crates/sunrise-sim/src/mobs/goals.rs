@@ -500,14 +500,24 @@ impl Mob {
     /// `LivingEntity.hasLineOfSight` as the blocks are now, past `sees`' memory of this tick.
     /// None for a target that is gone and for a blind mob.
     pub(crate) fn sight_line(&self, base: &EntityBase, w: &MobWorld, who: Who) -> Option<bool> {
-        let t = w
-            .target_info(who)
-            .filter(|_| !super::ravager::blind(self))?;
-        let at = base.position();
+        let t = w.target_info(who)?;
+        self.sight_line_to(base, w, [t.position.x, t.eye_y, t.position.z])
+    }
+
+    /// The uncached sight ray to the eyes of a resolved entity.
+    pub(crate) fn sight_line_to(
+        &self,
+        base: &EntityBase,
+        w: &MobWorld,
+        [x, y, z]: [f64; 3],
+    ) -> Option<bool> {
+        if super::ravager::blind(self) {
+            return None;
+        }
         Some(w.line_of_sight_for(
-            Some(at.y),
-            Vec3::new(at.x, self.eye_y(base), at.z),
-            Vec3::new(t.position.x, t.eye_y, t.position.z),
+            Some(base.position().y),
+            self.eye_pos(base),
+            Vec3::new(x, y, z),
         ))
     }
     /// Mob.isWithinMeleeAttackRange: the box inflated by sqrt(2.04) - 0.6, or
