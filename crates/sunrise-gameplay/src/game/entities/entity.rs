@@ -6,6 +6,7 @@ use sunrise_core::nbt::Tag;
 use sunrise_core::position::BlockPos;
 use sunrise_core::random::EntityRandom;
 use sunrise_core::random::RandomSource as _;
+use sunrise_gameplay_common::game::GameGameExt1 as _;
 use sunrise_gameplay_common::game::entity::{Entity, armor_stand_size};
 use sunrise_gameplay_common::game::entity_common::item_can_burn;
 use sunrise_gameplay_common::game::native_entity_refs_common::{
@@ -2028,6 +2029,35 @@ impl crate::game::ServerGame<'_> {
         self.finish_body_restitution(lp, entity, feet, response)
     }
 
+    /// `RedStoneOreBlock.stepOn` uses the same interaction as mining. Read the
+    /// live support state so an earlier contact's neighbour updates are visible.
+    pub(in crate::game) fn step_on_redstone_ore(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: BlockPos,
+    ) {
+        let state = lp.common.lv.world.block(pos.x, pos.y, pos.z);
+        if self.common.res.facts().get(state).is_redstone_ore() {
+            let _ = self.attack_block(lp, [pos.x, pos.y, pos.z]);
+        }
+    }
+
+    /// Resolve the legacy on-position from the support retained by the move.
+    pub(in crate::game) fn body_step_on_redstone_ore(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        at: Vec3,
+        ground: &sunrise_world::ground_support::GroundState,
+    ) {
+        if ground.on_ground {
+            let contact = self
+                .common
+                .body_motion(&lp.common, &game_side!(lp; self))
+                .legacy_contact(at, ground);
+            self.step_on_redstone_ore(lp, contact.position);
+        }
+    }
+
     pub(in crate::game) fn server_body_step_on(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -2042,6 +2072,18 @@ impl crate::game::ServerGame<'_> {
         let Some(step) = motion.step_contact(entity, footprint, ground, velocity) else {
             return Vec::new();
         };
+        // Boats split the two inside walks from their motion. Each walk
+        // handles its own ore step before dispatching inside contacts.
+        if self
+            .common
+            .res
+            .facts()
+            .get(step.contact.state)
+            .is_redstone_ore()
+            && !self.loads_as_boat(entity.1)
+        {
+            self.step_on_redstone_ore(lp, step.contact.position);
+        }
         if !step_listens(step.contact.state) {
             return Vec::new();
         }

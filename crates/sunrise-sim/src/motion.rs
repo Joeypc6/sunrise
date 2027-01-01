@@ -162,6 +162,7 @@ pub use surface::{
 };
 
 pub struct MotionResources {
+    redstone_ore: Vec<bool>,
     player_supplier: Supplier,
     player_movement_speed: AttributeId,
     initial_player_health: crate::health::PlayerHealth,
@@ -251,6 +252,9 @@ impl MotionResources {
             initial_player_health: crate::health::PlayerHealth::initial(&health, maximum_health)?,
             health,
             fluids: FluidResources::new(assets, facts)?,
+            redstone_ore: (0..assets.registry.len())
+                .map(|id| facts.get(BlockStateId(id as u32)).is_redstone_ore())
+                .collect(),
             player_supplier,
             player_movement_speed,
             blocks: properties.bind(&MovementTags {
@@ -1755,6 +1759,7 @@ pub fn block_support_at(
 /// An interrupted server block walk, holding no borrow of the acting body or its level.
 pub struct PlayerBlockWalk {
     pass: BlockPass,
+    ore_step: Option<BlockPos>,
     movements: Vec<sunrise_world::entity_move::MovementRecord>,
     sweep: crate::block_contact::MovementSweep,
     // LOOKUP
@@ -1763,6 +1768,11 @@ pub struct PlayerBlockWalk {
 }
 
 impl PlayerBlockWalk {
+    /// Finish the ore's step on the live server before resuming the walk.
+    pub fn take_ore_step(&mut self) -> Option<BlockPos> {
+        self.ore_step.take()
+    }
+
     fn run(&mut self, world: &mut MotionWorld<'_, '_, '_>, pause: bool) -> Result<bool> {
         // Skip early ServerStuck and replayed client ticks, which revisit already-dispatched contacts.
         let fluid_part = crate::block_contact::HOOKS.get().and_then(|hooks| {

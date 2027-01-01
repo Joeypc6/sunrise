@@ -571,7 +571,9 @@ impl MotionWorld<'_, '_, '_> {
             self.player.in_powder_snow = false;
             self.player.end_gateways = Some(Vec::new());
             let walk = self.start_block_walk(BlockPass::ServerDamage)?;
-            if pause && self.hit_needs_owner() {
+            if pause
+                && (self.hit_needs_owner() || walk.as_ref().is_some_and(|w| w.ore_step.is_some()))
+            {
                 *cursor = walk;
                 return Ok(None);
             }
@@ -658,9 +660,21 @@ impl MotionWorld<'_, '_, '_> {
         }
         // Block.stepOn for the block under an entity on the ground:
         // MagmaBlock's hot floor hurts unless it steps carefully (sneaks).
+        let mut ore_step = None;
         if self.player.ground.on_ground && pass != BlockPass::ServerStuck {
             let on = self.legacy_on_position()?;
             let state = self.block(on);
+            if pass == BlockPass::ServerDamage
+                && !self.player.shift_key_down
+                && self
+                    .resources
+                    .redstone_ore
+                    .get(state.0 as usize)
+                    .copied()
+                    .unwrap_or(false)
+            {
+                ore_step = Some(on);
+            }
             let under = self.assets.registry.state(state);
             let magma = under.is_some_and(|s| s.name == "minecraft:magma_block");
             let slime = under.is_some_and(|s| s.name == "minecraft:slime_block");
@@ -693,6 +707,7 @@ impl MotionWorld<'_, '_, '_> {
         }
         Ok(Some(PlayerBlockWalk {
             pass,
+            ore_step,
             movements,
             sweep: Default::default(),
             visited: Default::default(),

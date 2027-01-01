@@ -71,6 +71,11 @@ pub(super) fn flush_mob_inside_hostless(
     effects.apply_and_clear(&mut access);
 }
 
+pub(super) fn steps_carefully(mob: &Mob) -> bool {
+    matches!(mob.species(), Species::Cat | Species::Ocelot)
+        && mob.extra.pose == crate::mobs::sync::CROUCHING
+}
+
 pub(super) fn start_block_walk(
     m: &mut Mob,
     base: &mut EntityBase,
@@ -104,8 +109,7 @@ pub(super) fn start_block_walk(
     if base.flags.contains(BaseFlags::ON_GROUND) && synced.alive() {
         // 0.2 below the feet, or the supporting block when the centre is over its edge.
         let [x, y, z] = m.block_on_legacy(base, w);
-        let carefully = matches!(m.species(), Species::Cat | Species::Ocelot)
-            && m.extra.pose == crate::mobs::sync::CROUCHING;
+        let carefully = steps_carefully(m);
         let state = w.world.block(x, y, z);
         if !carefully
             && w.block_name(x, y, z) == "minecraft:slime_block"

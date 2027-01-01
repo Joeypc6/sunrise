@@ -798,6 +798,11 @@ pub enum Pause {
         request: ModEffectRequest,
         resume: DamageResume,
     },
+    /// The ground contact needs the live level before the inside-block walk.
+    RedstoneOreStep {
+        pos: sunrise_core::position::BlockPos,
+        resume: DamageResume,
+    },
     /// A landing's farmland decision, before its superclass hurt.
     Trample(sunrise_world::block_landing::FarmlandTrample),
     /// A vehicle must propagate the selected fall before this move continues.
@@ -909,7 +914,7 @@ enum DamageTail {
 
 #[derive(Debug)]
 enum AiStage {
-    BlockWalk,
+    BlockWalk { stepped_on_ore: bool },
     ResumeBlockWalk(Box<MobBlockWalk>),
     Freeze,
     Push,
@@ -1189,6 +1194,7 @@ fn settle_hostless(
             resume_after_damage_at(m, base, synced, w, level, events, resume, None, start)
         }
         Pause::ModEffect { .. }
+        | Pause::RedstoneOreStep { .. }
         | Pause::Equipment { .. }
         | Pause::Trample(_)
         | Pause::FallToPassengers(_)
@@ -2028,7 +2034,9 @@ fn start_ai_tail(
     start: Option<OldLiving>,
 ) -> TickProgress {
     let no_ai = synced.no_ai();
-    let next = AiStage::BlockWalk;
+    let next = AiStage::BlockWalk {
+        stepped_on_ore: false,
+    };
     if pause_damage && m.hurt_needs_owner() {
         return TickProgress::Paused(Pause::AfterDamage(DamageResume {
             join: base.key(),
@@ -2064,10 +2072,35 @@ fn continue_ai_tail(
     loop {
         next = match next {
             // `Entity.isAffectedByBlocks` is `!isRemoved() && !noPhysics`: a mob that converted earlier in this tick (`Mob.convertTo` discards it) has no `stepOn` and no block insides.
-            AiStage::BlockWalk if base.is_removed() || synced.pending_removal().is_some() => {
+            AiStage::BlockWalk { .. }
+                if base.is_removed() || synced.pending_removal().is_some() =>
+            {
                 AiStage::Freeze
             }
-            AiStage::BlockWalk => {
+            AiStage::BlockWalk { stepped_on_ore } => {
+                if pause_damage
+                    && !stepped_on_ore
+                    && synced.alive()
+                    && base.flags.contains(BaseFlags::ON_GROUND)
+                    && !base.flags.contains(BaseFlags::NO_PHYSICS)
+                    && !block_walk::steps_carefully(m)
+                {
+                    let [x, y, z] = m.block_on_legacy(base, w);
+                    if w.facts.get(w.world.block(x, y, z)).is_redstone_ore() {
+                        return TickProgress::Paused(Pause::RedstoneOreStep {
+                            pos: sunrise_core::position::BlockPos::new(x, y, z),
+                            resume: DamageResume {
+                                join: base.key(),
+                                tail: DamageTail::Ai {
+                                    next: AiStage::BlockWalk {
+                                        stepped_on_ore: true,
+                                    },
+                                    no_ai,
+                                },
+                            },
+                        });
+                    }
+                }
                 if !no_ai || super::equine::controlled(m) {
                     m.apply_effects_from_blocks(base, w, events);
                 }

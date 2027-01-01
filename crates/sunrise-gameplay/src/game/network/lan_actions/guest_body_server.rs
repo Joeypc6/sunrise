@@ -5,6 +5,7 @@ use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCo
 use sunrise_sim::{
     lan::{guest::GuestMove, hub::CommittedMove},
     landing::PlayerLandingPause,
+    motion::PlayerBlockWalk,
 };
 
 impl crate::game::ServerGame<'_> {
@@ -689,6 +690,22 @@ impl crate::game::ServerGame<'_> {
             let inside_effects = loop {
                 let progress = w.server_block_damage_until_hit(start, &mut contact);
                 settle_guest_hit!(lp; game, side, w, id);
+                if let Some(pos) = contact.as_mut().and_then(PlayerBlockWalk::take_ore_step) {
+                    let _ = w;
+                    let _ = side;
+                    game.step_on_redstone_ore(lp, pos);
+                    let Some(player) = lp
+                        .common
+                        .pl
+                        .player
+                        .as_mut()
+                        .filter(|p| p.entity_id as u32 == id)
+                    else {
+                        return (Vec::new(), None);
+                    };
+                    side = server_game_side!(lp; game);
+                    w = motion_world!(lp; game, side, player);
+                }
                 match progress {
                     Ok(Some(effects)) => break effects,
                     Ok(None) => continue,

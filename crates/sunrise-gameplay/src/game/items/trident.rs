@@ -1353,6 +1353,12 @@ impl crate::game::ServerGame<'_> {
         owner: Option<Who>,
         (from, to): (Vec3, Vec3),
     ) -> sunrise_game_data::Result<Option<ThrownTrident>> {
+        if t.ground.on_ground {
+            self.body_step_on_redstone_ore(lp, to, &t.ground);
+            if !crate::game::entity_server::inside_live(lp, key) {
+                return Ok(None);
+            }
+        }
         let movement = sunrise_sim::entities::Movement {
             from,
             to,
