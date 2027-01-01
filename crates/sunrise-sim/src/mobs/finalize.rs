@@ -791,6 +791,32 @@ pub fn refresh_scale(m: &mut Mob, base: &mut EntityBase, w: &MobWorld) {
     scale_changed(m);
     m.fudge_position_after_size_change(base, w, width, height);
 }
+/// Finishes an immediate `ScaleRefresh::Resized` nudge in `w`.
+pub fn flush_resized_scale(m: &mut Mob, base: &mut EntityBase, w: &MobWorld) {
+    if matches!(m.extra.scale_refresh, ScaleRefresh::Resized { .. }) {
+        refresh_scale(m, base, w);
+    }
+}
+/// Finishes an immediate `ScaleRefresh::Resized` nudge with a caller-supplied collision query.
+pub fn flush_resized_scale_with(
+    m: &mut Mob,
+    base: &EntityBase,
+    tags: Option<&crate::items::EntityTypeTags>,
+    boxes: impl Fn(
+        i32,
+        i32,
+        i32,
+        &sunrise_world::collision_context::CollisionContext<'_>,
+        crate::collisions::PowderSnowSubject<'_>,
+    ) -> Vec<Aabb>,
+) -> Option<sunrise_core::geometry::Vec3> {
+    if let ScaleRefresh::Resized { width, height } = m.extra.scale_refresh {
+        m.extra.scale_refresh = ScaleRefresh::Clean;
+        scale_changed(m);
+        return m.fudge_position_with(base, tags, boxes, width, height);
+    }
+    None
+}
 /// One effect modifier on an attribute of the mob's attribute maps
 /// ([`in_attribute_maps`]), where the mob's other attribute writes go: its
 /// attribute map (`generic_attributes`, the one `/attribute` writes, armor

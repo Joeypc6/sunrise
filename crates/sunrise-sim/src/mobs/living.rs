@@ -23,7 +23,6 @@ use sunrise_world::{
     entity_move::MoverType,
     fluid::{FluidKind, FluidState},
     fluid_flow::FluidFlowWorld,
-    level::portal_travel::{BorderBounds, find_free_position},
     move_gate::MoveGate,
     movement_restitution::{RestitutionInput, RestitutionWorld, restitute_movement},
     registry::BlockStateId,
@@ -269,13 +268,6 @@ impl MobWorld<'_> {
     pub fn block_collision_boxes(&self, x: i32, y: i32, z: i32) -> Vec<Aabb> {
         let mut scene = self.collision_scene(None);
         collision_boxes_of(&mut scene, self.collision, self.block_at(x, y, z), x, y, z)
-    }
-    /// [`Self::block_collision_boxes`] as one shape.
-    fn block_collision_shape(&self, at: BlockPos) -> Option<VoxelShape> {
-        let mut scene = self.collision_scene(None);
-        let state = self.block_at(at.x, at.y, at.z);
-        let offset = Vec3::new(f64::from(at.x), f64::from(at.y), f64::from(at.z));
-        collision_shape_of(&mut scene, self.collision, state, at).map(|shape| shape.moved(offset))
     }
     pub fn no_collision(&self, b: Aabb) -> bool {
         self.collision_scene(None).unobstructed(b).unwrap_or(false)
@@ -595,8 +587,42 @@ impl Mob {
         old_w: f64,
         old_h: f64,
     ) {
-        let boxes = |x, y, z| w.block_collision_boxes(x, y, z);
-        self.fudge_position_among(base, &boxes, w.section_writer.clone(), old_w, old_h);
+        let position = {
+            let (context, subject) =
+                self.support_collision(base, w.items.map(|items| items.entity_type_tags.as_ref()));
+            let boxes = |x, y, z| {
+                let mut scene = w.collision_scene(Some(subject));
+                let at = BlockPos::new(x, y, z);
+                let offset = Vec3::new(f64::from(x), f64::from(y), f64::from(z));
+                w.collision
+                    .collision_shape_with_context(&mut scene, w.block_at(x, y, z), at, &context)
+                    .map(|shape| shape.boxes().iter().map(|b| b.move_by(offset)).collect())
+                    .unwrap_or_default()
+            };
+            self.free_position_after_size_change(base, &boxes, old_w, old_h)
+        };
+        if let Some(position) = position {
+            teleports::set_pos_with(self, base, position, w.section_writer.clone());
+        }
+    }
+    /// [`Self::fudge_position_after_size_change`] using a caller-supplied collision shape query.
+    pub fn fudge_position_with(
+        &self,
+        base: &EntityBase,
+        tags: Option<&crate::items::EntityTypeTags>,
+        boxes: impl Fn(
+            i32,
+            i32,
+            i32,
+            &sunrise_world::collision_context::CollisionContext<'_>,
+            crate::collisions::PowderSnowSubject<'_>,
+        ) -> Vec<Aabb>,
+        old_w: f64,
+        old_h: f64,
+    ) -> Option<Vec3> {
+        let (context, subject) = self.support_collision(base, tags);
+        let query = |x, y, z| boxes(x, y, z, &context, subject);
+        self.free_position_after_size_change(base, &query, old_w, old_h)
     }
     /// [`Self::fudge_position_after_size_change`] among the blocks whose collision boxes `boxes` gives.
     pub(crate) fn fudge_position_among(
@@ -607,6 +633,17 @@ impl Mob {
         old_w: f64,
         old_h: f64,
     ) {
+        if let Some(position) = self.free_position_after_size_change(base, boxes, old_w, old_h) {
+            teleports::set_pos_with(self, base, position, observer);
+        }
+    }
+    fn free_position_after_size_change(
+        &self,
+        base: &EntityBase,
+        boxes: &dyn Fn(i32, i32, i32) -> Vec<Aabb>,
+        old_w: f64,
+        old_h: f64,
+    ) -> Option<Vec3> {
         let (new_w, new_h, _) = self.dims();
         let small = new_w <= 4.0 && new_h <= 4.0;
         let cube = matches!(
@@ -619,7 +656,7 @@ impl Mob {
             || !(new_w > old_w || new_h > old_h)
             || cube
         {
-            return;
+            return None;
         }
         let center = base.position().add_vector(Vec3::new(0.0, old_h / 2.0, 0.0));
         // The dimensions are floats, and so is their difference.
@@ -627,21 +664,15 @@ impl Mob {
         let (dw, dh) = (grown(new_w, old_w), grown(new_h, old_h));
         let at = |allowed: Aabb, size_y: f64| free_position(boxes, allowed, center, new_w, size_y);
         if let Some(p) = at(Aabb::of_size(center, Vec3::new(dw, dh, dw)), new_h) {
-            teleports::set_pos_with(self, base, Vec3::new(p.x, p.y - new_h / 2.0, p.z), observer);
-            return;
+            return Some(Vec3::new(p.x, p.y - new_h / 2.0, p.z));
         }
         if new_w > old_w
             && new_h > old_h
             && let Some(p) = at(Aabb::of_size(center, Vec3::new(dw, 1.0e-6, dw)), old_h)
         {
-            teleports::set_pos_with(
-                self,
-                base,
-                Vec3::new(p.x, p.y - old_h / 2.0 + 1.0e-6, p.z),
-                observer,
-            );
+            return Some(Vec3::new(p.x, p.y - old_h / 2.0 + 1.0e-6, p.z));
         }
-
+        None
     }
     /// `LivingEntity.getScale`: the `minecraft:scale` the server sent on this
     /// living entity (`extra.model_scale`, 0 when none came), through the
@@ -2964,7 +2995,6 @@ fn free_position(
     let free = allowed_shape.join(&collisions, ShapeOp::ONLY_FIRST).ok()?;
     free.closest_point(preferred)
 }
-
 
 /// `Entity.doWaterSplashEffect` for a mob: its own random, its splash sound
 /// (`getSwimSplashSound`), particles for the client and the SPLASH game event.
