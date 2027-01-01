@@ -3142,7 +3142,7 @@ impl crate::game::ServerGame<'_> {
                     pickup_delay,
                 } => {
                     // `thrownItem.setThrower(the mob)`.
-                    self.spawn_item(lp, stack, at, motion, pickup_delay);
+                    self.spawn_item_thrown(lp, stack, at, motion, pickup_delay);
                     let thrower = self.mob_uuid(lp, mob);
                     if let Some(thrown) = self.just_spawned_item(lp) {
                         thrown.thrower = Some(thrower);
@@ -4158,7 +4158,7 @@ impl crate::game::ServerGame<'_> {
             self.remove_mob_now(lp, id as u32, false);
             if lp.common.pl.creative {
                 if let Some(rest) = self.add_stack_to_inventory(lp, filled) {
-                    self.spawn_item(
+                    self.spawn_item_thrown(
                         lp,
                         rest,
                         self.common.eye_position(&lp.common).unwrap_or([0.0; 3]),
@@ -5039,7 +5039,7 @@ impl crate::game::ServerGame<'_> {
                 *self.common.stack_in_mut(&mut lp.common, selected) = Some(stack);
             } else if let Some(rest) = self.add_stack_to_inventory(lp, stack) {
                 let at = self.common.eye_position(&lp.common).unwrap_or(center);
-                self.spawn_item(lp, rest, at, [0.0, 0.0, 0.0], 40);
+                self.spawn_item_thrown(lp, rest, at, [0.0, 0.0, 0.0], 40);
             }
         }
         if let Some(stack) = armor_drop {
@@ -5047,7 +5047,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(target) = self.mob_view(lp, key) {
                 self.trigger_item_entity(lp, "minecraft:player_sheared_equipment", &stack, &target);
             }
-            self.spawn_item(
+            self.spawn_item_thrown(
                 lp,
                 stack,
                 [center[0], center[1] + 0.5, center[2]],

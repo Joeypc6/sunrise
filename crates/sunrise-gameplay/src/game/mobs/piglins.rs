@@ -272,7 +272,7 @@ impl ServerGame<'_> {
             d[1] / len * VELOCITY,
             d[2] / len * VELOCITY,
         ];
-        self.spawn_item(lp, stack, from, v, 10);
+        self.spawn_item_thrown(lp, stack, from, v, 10);
     }
     /// `PiglinAi.isWearingSafeArmor` for the acting player: a stack in an armour
     /// slot (feet, legs, chest, head, `EquipmentSlotGroup.ARMOR`'s order) in

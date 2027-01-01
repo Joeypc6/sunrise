@@ -105,12 +105,12 @@ impl crate::game::ServerGame<'_> {
                 m.swing();
             }
             if let Some(stack) = carried {
-                self.spawn_item(lp, stack, at, [0.0, 0.2, 0.0], 40);
+                self.spawn_item_thrown(lp, stack, at, [0.0, 0.2, 0.0], 40);
             }
             if let Some(rest) = self.add_stack_to_inventory(lp, ItemStack { count: 1, ..held })
                 && let Some(eye) = self.common.eye_position(&lp.common)
             {
-                self.spawn_item(lp, rest, eye, [0.0; 3], 0);
+                self.spawn_item_thrown(lp, rest, eye, [0.0; 3], 0);
             }
             return true;
         }
@@ -181,7 +181,7 @@ impl AllayLevel for crate::game::server_side::ServerAt<'_, '_> {
         velocity: [f64; 3],
         pickup_delay: i32,
     ) {
-        crate::game::ServerGame::spawn_item(
+        crate::game::ServerGame::spawn_item_thrown(
             self.g,
             &mut *self.lp,
             stack,

@@ -609,16 +609,20 @@ impl crate::game::ServerGame<'_> {
         holder: Holder,
         player: Option<[i32; 4]>,
     ) -> bool {
-        let knot_id = match holder {
-            Holder::Knot(fence) => knot_id_at(lp, fence),
-            _ => None,
+        let (knot_id, created_knot) = match holder {
+            Holder::Knot(fence) => {
+                self.forget_untied_knots(lp);
+                let existed = knot_id_at(lp, fence).is_some();
+                (Some(self.tie_knot(lp, fence)), !existed)
+            }
+            _ => (None, false),
         };
-        match target {
+        let tied = match target {
             Target::Mob(id) => {
                 let Some(m) =
                     mob_key_of(lp, id).and_then(|key| lp.common.lv.bodies.mobs.get_mut(key))
                 else {
-                    return false;
+                    return self.discard_fresh_knot_if(lp, holder, created_knot);
                 };
                 let old = m.extra.leash;
                 m.extra.leash = Some(holder);
@@ -632,7 +636,7 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Boat(id) => {
                 let Some(key) = boat_key_by_id(lp, id) else {
-                    return false;
+                    return self.discard_fresh_knot_if(lp, holder, created_knot);
                 };
                 let Some((old, old_knot_id, old_player)) = lp
                     .common
@@ -642,7 +646,7 @@ impl crate::game::ServerGame<'_> {
                     .get(key)
                     .map(|b| (b.leash, b.leash_knot_id, b.leash_player))
                 else {
-                    return false;
+                    return self.discard_fresh_knot_if(lp, holder, created_knot);
                 };
                 let old_holder =
                     old.and_then(|prev| self.leash_holder_occupant(lp, prev, old_player));
@@ -663,7 +667,26 @@ impl crate::game::ServerGame<'_> {
                 true
             }
             _ => false,
+        };
+        if !tied {
+            return self.discard_fresh_knot_if(lp, holder, created_knot);
         }
+        true
+    }
+    /// Drops a knot created by `set_leash` when nothing was tied to it; returns `false`.
+    fn discard_fresh_knot_if(
+        &mut self,
+        lp: &mut ServerTurn,
+        holder: Holder,
+        created: bool,
+    ) -> bool {
+        if created
+            && let Holder::Knot(fence) = holder
+            && let Some(key) = knot_key_at(lp, fence)
+        {
+            self.discard_knot(lp, key, Family::Knot);
+        }
+        false
     }
     /// `Leashable.dropLeash` (`drop`) or `removeLeash` on the mob or boat `target`. False when no
     /// holder has the lead: a holder still unresolved from a save stays, as in `dropLeash`.
@@ -1555,6 +1578,37 @@ mod boat_leash_change_tests {
                 assert!(stamped.contains(&ServerOccupant::Entity(boat_key)));
                 assert!(stamped.contains(&ServerOccupant::Entity(holder_a_key)));
                 assert!(stamped.contains(&ServerOccupant::Entity(holder_b_key)));
+            });
+        });
+    }
+
+    #[test]
+    fn set_leash_to_knot_creates_knot_and_discards_fresh_knot_on_miss() {
+        with_game(|game| {
+            game.with_turn(|game, lp| {
+                let fence = [2, 65, 2];
+                assert!(knot_id_at(lp, fence).is_none());
+                // Missing target must not leave a freshly created knot behind.
+                assert!(!game.set_leash(lp, Target::Mob(999_999), Holder::Knot(fence), None));
+                assert!(knot_id_at(lp, fence).is_none());
+
+                let (boat_id, boat_key) = spawn_boat(game, lp, Vec3::new(2.5, 65.0, 2.5));
+                assert!(game.set_leash(lp, Target::Boat(boat_id), Holder::Knot(fence), None));
+                let knot_id = knot_id_at(lp, fence).expect("set_leash must create a leash knot");
+                assert_eq!(
+                    lp.common
+                        .lv
+                        .bodies
+                        .boats
+                        .get(boat_key)
+                        .unwrap()
+                        .leash_knot_id,
+                    Some(knot_id)
+                );
+
+                // A failed tie against a fence that already has a knot keeps that knot.
+                assert!(!game.set_leash(lp, Target::Mob(999_999), Holder::Knot(fence), None));
+                assert_eq!(knot_id_at(lp, fence), Some(knot_id));
             });
         });
     }

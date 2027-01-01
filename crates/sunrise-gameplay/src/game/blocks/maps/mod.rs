@@ -584,7 +584,7 @@ impl ServerGame<'_> {
         if let Some(rest) = self.add_stack_to_inventory(lp, stack)
             && let Some(eye) = self.common.eye_position(&lp.common)
         {
-            self.spawn_item(
+            self.spawn_item_thrown(
                 lp,
                 rest,
                 [eye[0], eye[1] - 0.3, eye[2]],

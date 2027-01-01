@@ -270,7 +270,7 @@ impl crate::game::ServerGame<'_> {
         self.lan_add_joined_batch(lp, &joined.keys);
         self.discard_converted_mob(lp, key);
         for stack in drops {
-            self.spawn_item(lp, stack, at, [0.0; 3], 10);
+            self.spawn_item_thrown(lp, stack, at, [0.0; 3], 10);
         }
         // `level.getPlayerByUUID(conversionStarter)`: the player who fed the apple, if still here.
         let starter = zombie_villager::cure(&old).and_then(|c| c.starter);

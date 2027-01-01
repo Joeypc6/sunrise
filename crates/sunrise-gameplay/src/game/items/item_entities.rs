@@ -1561,16 +1561,24 @@ impl crate::game::ServerGame<'_> {
         self.add_item_entity(lp, stack, position, None, pickup_delay)
     }
 
-    /// The dispenser constructs default motion before replacing it with the throw.
+    /// `new ItemEntity(level, x, y, z, stack)` followed by `setDeltaMovement(velocity)`.
     pub(in crate::game) fn spawn_item_thrown(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         stack: ItemStack,
         position: [f64; 3],
         velocity: [f64; 3],
+        pickup_delay: i32,
     ) {
         let random = sunrise_gameplay_common::game::spill_common::prepare_item_random(None);
-        self.add_item_entity_prepared(lp, stack, position, Some(velocity), 0, Some(random));
+        self.add_item_entity_prepared(
+            lp,
+            stack,
+            position,
+            Some(velocity),
+            pickup_delay,
+            Some(random),
+        );
     }
 
     pub fn add_item_entity(
@@ -1660,6 +1668,7 @@ impl crate::game::ServerGame<'_> {
                 },
                 piece.pos,
                 piece.motion,
+                0,
             );
         }
     }
@@ -1734,7 +1743,7 @@ impl crate::game::ServerGame<'_> {
         let uuid = thrown_from_hand.then(|| self.acting_player_uuid(lp));
         // Only `drop(.., false)` tosses ask `item_toss`: a death's scatter (`randomly`) does not.
         let id = if randomly {
-            self.spawn_item(lp, thrown, at, v, 40);
+            self.spawn_item_thrown(lp, thrown, at, v, 40);
             self.server.next_entity
         } else {
             self.toss_item(lp, thrown, at, v, uuid)?

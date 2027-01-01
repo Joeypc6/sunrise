@@ -126,7 +126,7 @@ impl ServerGame<'_> {
                 let k = f64::from(0.3f32);
                 [d[0] / len * k, d[1] / len * k, d[2] / len * k]
             });
-            self.spawn_item(lp, h, from, v, 10);
+            self.spawn_item_thrown(lp, h, from, v, 10);
             return true;
         }
         let name = item;

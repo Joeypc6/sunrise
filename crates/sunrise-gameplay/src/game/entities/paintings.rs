@@ -249,11 +249,10 @@ impl crate::game::ServerGame<'_> {
             damage: 0,
             extra: None,
         };
-        self.spawn_item(
+        self.spawn_item_own(
             lp,
             stack,
             super::frames::hanging_drop_position(at, p.step()),
-            [0.0; 3],
             10,
         );
     }

@@ -1415,7 +1415,7 @@ impl crate::game::ServerGame<'_> {
                 if self.common.stack_in(&lp.common, slot).is_none() {
                     *self.common.stack_in_mut(&mut lp.common, slot) = Some(bottle);
                 } else if let Some(rest) = self.add_stack_to_inventory(lp, bottle) {
-                    self.spawn_item(lp, rest, eye, [0.0, 0.1, 0.0], 40);
+                    self.spawn_item_thrown(lp, rest, eye, [0.0, 0.1, 0.0], 40);
                 }
             }
         }

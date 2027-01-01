@@ -1470,7 +1470,7 @@ impl crate::game::ServerGame<'_> {
                 // entity.item.pickup at the player's feet.
                 if let Some(rest) = self.add_stack_to_inventory(lp, s) {
                     if let Some(eye) = self.common.eye_position(&lp.common) {
-                        self.spawn_item(lp, rest, eye, [0.0; 3], 0);
+                        self.spawn_item_thrown(lp, rest, eye, [0.0; 3], 0);
                     }
                 } else if let Some((at, pitch)) = lp.common.pl.player.as_mut().map(|p| {
                     let at = [p.position.x, p.position.y, p.position.z];

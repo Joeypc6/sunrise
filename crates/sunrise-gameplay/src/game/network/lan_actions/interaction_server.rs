@@ -90,7 +90,8 @@ impl crate::game::ServerGame<'_> {
         // Emit toss/join directly without opening a guest turn so listeners may remove guests.
         for stack in stacks {
             let v = sunrise_sim::entities::drop_motion(&mut r, yaw, pitch, false);
-            self.push_item_entity(lp, stack, eye, Some(v), 40, None);
+            let random = sunrise_gameplay_common::game::spill_common::prepare_item_random(None);
+            self.push_item_entity(lp, stack, eye, Some(v), 40, Some(random));
             let id = self.server.next_entity;
             if mod_api::__private::listened(mod_api::HookId::ItemToss)
                 && let Some(item) = self.native_item_handle(id)

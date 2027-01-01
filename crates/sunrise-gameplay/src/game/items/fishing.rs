@@ -1010,7 +1010,7 @@ impl crate::game::ServerGame<'_> {
                     dy * 0.1 + (dx * dx + dy * dy + dz * dz).sqrt().sqrt() * 0.08,
                     dz * 0.1,
                 ];
-                self.spawn_item(lp, item, [pos.x, pos.y, pos.z], v, 0);
+                self.spawn_item_thrown(lp, item, [pos.x, pos.y, pos.z], v, 0);
                 let xp = reel_draw(lp, key, &mut held, |random| random.next_int_bound(6))
                     .unwrap_or(0) as u32
                     + 1;

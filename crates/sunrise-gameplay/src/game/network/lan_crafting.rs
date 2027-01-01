@@ -2954,7 +2954,7 @@ impl<'g> crate::game::ServerGame<'g> {
             }
         }
         for stack in dropped_processing {
-            self.spawn_item(lp, stack, at, [0.0, 0.1, 0.0], 40);
+            self.spawn_item_thrown(lp, stack, at, [0.0, 0.1, 0.0], 40);
         }
         if grid.is_empty() {
             return;
@@ -2979,7 +2979,7 @@ impl<'g> crate::game::ServerGame<'g> {
                 .parts(),
         );
         for stack in dropped {
-            self.spawn_item(lp, stack, at, [0.0, 0.1, 0.0], 40);
+            self.spawn_item_thrown(lp, stack, at, [0.0, 0.1, 0.0], 40);
         }
     }
     /// `RecipeCraftingHolder.awardUsedRecipes` for each take, in order: the `recipe_crafted`

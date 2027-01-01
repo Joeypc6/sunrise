@@ -1426,7 +1426,7 @@ impl crate::game::ServerGame<'_> {
                 }
             };
             if let Some(rest) = rest {
-                self.spawn_item(lp, rest, [by.feet.x, by.feet.y, by.feet.z], [0.0; 3], 0);
+                self.spawn_item_thrown(lp, rest, [by.feet.x, by.feet.y, by.feet.z], [0.0; 3], 0);
             }
         }
         // Player.take, for a creative thrower's trident too: the clients near
