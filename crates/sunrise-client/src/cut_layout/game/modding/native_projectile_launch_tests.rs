@@ -265,4 +265,93 @@ fn owner_launch_reports_explicit_guest_to_join_listeners() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn ownerless_shoot_rolls_spread_from_projectile_random_after_uuid() {
+    if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+        "cut_layout::game::server_side::native_projectile_launch_tests::ownerless_shoot_rolls_spread_from_projectile_random_after_uuid",
+        "SUNRISE_TEST_SEEDS",
+        &["1"],
+    ) {
+        return;
+    }
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            let mut level_before = lp.common.lv.world.random.get().clone();
+            let stack = ItemStack::new("minecraft:snowball", 16);
+            let entity_type = Identifier::parse("minecraft:snowball").unwrap();
+            sunrise_level::random_source::set_thread_uniquifier(2709830126447559882).unwrap();
+            let shot = game
+                .spawn_projectile_using_shoot(
+                    lp,
+                    &entity_type,
+                    &stack,
+                    [1.5, 65.25, -2.5],
+                    [0.0, 0.0, 2.0],
+                    1.5,
+                    1.0,
+                )
+                .unwrap();
+            assert_eq!(game.projectile_owner(lp, shot), None);
+            let (base, projectile) = projectile_of(lp, shot.entity().id());
+            assert_eq!(base.position(), Vec3::new(1.5, 65.25, -2.5));
+            assert_eq!(projectile.item.as_ref().unwrap().count, 1);
+            assert_eq!(stack.count, 16);
+            assert!((base.velocity.x - 0.010319836392532597).abs() < 1e-12);
+            assert!((base.velocity.y - 0.003413050813034186).abs() < 1e-12);
+            assert!((base.velocity.z - 1.493012354329919).abs() < 1e-12);
+            let key = lp
+                .common
+                .lv
+                .store
+                .by_id(shot.entity().id())
+                .unwrap()
+                .entity_key()
+                .unwrap();
+            let mut random = lp
+                .common
+                .lv
+                .store
+                .cold(key)
+                .unwrap()
+                .random
+                .as_ref()
+                .unwrap()
+                .clone();
+            assert_eq!(random.next_double(), 0.9468595742485053);
+            assert_eq!(
+                lp.common.lv.world.random.get_mut().next_long(),
+                level_before.next_long()
+            );
+            let count = lp.common.lv.bodies.projectiles.iter().len();
+            assert!(
+                game.spawn_projectile_using_shoot(
+                    lp,
+                    &entity_type,
+                    &stack,
+                    [1.5, 65.25, -2.5],
+                    [0.0, f64::NAN, 1.0],
+                    1.5,
+                    1.0,
+                )
+                .is_none()
+            );
+            let unknown = Identifier::parse("minecraft:zombie").unwrap();
+            assert!(
+                game.spawn_projectile_using_shoot(
+                    lp,
+                    &unknown,
+                    &stack,
+                    [1.5, 65.25, -2.5],
+                    [0.0, 0.0, 1.0],
+                    1.5,
+                    1.0,
+                )
+                .is_none()
+            );
+            assert_eq!(lp.common.lv.bodies.projectiles.iter().len(), count);
+        });
+    });
+}
+
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
