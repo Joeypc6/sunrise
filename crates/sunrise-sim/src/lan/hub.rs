@@ -9542,6 +9542,7 @@ pub(super) mod tests {
         let columns = crate::ticket_levels::FullColumns {
             chunks,
             levels: None,
+            streaming: None,
         };
         hub.track_store_level(level, pass, phase, columns, None, slab);
     }

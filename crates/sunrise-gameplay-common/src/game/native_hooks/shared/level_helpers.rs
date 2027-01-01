@@ -63,6 +63,10 @@ impl GameLevel<'_> {
         let columns = sunrise_sim::ticket_levels::FullColumns {
             chunks: &self.world.chunks,
             levels: Some(&self.tickets),
+            streaming: self
+                .chunk_loader
+                .as_ref()
+                .map(|loader| &*loader.streaming as &sunrise_level::chunk_streamer::ChunkState),
         };
         Ok(
             crate::game::native_entity_refs_common::visit_server_store_in(

@@ -2831,6 +2831,7 @@ impl crate::game::ServerGame<'_> {
             sunrise_sim::ticket_levels::FullColumns {
                 chunks: &lp.common.lv.world.chunks,
                 levels: Some(&lp.lv.chunk_ticking.tickets.levels()),
+                streaming: Some(&lp.lv.streaming),
             },
             Some(&*self.common.entity_attachments),
             &mut players,

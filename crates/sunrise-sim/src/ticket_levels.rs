@@ -470,12 +470,16 @@ pub struct FullColumns<'a> {
     pub chunks: &'a sunrise_level::chunk_map::ChunkMap,
     /// `None`: every resident column (a client's level, or one with no tickets to ask).
     pub levels: Option<&'a Levels>,
+    pub streaming: Option<&'a sunrise_level::chunk_streamer::ChunkState>,
 }
 
 impl FullColumns<'_> {
     pub fn contains(&self, (x, z): (i32, i32)) -> bool {
         self.chunks.contains_key(&(x, z))
-            && self.levels.is_none_or(|levels| levels.loaded_full(x, z))
+            && (self.levels.is_none_or(|levels| levels.loaded_full(x, z))
+                || self
+                    .streaming
+                    .is_some_and(|streaming| streaming.full_ticket_held((x, z))))
     }
 }
 

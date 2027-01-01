@@ -190,6 +190,7 @@ impl Hub {
                 let columns = crate::ticket_levels::FullColumns {
                     chunks: &ctx.world.chunks,
                     levels: ctx.ticking.as_ref(),
+                    streaming: ctx.streaming,
                 };
                 self.track_store_level(ctx.level, pass, phase, columns, None, players)
             }

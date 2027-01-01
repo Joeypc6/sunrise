@@ -380,6 +380,7 @@ impl Hub {
                     crate::ticket_levels::FullColumns {
                         chunks: &ctx.world.chunks,
                         levels: ctx.ticking.as_ref(),
+                        streaming: ctx.streaming,
                     },
                     entity_attachments,
                     players,

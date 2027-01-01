@@ -2207,7 +2207,7 @@ impl Entities {
         }
     }
 
-    /// One K9 pass over every live row of `order` in fastutil order; only [`TrackPhase::Scheduled`] runs `sendChanges`, and with `columns` it retires an entity row whose section changed into an inaccessible one.
+    /// One K9 pass over every live row of `order` in fastutil order; with `columns` it retires entity rows in inaccessible sections.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::lan) fn run_k9_pass<S: TrackSource>(
         &mut self,
@@ -2291,9 +2291,7 @@ impl Entities {
             };
             let section_key = section_pack(f.entity_position);
             let section_changed = sends && row.last_section != section_key;
-            // `PersistentEntitySectionManager.Callback.onMove`: leaving for an inaccessible section ends tracking.
-            if section_changed
-                && matches!(row.key, track::TrackKey::Entity(_))
+            if matches!(row.key, track::TrackKey::Entity(_))
                 && columns.is_some_and(|c| {
                     !entity_section_accessible(|key| c.contains(key), f.entity_position)
                 })
@@ -3910,6 +3908,7 @@ mod tests {
         let full = crate::ticket_levels::FullColumns {
             chunks: &loaded,
             levels: None,
+            streaming: None,
         };
         admit_one(&mut level, &mut order, &mut fx);
         pass_in(
