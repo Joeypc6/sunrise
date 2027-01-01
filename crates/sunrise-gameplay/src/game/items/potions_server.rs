@@ -8,7 +8,7 @@ use mod_api::{
 use sunrise_core::nbt::Tag;
 use sunrise_core::{
     geometry::{Aabb, Direction, Vec3},
-    random::{LegacyRandom, RandomSource},
+    random::RandomSource,
 };
 use sunrise_gameplay::particle_options::custom_particle_options;
 use sunrise_gameplay_common::game::SideGame as _;
@@ -40,9 +40,9 @@ use {
     sunrise_sim::projectiles::Projectile, sunrise_sim::projectiles::ProjectileKind,
 };
 
-/// `nextFloat` on the dying mob's own random, or the level's when a player dies.
-fn death_float(
-    random: Option<&mut LegacyRandom>,
+/// `nextFloat` on the dying entity's own random, or the level's when none is supplied.
+fn death_float<R: RandomSource>(
+    random: Option<&mut R>,
     lp: &mut crate::game::server_side::ServerTurn,
 ) -> f32 {
     match random {
@@ -51,9 +51,9 @@ fn death_float(
     }
 }
 
-/// `nextInt(bound)` on the dying mob's own random, or the level's when a player dies.
-fn death_int_bound(
-    random: Option<&mut LegacyRandom>,
+/// `nextInt(bound)` on the dying entity's own random, or the level's when none is supplied.
+fn death_int_bound<R: RandomSource>(
+    random: Option<&mut R>,
     lp: &mut crate::game::server_side::ServerTurn,
     bound: i32,
 ) -> i32 {
@@ -171,13 +171,17 @@ impl crate::game::ServerGame<'_> {
             .collect();
         lp.common.pl.potion_effects.clear();
         if !ids.is_empty() {
+            let mut random = lp.common.pl.player.as_ref().map(|p| p.random.clone());
             let silent = sunrise_gameplay_common::game::entity_sounds_common::saved_silent(
                 lp.pl.data.persistent.as_ref(),
             ) || self
                 .server_acting_body(lp)
                 .and_then(|body| lp.common.lv.store.player_body(body))
                 .is_some_and(|body| body.synced_base().silent());
-            self.effects_on_death(lp, &ids, bounds, silent, None, None);
+            self.effects_on_death(lp, &ids, bounds, silent, None, random.as_mut());
+            if let (Some(player), Some(random)) = (lp.common.pl.player.as_mut(), random) {
+                player.random = random;
+            }
         }
     }
     /// `LivingEntity.tickEffects` (server side) for `self.player`, the local
@@ -1246,14 +1250,14 @@ impl crate::game::ServerGame<'_> {
     /// dies. `bearer` is the dying mob's id, none when a player dies; `silent`
     /// whether that source is heard, and `random` the dying mob's own
     /// (`mob.getRandom()`; the world's for the player).
-    pub(in crate::game) fn effects_on_death(
+    pub(in crate::game) fn effects_on_death<R: RandomSource>(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         effects: &[&str],
         bounds: Aabb,
         silent: bool,
         bearer: Option<u32>,
-        mut random: Option<&mut LegacyRandom>,
+        mut random: Option<&mut R>,
     ) {
         let player = bearer.is_none();
         let feet = bounds.bottom_center();
@@ -1496,11 +1500,11 @@ impl crate::game::ServerGame<'_> {
     /// `WeavingMobEffect.spawnCobwebsRandomlyAround`: two or three cobwebs in
     /// free spaces with a solid floor, picked among 15 random blocks within one
     /// block of `pos`.
-    pub(in crate::game::server_side) fn spawn_cobwebs_around(
+    pub(in crate::game::server_side) fn spawn_cobwebs_around<R: RandomSource>(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         pos: [i32; 3],
-        mut random: Option<&mut LegacyRandom>,
+        mut random: Option<&mut R>,
     ) {
         let wanted = 2 + death_int_bound(random.as_deref_mut(), lp, 2) as usize;
         let mut chosen: Vec<[i32; 3]> = Vec::new();
