@@ -666,12 +666,7 @@ impl MotionWorld<'_, '_, '_> {
             let state = self.block(on);
             if pass == BlockPass::ServerDamage
                 && !self.player.shift_key_down
-                && self
-                    .resources
-                    .redstone_ore
-                    .get(state.0 as usize)
-                    .copied()
-                    .unwrap_or(false)
+                && self.resources.blocks.is_redstone_ore(state)
             {
                 ore_step = Some(on);
             }

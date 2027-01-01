@@ -914,7 +914,7 @@ enum DamageTail {
 
 #[derive(Debug)]
 enum AiStage {
-    BlockWalk { stepped_on_ore: bool },
+    BlockWalk { ore_step: Option<[i32; 3]> },
     ResumeBlockWalk(Box<MobBlockWalk>),
     Freeze,
     Push,
@@ -2034,9 +2034,7 @@ fn start_ai_tail(
     start: Option<OldLiving>,
 ) -> TickProgress {
     let no_ai = synced.no_ai();
-    let next = AiStage::BlockWalk {
-        stepped_on_ore: false,
-    };
+    let next = AiStage::BlockWalk { ore_step: None };
     if pause_damage && m.hurt_needs_owner() {
         return TickProgress::Paused(Pause::AfterDamage(DamageResume {
             join: base.key(),
@@ -2077,34 +2075,33 @@ fn continue_ai_tail(
             {
                 AiStage::Freeze
             }
-            AiStage::BlockWalk { stepped_on_ore } => {
+            AiStage::BlockWalk { ore_step } => {
+                let ground = ore_step
+                    .or_else(|| block_walk::grounded_step_position(m, base, w))
+                    .map(|[x, y, z]| ([x, y, z], w.world.block(x, y, z)));
                 if pause_damage
-                    && !stepped_on_ore
-                    && synced.alive()
-                    && base.flags.contains(BaseFlags::ON_GROUND)
-                    && !base.flags.contains(BaseFlags::NO_PHYSICS)
+                    && ore_step.is_none()
                     && !block_walk::steps_carefully(m)
+                    && let Some(([x, y, z], state)) = ground
+                    && w.movement.is_redstone_ore(state)
                 {
-                    let [x, y, z] = m.block_on_legacy(base, w);
-                    if w.facts.get(w.world.block(x, y, z)).is_redstone_ore() {
-                        return TickProgress::Paused(Pause::RedstoneOreStep {
-                            pos: sunrise_core::position::BlockPos::new(x, y, z),
-                            resume: DamageResume {
-                                join: base.key(),
-                                tail: DamageTail::Ai {
-                                    next: AiStage::BlockWalk {
-                                        stepped_on_ore: true,
-                                    },
-                                    no_ai,
+                    return TickProgress::Paused(Pause::RedstoneOreStep {
+                        pos: sunrise_core::position::BlockPos::new(x, y, z),
+                        resume: DamageResume {
+                            join: base.key(),
+                            tail: DamageTail::Ai {
+                                next: AiStage::BlockWalk {
+                                    ore_step: Some([x, y, z]),
                                 },
+                                no_ai,
                             },
-                        });
-                    }
+                        },
+                    });
                 }
                 if !no_ai || super::equine::controlled(m) {
                     m.apply_effects_from_blocks(base, w, events);
                 }
-                let mut walk = start_block_walk(m, base, synced, w, level, events, start);
+                let mut walk = start_block_walk(m, base, synced, w, level, events, start, ground);
                 if pause_damage && m.hurt_needs_owner()
                     || !walk.run(m, base, synced, w, level, events, pause_damage)
                 {

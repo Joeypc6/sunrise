@@ -162,7 +162,6 @@ pub use surface::{
 };
 
 pub struct MotionResources {
-    redstone_ore: Vec<bool>,
     player_supplier: Supplier,
     player_movement_speed: AttributeId,
     initial_player_health: crate::health::PlayerHealth,
@@ -252,16 +251,15 @@ impl MotionResources {
             initial_player_health: crate::health::PlayerHealth::initial(&health, maximum_health)?,
             health,
             fluids: FluidResources::new(assets, facts)?,
-            redstone_ore: (0..assets.registry.len())
-                .map(|id| facts.get(BlockStateId(id as u32)).is_redstone_ore())
-                .collect(),
             player_supplier,
             player_movement_speed,
-            blocks: properties.bind(&MovementTags {
-                fences: tag("minecraft:fences"),
-                walls: tag("minecraft:walls"),
-                suppresses_bounce: tag("minecraft:suppresses_bounce"),
-            })?,
+            blocks: properties
+                .bind(&MovementTags {
+                    fences: tag("minecraft:fences"),
+                    walls: tag("minecraft:walls"),
+                    suppresses_bounce: tag("minecraft:suppresses_bounce"),
+                })?
+                .with_redstone_ore(|state| facts.get(state).is_redstone_ore()),
             climbable: tag("minecraft:climbable"),
             causes_suffocation: tag("minecraft:causes_suffocation"),
             soul_speed_blocks: tag("minecraft:soul_speed_blocks"),

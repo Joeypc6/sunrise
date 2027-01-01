@@ -782,3 +782,52 @@ fn grounded_bodies_light_their_supporting_redstone_ore() {
         },
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn dying_mobs_step_on_redstone_ore_before_removal() {
+    with_level(
+        Dim::Overworld,
+        &[
+            "gamerule spawn_mobs false",
+            "gamerule mob_drops false",
+            "gamerule random_tick_speed 0",
+            "fill 1 200 1 8 200 8 stone",
+            "setblock 4 200 4 redstone_ore[lit=false]",
+            "summon pig 4.5 201.8 4.5",
+        ],
+        |game, lp| {
+            run(
+                game,
+                lp,
+                "damage @e[type=pig,limit=1] 1000 minecraft:generic",
+            );
+            let lit = |game: &ServerGame<'_>, lp: &ServerTurn, x| {
+                let state = lp.common.lv.world.block(x, 200, 4);
+                game.pack.assets.registry.state(state).unwrap().properties["lit"] == "true"
+            };
+            assert!(!lit(game, lp, 4));
+            for _ in 0..5 {
+                tick(game, lp);
+                assert!(!lit(game, lp, 4));
+            }
+            tick(game, lp);
+            assert!(lit(game, lp, 4));
+
+            run(game, lp, "summon pig 7.5 201.0 4.5");
+            for _ in 0..4 {
+                tick(game, lp);
+            }
+            run(
+                game,
+                lp,
+                "execute positioned 7.5 201.0 4.5 run damage @e[type=pig,distance=..1,limit=1] 1000 minecraft:generic",
+            );
+            tick(game, lp);
+            run(game, lp, "setblock 7 200 4 redstone_ore[lit=false]");
+            assert!(!lit(game, lp, 7));
+            tick(game, lp);
+            assert!(lit(game, lp, 7));
+        },
+    );
+}

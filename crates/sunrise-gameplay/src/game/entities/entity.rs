@@ -2037,7 +2037,7 @@ impl crate::game::ServerGame<'_> {
         pos: BlockPos,
     ) {
         let state = lp.common.lv.world.block(pos.x, pos.y, pos.z);
-        if self.common.res.facts().get(state).is_redstone_ore() {
+        if self.common.res.motion().blocks.is_redstone_ore(state) {
             let _ = self.attack_block(lp, [pos.x, pos.y, pos.z]);
         }
     }
@@ -2077,9 +2077,9 @@ impl crate::game::ServerGame<'_> {
         if self
             .common
             .res
-            .facts()
-            .get(step.contact.state)
-            .is_redstone_ore()
+            .motion()
+            .blocks
+            .is_redstone_ore(step.contact.state)
             && !self.loads_as_boat(entity.1)
         {
             self.step_on_redstone_ore(lp, step.contact.position);

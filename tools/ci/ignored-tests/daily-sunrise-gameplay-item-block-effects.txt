@@ -12,6 +12,7 @@ sunrise-gameplay game::server_side::item_block_effects_tests::an_item_without_ph
 sunrise-gameplay game::server_side::item_block_effects_tests::arrows_and_tridents_press_blocks_before_a_crystal_explodes lib daily resources
 sunrise-gameplay game::server_side::item_block_effects_tests::arrows_and_tridents_press_blocks_on_the_way_to_a_mob lib daily resources
 sunrise-gameplay game::server_side::item_block_effects_tests::arrows_press_blocks_before_they_hit lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::dying_mobs_step_on_redstone_ore_before_removal lib daily resources
 sunrise-gameplay game::server_side::item_block_effects_tests::grounded_bodies_light_their_supporting_redstone_ore lib daily resources
 sunrise-gameplay game::server_side::item_block_effects_tests::items_arrows_and_tridents_press_blocks_in_their_own_tick lib daily resources
 sunrise-gameplay game::server_side::item_block_effects_tests::projectiles_orbs_and_boats_press_blocks_in_their_own_tick lib daily resources

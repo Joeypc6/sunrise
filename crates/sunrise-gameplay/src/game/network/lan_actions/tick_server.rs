@@ -283,8 +283,7 @@ impl crate::game::ServerGame<'_> {
             // LivingEntity.baseTick's tickDeath is part of the body vanilla skips.
             if body {
                 self.guest_tick_death(lp, gi);
-            }
-            if body {
+                self.dying_guest_ore_step(lp, conn);
                 self.guest_player_tick(
                     lp,
                     gi,

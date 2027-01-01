@@ -587,6 +587,25 @@ impl crate::game::ServerGame<'_> {
         self.guest_motion_events(lp, conn, at, events);
         ticked.is_some()
     }
+    /// A grounded player on the death screen still reaches the ore's
+    /// `Block.stepOn` until they respawn.
+    pub(in crate::game::server_side) fn dying_guest_ore_step(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        conn: u32,
+    ) {
+        let Some(guest) = self.command_guest_read(lp, conn) else {
+            return;
+        };
+        if guest.spectator() || guest.body.presence.sneaking {
+            return;
+        }
+        if let Some(motion) = guest.body.body.motion() {
+            let (position, ground) = (motion.position, motion.ground);
+            self.body_step_on_redstone_ore(lp, position, &ground);
+        }
+    }
+
     /// `LivingEntity.aiStep` for a guest, with the block contacts along the
     /// accepted moves and its travel, then what `Player.tick` and
     /// `ServerPlayer.doTick` do after it.
