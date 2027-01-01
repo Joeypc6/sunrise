@@ -1807,6 +1807,12 @@ pub enum MobEvent {
         motion: [f64; 3],
         pickup_delay: i32,
     },
+    /// `AllayAi.throwItem` credits the player whose item the allay holds.
+    AllayDropItemOnBlock {
+        player: [i32; 4],
+        pos: [i32; 3],
+        stack: crate::items::ItemStack,
+    },
     /// `Goat.dropHorn`: a horn from goat `mob` (`Goat.createHorn` picks the
     /// instrument from its UUID), thrown with `motion` as
     /// `new ItemEntity(.., deltaX, deltaY, deltaZ)`.
@@ -3604,6 +3610,8 @@ pub struct MobWorld<'a> {
     pub suffocation: &'a sunrise_world::suffocation::SuffocationRegistry<'a>,
     pub data: &'a MobData,
     pub player: Option<PlayerView>,
+    /// The Allay's liked player when their dead guest is absent from normal mob views.
+    pub dead_allay_player: Option<allay::DepositPlayer>,
     /// Switchable per-tick player views, present only when target listeners
     /// can redirect a mob to a different real player.
     pub player_selection: Option<&'a player_selection::PlayerSelection>,

@@ -35,7 +35,7 @@ AllayAi.hearNoteblock	port	crates/sunrise-sim/src/mobs/allay.rs::hear_noteblock	
 AllayAi.getItemDepositPosition	port	crates/sunrise-sim/src/mobs/allay.rs::deposit_target
 AllayAi.shouldDepositItemsAtLikedNoteblock	port	crates/sunrise-sim/src/mobs/allay.rs::noteblock_deposit
 AllayAi.getLikedPlayerPositionTracker	inline	crates/sunrise-sim/src/mobs/allay.rs::deposit_target
-AllayAi.getLikedPlayer	inline	crates/sunrise-sim/src/mobs/allay.rs::deposit_target
+AllayAi.getLikedPlayer	inline	crates/sunrise-sim/src/mobs/allay.rs::liked_player
 Armadillo.shouldSwitchToScaredState	inline	crates/sunrise-sim/src/mobs/armadillo.rs::ball_up_tick	rolling past its animation length
 Armadillo.onSyncedDataUpdated	port	crates/sunrise-sim/src/mobs/armadillo.rs::set_state	resets in_state_ticks on a state change
 Armadillo.addAdditionalSaveData	inline	crates/sunrise-sim/src/entity_nbt/mob_write.rs::mob_to_nbt	state is written as its ArmadilloState name, always, beside scute_time

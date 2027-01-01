@@ -113,6 +113,7 @@ pub trait WorldViewExt<'__sg>: crate::game::SideGame<'__sg> {
             nearest_player,
             player: params.player,
             player_identity: params.player_identity,
+            dead_allay_player: None,
             player_selection: None,
             others,
             live_mobs: None,

@@ -2075,6 +2075,7 @@ impl crate::game::ServerGame<'_> {
                         .map(|p| p.position),
                     player: host_player,
                     player_identity: inputs.host_identity,
+                    dead_allay_player: None,
                     player_selection: None,
                     others: seen.rows(),
                     live_mobs: None,
@@ -2396,8 +2397,22 @@ impl crate::game::ServerGame<'_> {
             let at = r.base.position();
             self.common.local_difficulty(&lp.common, [at.x, at.y, at.z])
         });
+        let dead_allay_player = rows
+            .row(key)
+            .filter(|row| {
+                row.mob.species() == sunrise_sim::mobs::Species::Allay && row.mob.extra.tame
+            })
+            .and_then(|row| row.mob.extra.owner)
+            .filter(|uuid| {
+                !active_player.as_ref().is_some_and(|p| p.uuid == *uuid)
+                    && !selection
+                        .as_ref()
+                        .is_some_and(|players| players.by_uuid(*uuid).is_some())
+            })
+            .and_then(|uuid| self.dead_allay_player(lp, uuid));
         let mut w = MobWorld {
             difficulty,
+            dead_allay_player,
             player: active_player,
             player_identity: active_identity,
             player_selection: selection.as_ref(),

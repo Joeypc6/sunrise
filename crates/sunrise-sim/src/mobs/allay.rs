@@ -14,6 +14,7 @@ use crate::store::base::EntityBase;
 use std::ops::ControlFlow;
 use sunrise_core::geometry::trig::{DEG_TO_RAD, Mth};
 use sunrise_core::geometry::{Aabb, Vec3};
+use sunrise_core::random::RandomSource;
 use sunrise_game_data::tags::TagGeneration;
 use sunrise_protocol::entity_data::PositionSource;
 
@@ -207,8 +208,6 @@ pub struct State {
     /// None for a memory that never expires. The memory itself is
     /// `Extra::tame` and `Extra::owner`.
     pub liked_player_ttl: Option<i64>,
-    /// The brain's delivery behavior is running this tick.
-    pub pending_delivery: Option<[f64; 3]>,
     /// `Allay.jukeboxPos`: the jukebox the dance started from. Not saved.
     pub jukebox: Option<[i32; 3]>,
 }
@@ -342,19 +341,106 @@ fn noteblock_deposit(
     m.extra.allay.as_mut()?.noteblock = None;
     None
 }
-/// Resolve the liked player in the current level by UUID.
-pub(super) fn liked_player_view<'w>(
+/// The player position the Allay uses as a delivery target.
+#[derive(Clone, Copy, Debug)]
+pub struct DepositPlayer {
+    pub uuid: [i32; 4],
+    pub position: Vec3,
+    pub eye: [f64; 3],
+}
+
+/// Read the actual player by UUID, independently of delivery and sight.
+pub(super) fn player_view<'w>(
     w: &'w MobWorld<'_>,
     uuid: [i32; 4],
 ) -> Option<&'w super::PlayerView> {
     let selected = w.selected_player();
     if uuid == [0, 0, 0, 1] {
-        return selected.filter(|player| player.alive && !player.spectator);
+        return selected;
     }
     selected
         .filter(|player| player.uuid == uuid)
         .or_else(|| w.player_selection?.by_uuid(uuid).map(|player| &player.view))
-        .filter(|player| player.alive && !player.spectator)
+}
+
+pub(super) fn deposit_player(w: &MobWorld<'_>, uuid: [i32; 4]) -> Option<DepositPlayer> {
+    if let Some(player) = player_view(w, uuid) {
+        return (!player.spectator).then_some(DepositPlayer {
+            uuid: player.uuid,
+            position: player.position,
+            eye: player.eye,
+        });
+    }
+    w.dead_allay_player.filter(|player| player.uuid == uuid)
+}
+
+/// `AllayAi.getLikedPlayer`: a non-spectator in the same level within 64 blocks.
+fn liked_player(m: &Mob, base: &EntityBase, w: &MobWorld<'_>) -> Option<DepositPlayer> {
+    if !m.extra.tame {
+        return None;
+    }
+    let player = deposit_player(w, m.extra.owner.unwrap_or([0, 0, 0, 1]))?;
+    (player.position.distance_squared(base.position()) < 64.0 * 64.0).then_some(player)
+}
+
+/// `AllayAi.throwItem` and the cooldown set by `GoAndGiveItemsToTarget.tick`.
+pub(super) fn deliver(
+    m: &mut Mob,
+    base: &EntityBase,
+    w: &MobWorld<'_>,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+    target: Vec3,
+) {
+    if target.distance(m.eye_pos(base)) >= 3.0 {
+        return;
+    }
+    let Some(stack) = m.extra.allay.as_mut().and_then(|state| state.take(1)) else {
+        return;
+    };
+    let recipient = liked_player(m, base, w);
+    let delivered = recipient.map(|player| MobEvent::AllayDropItemOnBlock {
+        player: player.uuid,
+        pos: [
+            target.x.floor() as i32,
+            (target.y - 1.0).floor() as i32,
+            target.z.floor() as i32,
+        ],
+        stack: stack.clone(),
+    });
+    // BehaviorUtils.throwItem: normalize from the feet; the offset and throw scales are Java floats.
+    let at = base.position();
+    let motion = Vec3::new(target.x - at.x, target.y + 1.0 - at.y, target.z - at.z).normalize();
+    events.push(MobEvent::ThrowItem {
+        mob: base.id.get(),
+        stack,
+        at: [at.x, m.eye_y(base) - f64::from(0.2_f32), at.z],
+        motion: [
+            motion.x * f64::from(0.2_f32),
+            motion.y * f64::from(0.3_f32),
+            motion.z * f64::from(0.2_f32),
+        ],
+        pickup_delay: 10,
+    });
+    events.extend(delivered);
+    if w.game_time % 7 == 0
+        && let Ok(random) = level.random()
+        && random.next_double() < 0.9
+    {
+        const PITCHES: [f32; 16] = [
+            0.5625, 0.625, 0.75, 0.9375, 1.0, 1.0, 1.125, 1.25, 1.5, 1.875, 2.0, 2.25, 2.5, 3.0,
+            3.75, 4.0,
+        ];
+        let pitch = PITCHES[random.next_int_bound(16).unwrap_or(4) as usize];
+        events.push(MobEvent::bound_sound(
+            base,
+            "minecraft:entity.allay.item_thrown",
+            mod_api::SoundSource::Neutral,
+            1.0,
+            pitch,
+        ));
+    }
+    set_pickup_cooldown(m, Some(60));
 }
 
 /// `AllayAi.getItemDepositPosition`: a block above the liked note block, or
@@ -374,13 +460,7 @@ pub(super) fn deposit_target(
             p[2].floor() as i32,
         ]));
     }
-    if !m.extra.tame {
-        return None;
-    }
-    let uuid = m.extra.owner.unwrap_or([0, 0, 0, 1]);
-    let player = liked_player_view(w, uuid)?;
-    (player.position.distance_squared(base.position()) < 64.0 * 64.0)
-        .then_some(Tracker::PlayerByUuid(player.uuid))
+    liked_player(m, base, w).map(|player| Tracker::PlayerByUuid(player.uuid))
 }
 
 /// `Allay.wantsToPickUp`: the held stack matches and the one-slot inventory
@@ -542,9 +622,6 @@ pub fn ai_step(
     animate(m);
 }
 pub(super) fn start_brain_tick(m: &mut Mob) {
-    if let Some(state) = m.extra.allay.as_mut() {
-        state.pending_delivery = None;
-    }
     tick_liked_player(m);
 }
 

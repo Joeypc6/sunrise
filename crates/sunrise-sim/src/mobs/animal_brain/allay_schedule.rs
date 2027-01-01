@@ -102,10 +102,14 @@ impl AllayBehavior {
                     self.timing.running = false;
                     return;
                 };
-                if let Some(state) = m.extra.allay.as_mut() {
-                    // The body throws toward the brain's deposit after movement.
-                    state.pending_delivery = Some(target);
-                }
+                allay::deliver(
+                    m,
+                    cx.base,
+                    cx.w,
+                    cx.level,
+                    cx.events,
+                    Vec3::new(target[0], target[1], target[2]),
+                );
             }
             AllayAction::LikedNoteblockCooldown | AllayAction::PickupCooldown => {
                 if let Some(ticks) = self.cooldown(m) {
@@ -165,7 +169,11 @@ fn allay_package(gate_seed: i64) -> Vec<Entry> {
         entry(2, Act::Core, B::LookAtTargetSink(Timed::new(45, 90))),
         entry(2, Act::Idle, behavior(StayClose, 0)),
         entry(3, Act::Core, move_to_target_sink(150, 250)),
-        entry(3, Act::Idle, B::LookAtEntitySometimes(false, 0)),
+        entry(
+            3,
+            Act::Idle,
+            look_at_entity_sometimes(LookFilter::AnyLiving, (30, 60)),
+        ),
         entry(4, Act::Core, behavior(LikedNoteblockCooldown, 60)),
         entry(
             4,
