@@ -346,6 +346,14 @@ impl LightTables {
             || (old != new
                 && (a.dampening != b.dampening || a.emission != b.emission || a.shaped || b.shaped))
     }
+    /// Sky propagation depends on attenuation and face occlusion, not emission.
+    pub(crate) fn differs_in_sky(&self, old: u32, new: u32) -> bool {
+        let (old, new) = (&self.cells[old as usize], &self.cells[new as usize]);
+        old.dampening != new.dampening
+            || old.shaped != new.shaped
+            || (old.shaped && old.faces != new.faces)
+    }
+
     /// Whether any block declares `dynamic_light`: without one, nothing is ever asked.
     pub fn any_dynamic(&self) -> bool {
         self.dynamic
@@ -1965,6 +1973,19 @@ pub fn relight(
     force: bool,
     changed: &mut LightChanges,
 ) {
+    let sky_checks = if sky_light { positions } else { &[] };
+    relight_layers(world, tables, positions, sky_checks, force, changed);
+}
+
+/// Like [`relight`], with the subset of edits that can change sky propagation.
+pub(crate) fn relight_layers(
+    world: &mut impl LightWorld,
+    tables: &LightTables,
+    positions: &[Pos],
+    sky_checks: &[Pos],
+    force: bool,
+    changed: &mut LightChanges,
+) {
     changed.keyed(world.layout());
     if positions.is_empty() {
         return;
@@ -1972,7 +1993,7 @@ pub fn relight(
     RELIGHT_SCRATCH.with_borrow_mut(|scratch| {
         scratch.clear();
         let mut region = Region::new(world);
-        relight_region(&mut region, tables, sky_light, positions, force, scratch);
+        relight_region(&mut region, tables, positions, sky_checks, force, scratch);
         region.finish(changed);
         scratch.clear();
     });
@@ -1998,20 +2019,20 @@ pub fn beside_unlit(changed: &LightChanges, unlit: impl Fn(i32, i32) -> bool) ->
 fn relight_region(
     world: &mut Region,
     tables: &LightTables,
-    sky_light: bool,
     positions: &[Pos],
+    sky_checks: &[Pos],
     force: bool,
     scratch: &mut RelightScratch,
 ) {
     crate::spans::time("lt_block", || {
         relight_layer(world, tables, false, positions, force, scratch)
     });
-    if sky_light {
+    if !sky_checks.is_empty() {
         let (min_y, max_y) = (world.layout.min_y(), world.layout.max_y());
-        let mut seeds = positions.to_vec();
+        let mut seeds = sky_checks.to_vec();
         let mut columns: FxHashMap<(i32, i32), i32> = FxHashMap::default(); // LOOKUP
         crate::spans::time("lt_columns", || {
-            for &(x, _, z) in positions {
+            for &(x, _, z) in sky_checks {
                 if columns.contains_key(&(x, z)) {
                     continue;
                 }
@@ -2233,6 +2254,26 @@ fn relight_layer(
 pub mod tests {
     use super::*;
     use crate::chunk::{HEIGHT, MIN_Y, SECTIONS};
+
+    #[test]
+    fn emission_only_edits_do_not_notify_sky_sections() {
+        let tables = tables();
+        let mut lit = world(|_| {});
+        let at = (8, 4, 8);
+        Arc::make_mut(lit.get_mut(&(0, 0)).unwrap()).set(at.0, at.1, at.2, TORCH);
+        assert!(tables.differs(AIR, TORCH));
+        assert!(!tables.differs_in_sky(AIR, TORCH));
+
+        let mut changed = LightChanges::default();
+        relight_layers(&mut lit, &tables, &[at], &[], false, &mut changed);
+        assert_eq!(lit[&(0, 0)].light(at.0, at.1, at.2), 0xFE);
+        changed.affected_light_sections(0, |section| {
+            panic!("emission-only edit notified sky section {section:?}");
+        });
+        let mut block = Vec::new();
+        changed.affected_light_sections(1, |section| block.push(section));
+        assert!(block.contains(&(0, 4, 0)));
+    }
 
     #[cfg(test)]
     #[test]
