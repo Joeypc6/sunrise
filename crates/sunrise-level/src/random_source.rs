@@ -107,11 +107,25 @@ fn thread_local_start() -> i64 {
     mix64(base.wrapping_add(thread.wrapping_mul(GOLDEN_GAMMA)))
 }
 
+/// Only the server thread starts at `UNIQUIFIER_START`; every other thread gets its own non-zero start.
+fn thread_uniquifier_start() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static OTHER_THREADS: AtomicI64 = AtomicI64::new(0);
+    if std::thread::current().name() == Some(crate::crash::INTEGRATED_SERVER_THREAD) {
+        return UNIQUIFIER_START;
+    }
+    let n = OTHER_THREADS
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1);
+    let seed = mix64(UNIQUIFIER_START.wrapping_add(n.wrapping_mul(GOLDEN_GAMMA)));
+    if seed == 0 { 1 } else { seed }
+}
+
 thread_local! {
     /// This thread's stream behind `create_thread_local_instance`.
     static THREAD_LOCAL_SEED: std::cell::Cell<i64> = std::cell::Cell::new(thread_local_start());
     /// This thread's uniquifier under `SUNRISE_TEST_SEEDS`.
-    static THREAD_UNIQUIFIER: std::cell::Cell<i64> = const { std::cell::Cell::new(UNIQUIFIER_START) };
+    static THREAD_UNIQUIFIER: std::cell::Cell<i64> = std::cell::Cell::new(thread_uniquifier_start());
     static SEEDS: std::cell::RefCell<Option<SeedScope>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -227,6 +241,9 @@ pub fn set_thread_uniquifier(value: i64) -> Result<(), &'static str> {
     if !test_seeds() {
         return Err("setting the seed uniquifier needs SUNRISE_TEST_SEEDS=1");
     }
+    if value == 0 {
+        return Err("sync_randoms: uniquifier must be non-zero");
+    }
     THREAD_UNIQUIFIER.with(|u| u.set(value));
     Ok(())
 }
@@ -286,5 +303,23 @@ mod tests {
             drawn,
             EntityRandom::own(LegacyRandom::new(tape.seeds[0])).next_long()
         );
+    }
+
+    #[test]
+    fn only_server_thread_starts_at_uniquifier_start() {
+        let server = std::thread::Builder::new()
+            .name(crate::crash::INTEGRATED_SERVER_THREAD.into())
+            .spawn(thread_uniquifier_start)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(server, UNIQUIFIER_START);
+        let a = std::thread::spawn(thread_uniquifier_start).join().unwrap();
+        let b = std::thread::spawn(thread_uniquifier_start).join().unwrap();
+        assert_ne!(a, 0);
+        assert_ne!(b, 0);
+        assert_ne!(a, UNIQUIFIER_START);
+        assert_ne!(b, UNIQUIFIER_START);
+        assert_ne!(a, b);
     }
 }

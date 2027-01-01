@@ -10,6 +10,7 @@ import java.lang.constant.MethodTypeDesc;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
+import java.util.concurrent.atomic.AtomicLong;
 
 // Pins the source of new random seeds for parity oracles.
 public final class SeedAgent {
@@ -21,9 +22,12 @@ public final class SeedAgent {
     private static final MethodTypeDesc TWO_ENTITIES = MethodTypeDesc.of(ConstantDescs.CD_void, ENTITY, ENTITY);
 
     private static final String TARGET = "net/minecraft/world/level/levelgen/RandomSupport";
-    // RandomSupport.SEED_UNIQUIFIER's start and step.
-    private static final ThreadLocal<long[]> UNIQUIFIER = ThreadLocal.withInitial(() -> new long[] {8682522807148012L});
+    // RandomSupport.SEED_UNIQUIFIER's start and step; non-server threads each get their own start.
+    private static final long START = 8682522807148012L;
     private static final long STEP = 1181783497276652981L;
+    private static final long GOLDEN_GAMMA = 0x9e3779b97f4a7c15L;
+    private static final AtomicLong OTHER_THREADS = new AtomicLong();
+    private static final ThreadLocal<long[]> UNIQUIFIER = ThreadLocal.withInitial(() -> new long[] {initialUniquifier()});
     private static volatile boolean installed;
 
     private static final String NO_PROBES = "no-state-transcript-probes";
@@ -177,6 +181,20 @@ public final class SeedAgent {
         return rewritten;
     }
 
+    private static long mix64(long seed) {
+        long z = (seed ^ (seed >>> 33)) * 0xff51afd7ed558ccdL;
+        z = (z ^ (z >>> 33)) * 0xc4ceb9fe1a85ec53L;
+        return z ^ (z >>> 33);
+    }
+
+    private static long initialUniquifier() {
+        if ("Server thread".equals(Thread.currentThread().getName())) {
+            return START;
+        }
+        long seed = mix64(START + OTHER_THREADS.incrementAndGet() * GOLDEN_GAMMA);
+        return seed == 0L ? 1L : seed;
+    }
+
     public static long nextSeed() {
         long[] uniquifier = UNIQUIFIER.get();
         return uniquifier[0] *= STEP;
@@ -185,6 +203,9 @@ public final class SeedAgent {
     public static void setUniquifier(long value) {
         if (!installed) {
             throw new IllegalStateException("RandomSupport.generateUniqueSeed was not rewritten (no -javaagent?)");
+        }
+        if (value == 0L) {
+            throw new IllegalArgumentException("sync_randoms: uniquifier must be non-zero");
         }
         UNIQUIFIER.get()[0] = value;
     }
