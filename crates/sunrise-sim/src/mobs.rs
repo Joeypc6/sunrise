@@ -3909,6 +3909,15 @@ pub struct PlayerLocation {
     pub spectator: bool,
 }
 
+/// A resident player's combat memories read by tame animals.
+#[derive(Clone, Copy, Debug)]
+pub struct OwnerCombat {
+    pub owner_id: Option<u32>,
+    /// A recent attacker, when the last damage source permits retaliation.
+    pub attacker: Option<(Who, i64)>,
+    pub victim: Option<(u32, i32)>,
+}
+
 /// `Level.getEntity(UUID)` for a reference a mob stored: the entity that UUID
 /// names while it is in the level, never some other entity as a stand-in. Only
 /// the game layer keeps entity UUIDs, so it answers this (`Game::who_by_uuid`)
@@ -3917,6 +3926,10 @@ pub trait WhoLookup {
     fn who_by_uuid(&self, uuid: [i32; 4]) -> Option<Who>;
     /// A player resident in this level, including on the death screen.
     fn player_location(&self, _uuid: [i32; 4]) -> Option<PlayerLocation> {
+        None
+    }
+    /// A resident player's combat memories, including when the player is dead.
+    fn owner_combat(&self, _uuid: [i32; 4]) -> Option<OwnerCombat> {
         None
     }
     /// The identity of a particular live mob, including the one lent out for this tick.
