@@ -559,7 +559,7 @@ impl crate::game::ServerGame<'_> {
             if boards {
                 // A cooldown, a submerged boat or a mod's mount veto refuses quietly (no push).
                 let mob_wire = mbase.id.get();
-                let ready = m.extra.boarding_cooldown <= 0 && species_can_ride(m.species());
+                let ready = mbase.boarding_cooldown == 0 && species_can_ride(m.species());
                 if room && ready {
                     let rider = self.mint_wire_actor(lp, mob_wire);
                     let vehicle = self.mint_wire_actor(lp, id);
@@ -579,7 +579,6 @@ impl crate::game::ServerGame<'_> {
                             m.ai.nav.stop();
                         }
                         count = self.seated_passenger_count(lp, id);
-                        self.seat_mob(lp, mob_wire);
                         // Mob.startRiding drops its lead.
                         self.break_leash(lp, mob_wire, true, false);
                         self.vehicle_picked_up();
