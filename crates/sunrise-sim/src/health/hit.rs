@@ -668,6 +668,49 @@ impl<'a> DamageLevel<'a> {
         })
     }
 
+    pub(crate) fn combat_source_name(
+        &self,
+        source: HurtSource<'_>,
+    ) -> Option<crate::mobs::combat::SourceName> {
+        let wire = if source.causing != 0 {
+            source.causing
+        } else {
+            source.direct
+        };
+        let id = mod_api::EntityId::from_wire(wire)?;
+        let (entity, custom_name) = if let Some(entity) = self
+            .attack
+            .removed_direct
+            .filter(|entity| entity.id == wire)
+        {
+            let custom_name = self
+                .attack
+                .removed_direct_name
+                .as_ref()
+                .filter(|(id, _)| *id == wire)
+                .map(|(_, name)| name.clone());
+            (entity, custom_name)
+        } else {
+            let store = self.source_store?;
+            let key = store.by_id(id)?.entity_key()?;
+            let entity = DamageEntity::from(store.base(key)?);
+            let custom_name = store
+                .cold(key)
+                .and_then(|cold| cold.custom_name_arc())
+                .cloned()
+                .or_else(|| {
+                    let tag = store.raw(key)?.get("CustomName")?;
+                    Some(std::sync::Arc::new(tag.clone()))
+                });
+            (entity, custom_name)
+        };
+        Some(crate::mobs::combat::SourceName {
+            entity,
+            custom_name,
+            falling_block: self.attack.falling_block_state,
+        })
+    }
+
     fn assemble(
         held: HeldLevel<'a>,
         game_time: i64,

@@ -412,7 +412,7 @@ fn a_hit_of_a_cause_that_is_not_living_keeps_the_last_attacker() {
     });
 }
 
-/// A mob's damage record keeps a named nonliving cause for `TamableAnimal.die`.
+/// `TamableAnimal.die` can still name a nonliving cause that has left the level.
 #[test]
 #[ignore = "daily"]
 fn mob_death_message_names_a_minecart_cause() {
@@ -428,6 +428,7 @@ fn mob_death_message_names_a_minecart_cause() {
             Some(cart),
             None,
         ));
+        assert!(game.kill_target(lp, cart));
         let Target::Mob(id) = wolf else {
             panic!("wolf target did not resolve as a mob");
         };

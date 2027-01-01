@@ -949,7 +949,7 @@ impl crate::game::ServerGame<'_> {
         tick_count: u32,
         killer: Option<Option<u32>>,
     ) -> Text {
-        use sunrise_sim::mobs::{DamageKind, Who};
+        use sunrise_sim::mobs::Who;
         let me = mob_name(m, synced);
         // The player behind a `Who::Player` hit: the last one to hurt it, or
         // the one in place (a server with nobody acting has none).
@@ -1013,32 +1013,57 @@ impl crate::game::ServerGame<'_> {
             .entries
             .iter()
             .map(|e| {
+                let saved_name = |id: mod_api::EntityId| {
+                    let saved = e.source_name.as_ref()?;
+                    if saved.entity.id != id.wire() {
+                        return None;
+                    }
+                    let kind = mod_api::__private::entity_type_name(saved.entity.kind)?;
+                    let plain = saved
+                        .custom_name
+                        .as_deref()
+                        .and_then(sunrise_sim::entity_nbt::decode_custom_name_text)
+                        .map(|text| sunrise_game_data::scoreboard::remove_click_events(&text))
+                        .unwrap_or_else(|| {
+                            if let Some(state) = saved.falling_block {
+                                let block = &self.common.res.facts().get(state).name;
+                                let block = Text::translate(
+                                    &format!("block.{}", block.replace(':', ".")),
+                                    &[],
+                                );
+                                Text::translate("entity.minecraft.falling_block_type", &[block])
+                            } else {
+                                Text::translate(
+                                    &format!("entity.{}", kind.replace(':', ".")),
+                                    &[],
+                                )
+                            }
+                        });
+                    let shown = sunrise_gameplay_common::game::CommonGame::decorate_entity_display_name_with_uuid(
+                        kind,
+                        Some(saved.entity.uuid),
+                        None,
+                        plain,
+                    );
+                    Some((id.get(), shown))
+                };
                 let attacker = e
                     .source
                     .attacker
                     .and_then(|who| name(self, who))
-                    .or_else(|| name(self, Who::Mob(e.causing?.get())));
+                    .or_else(|| {
+                        let id = e.causing?;
+                        saved_name(id).or_else(|| name(self, Who::Mob(id.get())))
+                    });
                 let item = (e.source.attacker == Some(Who::Player))
                     .then(|| player_item.clone())
                     .flatten();
-                // DamageSource.getLocalizedDeathMessage names the direct entity
-                // when the cause is absent. A vanished projectile can still
-                // use its type name.
                 let direct = if attacker.is_some() {
                     None
                 } else {
                     e.direct
-                        .and_then(|id| name(self, Who::Mob(id.get())))
+                        .and_then(|id| saved_name(id).or_else(|| name(self, Who::Mob(id.get()))))
                         .map(|(_, text)| text)
-                        .or_else(|| match e.source.kind {
-                            DamageKind::Arrow => {
-                                Some(Text::translate("entity.minecraft.arrow", &[]))
-                            }
-                            DamageKind::Fireworks => {
-                                Some(Text::translate("entity.minecraft.firework_rocket", &[]))
-                            }
-                            _ => None,
-                        })
                 };
                 Entry {
                     damage_type: sunrise_sim::health::source_damage_type(e.source).to_owned(),

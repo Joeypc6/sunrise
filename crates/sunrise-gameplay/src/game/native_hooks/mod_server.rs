@@ -201,6 +201,7 @@ impl crate::game::ServerGame<'_> {
             attacker,
             explicit_causing: None,
             removed_direct: None,
+            removed_direct_name: None,
             held,
             projectile: None,
             projectile_kind: sunrise_sim::health::DirectEntity::Other,
@@ -208,6 +209,7 @@ impl crate::game::ServerGame<'_> {
             direct: None,
             direct_kind: None,
             direct_type: None,
+            falling_block_state: None,
             position: None,
             projectile_weapon: None,
             attacker_uuid: (player_uuid.is_none() && attacker != 0)

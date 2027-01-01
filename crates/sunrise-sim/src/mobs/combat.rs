@@ -6,13 +6,23 @@ use super::{
 use crate::blocks::Fluid;
 use sunrise_core::{geometry::Vec3, random::RandomSource};
 
+/// The named entity in a damage source, retained when that entity is removed
+/// before the combat tracker is asked for the death message.
+#[derive(Clone, Debug)]
+pub struct SourceName {
+    pub entity: crate::health::DamageEntity,
+    pub custom_name: Option<std::sync::Arc<crate::store::cold::CustomName>>,
+    pub falling_block: Option<sunrise_world::registry::BlockStateId>,
+}
+
 /// `CombatEntry`: one hit, with where the mob was falling from when it landed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub source: Damage,
     /// DamageSource entities used in the death message, whether living or not.
     pub causing: Option<mod_api::EntityId>,
     pub direct: Option<mod_api::EntityId>,
+    pub source_name: Option<SourceName>,
     pub damage: f32,
     /// `FallLocation.getCurrentFallLocation` is `WATER`. Sunrise keeps no
     /// `lastClimbablePos` for mobs, so the climbable locations are not known.
@@ -298,6 +308,7 @@ mod tests {
             },
             causing: None,
             direct: None,
+            source_name: None,
             damage: 2.0,
             in_water: false,
             fall_distance: 0.0,

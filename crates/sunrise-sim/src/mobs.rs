@@ -4243,12 +4243,16 @@ impl Mob {
         base: &EntityBase,
         source: Damage,
         damage: f32,
-        hit: Option<crate::health::HurtSource<'_>>,
+        level: Option<&crate::health::DamageLevel<'_>>,
     ) {
+        let hit = level.map(|level| crate::health::mob_source(&source, level.attack()));
         let entry = combat::Entry {
             source,
             causing: hit.and_then(|hit| mod_api::EntityId::from_wire(hit.causing)),
             direct: hit.and_then(|hit| mod_api::EntityId::from_wire(hit.direct)),
+            source_name: level
+                .zip(hit)
+                .and_then(|(level, hit)| level.combat_source_name(hit)),
             damage,
             in_water: base.flags.contains(BaseFlags::IN_WATER),
             fall_distance: base.fall_distance as f32,
@@ -4824,8 +4828,7 @@ impl Mob {
         // recorded (`CombatTracker.recordDamage`), with the fall it ends;
         // Wolf.actuallyHurt keeps a hit its armor takes out of it.
         if !absorbed && dealt != 0.0 {
-            let hit = crate::health::mob_source(&source, level.attack());
-            self.record_damage(base, source, dealt, Some(hit));
+            self.record_damage(base, source, dealt, Some(level));
         }
         container.record_health_damage(through);
         // LivingEntity.hurtArmor: `Horse` is the only mob that overrides it, and

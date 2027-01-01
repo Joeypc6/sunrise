@@ -480,6 +480,8 @@ pub struct Attack {
     pub explicit_causing: Option<i32>,
     /// An entity discarded before the blast starts.
     pub removed_direct: Option<DamageEntity>,
+    /// Custom name captured before the direct entity leaves the level.
+    pub removed_direct_name: Option<(i32, std::sync::Arc<crate::store::cold::CustomName>)>,
     /// The projectile delivering this hit, if any (`DamageSource.getDirectEntity`).
     pub projectile: Option<i32>,
     /// The class family of [`Self::projectile`] (`AbstractArrow`, `LargeFireball`, or another `Projectile`).
@@ -494,6 +496,8 @@ pub struct Attack {
     pub direct_kind: Option<DirectEntity>,
     /// The entity type of an explicitly supplied direct entity.
     pub direct_type: Option<String>,
+    /// The block state named by the source when a falling block lands.
+    pub falling_block_state: Option<sunrise_world::registry::BlockStateId>,
     /// `DamageSource.getSourcePosition`, as supplied by the hit's factory.
     pub position: Option<[f64; 3]>,
     /// An arrow's fired-from weapon or a thrown trident's complete stack.
@@ -522,6 +526,7 @@ pub struct EnchantmentActor {
 pub static NO_ATTACK: Attack = Attack {
     explicit_causing: None,
     removed_direct: None,
+    removed_direct_name: None,
     attacker: 0,
     projectile: None,
     projectile_kind: DirectEntity::Other,
@@ -529,6 +534,7 @@ pub static NO_ATTACK: Attack = Attack {
     direct: None,
     direct_kind: None,
     direct_type: None,
+    falling_block_state: None,
     position: None,
     projectile_weapon: None,
     player_uuid: None,
