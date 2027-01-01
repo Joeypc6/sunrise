@@ -417,6 +417,26 @@ pub struct BlowSource {
     pub direct_entity: Option<DamageEntity>,
 }
 
+/// Source fields owned by an accepted hit until `ClientboundDamageEventPacket` is sent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageEventSource<T> {
+    pub kind: T,
+    pub cause: Option<i32>,
+    pub direct: Option<i32>,
+    pub position: Option<[f64; 3]>,
+}
+
+impl<T> DamageEventSource<T> {
+    pub fn with_kind<U>(self, kind: U) -> DamageEventSource<U> {
+        DamageEventSource {
+            kind,
+            cause: self.cause,
+            direct: self.direct,
+            position: self.position,
+        }
+    }
+}
+
 /// A successful hit and its source are replaced as a unit, independently of hook subscriptions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CommittedBlow {
@@ -496,6 +516,8 @@ pub struct Attack {
     pub direct_type: Option<String>,
     /// `DamageSource.getSourcePosition`, as supplied by the hit's factory.
     pub position: Option<[f64; 3]>,
+    /// `DamageSource.sourcePositionRaw`, supplied only by positional factories.
+    pub raw_position: Option<[f64; 3]>,
     /// An arrow's fired-from weapon or a thrown trident's complete stack.
     pub projectile_weapon: Option<crate::items::ItemStack>,
     /// The verified causing player's UUID, when the attacker is a player.
@@ -530,6 +552,7 @@ pub static NO_ATTACK: Attack = Attack {
     direct_kind: None,
     direct_type: None,
     position: None,
+    raw_position: None,
     projectile_weapon: None,
     player_uuid: None,
     attacker_uuid: None,

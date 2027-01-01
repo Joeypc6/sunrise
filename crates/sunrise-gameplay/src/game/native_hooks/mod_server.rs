@@ -209,6 +209,7 @@ impl crate::game::ServerGame<'_> {
             direct_kind: None,
             direct_type: None,
             position: None,
+            raw_position: None,
             projectile_weapon: None,
             attacker_uuid: (player_uuid.is_none() && attacker != 0)
                 .then(|| self.known_attacker_uuid(lp, attacker as u32))

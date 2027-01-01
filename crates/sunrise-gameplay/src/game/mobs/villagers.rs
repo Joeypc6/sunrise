@@ -576,13 +576,7 @@ impl ServerGame<'_> {
             ext.pending_hurt_damage.take(),
         );
         let sounds = std::mem::take(&mut ext.pending_hurt_sounds);
-        let Some((id, at)) = lp
-            .common
-            .lv
-            .store
-            .base(key)
-            .map(|base| (base.id.get(), base.position().components()))
-        else {
+        let Some(id) = lp.common.lv.store.base(key).map(|base| base.id.get()) else {
             return;
         };
         if let Some(player) = player {
@@ -598,25 +592,10 @@ impl ServerGame<'_> {
                 host.hub.entity_event(lp.lv.hub_level(), id as i32, 13);
             }
         }
-        if let Some((source, cause)) = damage
+        if let Some(source) = damage
             && let Some(host) = &self.server.lan
         {
-            let direct = cause.filter(|_| super::combat::melee(source.kind));
-            let kind = sunrise_gameplay_common::game::creatures::source_damage_type(source);
-            let players = crate::game::server_side::players::ServerPlayersRef::new(
-                &self.server.players,
-                &lp.common.pl,
-                &lp.pl,
-            );
-            host.hub.damage_event(
-                lp.lv.hub_level(),
-                id as i32,
-                kind,
-                cause,
-                direct,
-                at,
-                &players,
-            );
+            host.hub.damage_event(lp.lv.hub_level(), id as i32, source);
         }
         for villager::HurtSound(name, at, volume, pitch) in sounds.into_iter().flatten() {
             let name = full_id(name);
