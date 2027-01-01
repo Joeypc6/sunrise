@@ -45,6 +45,7 @@ impl crate::game::ServerGame<'_> {
                 let attack = sunrise_sim::health::Attack {
                     attacker: id as i32,
                     direct: Some(id as i32),
+                    falling_block_state: Some(block.state),
                     position: Some([position.x, position.y, position.z]),
                     ..Default::default()
                 };

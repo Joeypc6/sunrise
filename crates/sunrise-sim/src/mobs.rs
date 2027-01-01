@@ -1571,9 +1571,8 @@ pub enum MobEvent {
     /// the blast, so its victims' loot cannot look it up, nor the death
     /// message its name (`name`, `getDisplayName`).
     ExplosionSource {
-        entity: crate::health::DamageEntity,
+        source: combat::SourceName,
         charged: bool,
-        name: crate::text::Text,
         /// `Entity.isInWater` of the source: `BlockAttached.ignoreExplosion`.
         in_water: bool,
         /// Its entity type: a player the blast kills is still credited to it
@@ -4292,9 +4291,21 @@ impl Mob {
         )
     }
     /// `CombatTracker.recordDamage`: records a hit that took `damage` health with the fall it ends.
-    pub fn record_damage(&mut self, base: &EntityBase, source: Damage, damage: f32) {
+    pub fn record_damage(
+        &mut self,
+        base: &EntityBase,
+        source: Damage,
+        damage: f32,
+        level: Option<&crate::health::DamageLevel<'_>>,
+    ) {
+        let hit = level.map(|level| crate::health::mob_source(&source, level.attack()));
         let entry = combat::Entry {
             source,
+            causing: hit.and_then(|hit| mod_api::EntityId::from_wire(hit.causing)),
+            direct: hit.and_then(|hit| mod_api::EntityId::from_wire(hit.direct)),
+            source_name: level
+                .zip(hit)
+                .and_then(|(level, hit)| level.combat_source_name(hit)),
             damage,
             in_water: base.flags.contains(BaseFlags::IN_WATER),
             fall_distance: base.fall_distance as f32,
@@ -4870,7 +4881,7 @@ impl Mob {
         // recorded (`CombatTracker.recordDamage`), with the fall it ends;
         // Wolf.actuallyHurt keeps a hit its armor takes out of it.
         if !absorbed && dealt != 0.0 {
-            self.record_damage(base, source, dealt);
+            self.record_damage(base, source, dealt, Some(level));
         }
         container.record_health_damage(through);
         // LivingEntity.hurtArmor: `Horse` is the only mob that overrides it, and

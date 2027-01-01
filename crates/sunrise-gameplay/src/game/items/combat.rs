@@ -948,6 +948,39 @@ impl crate::game::ServerGame<'_> {
             self.server_system_message(lp, message);
         }
     }
+    pub(in crate::game) fn recorded_damage_name(
+        &self,
+        saved: &sunrise_sim::mobs::combat::SourceName,
+        kind: &str,
+    ) -> Text {
+        if let Some(name) = saved.display_name.as_deref() {
+            return name.clone();
+        }
+        let plain = saved
+            .custom_name
+            .as_deref()
+            .and_then(sunrise_sim::entity_nbt::decode_custom_name_text)
+            .map(|text| sunrise_game_data::scoreboard::remove_click_events(&text))
+            .unwrap_or_else(|| {
+                if let Some(state) = saved.falling_block {
+                    sunrise_gameplay_common::game::CommonGame::falling_block_type_name(
+                        &self.common.res.facts().get(state).name,
+                    )
+                } else {
+                    Text::translate(&format!("entity.{}", kind.replace(':', ".")), &[])
+                }
+            });
+        let team = (!self.common.score.board.teams.is_empty())
+            .then(|| sunrise_sim::save::uuid_text(saved.entity.uuid))
+            .and_then(|name| self.common.score.board.players_team(&name));
+        sunrise_gameplay_common::game::CommonGame::decorate_entity_display_name_with_uuid(
+            kind,
+            Some(saved.entity.uuid),
+            team,
+            plain,
+        )
+    }
+
     /// `CombatTracker.getDeathMessage` for a mob, from the hits it recorded
     /// (`Mob::combat`), told the way the player's own tracker tells them.
     pub fn mob_death_message(
@@ -958,7 +991,7 @@ impl crate::game::ServerGame<'_> {
         tick_count: u32,
         killer: Option<Option<u32>>,
     ) -> Text {
-        use sunrise_sim::mobs::{DamageKind, Who};
+        use sunrise_sim::mobs::Who;
         let me = mob_name(m, synced);
         // The player behind a `Who::Player` hit: the last one to hurt it, or
         // the one in place (a server with nobody acting has none).
@@ -1022,19 +1055,31 @@ impl crate::game::ServerGame<'_> {
             .entries
             .iter()
             .map(|e| {
-                let attacker = e.source.attacker.and_then(|w| name(self, w));
+                let saved_name = |id: mod_api::EntityId| {
+                    let saved = e.source_name.as_ref()?;
+                    if saved.entity.id != id.wire() {
+                        return None;
+                    }
+                    let kind = mod_api::__private::entity_type_name(saved.entity.kind)?;
+                    Some((id.get(), self.recorded_damage_name(saved, kind)))
+                };
+                let attacker = e
+                    .source
+                    .attacker
+                    .and_then(|who| name(self, who))
+                    .or_else(|| {
+                        let id = e.causing?;
+                        saved_name(id).or_else(|| name(self, Who::Mob(id.get())))
+                    });
                 let item = (e.source.attacker == Some(Who::Player))
                     .then(|| player_item.clone())
                     .flatten();
-                // AbstractArrow.onHitEntity: an arrow nobody shot is its own
-                // cause; a rocket nobody fired still names itself.
-                let direct = match e.source.kind {
-                    _ if attacker.is_some() => None,
-                    DamageKind::Arrow => Some(Text::translate("entity.minecraft.arrow", &[])),
-                    DamageKind::Fireworks => {
-                        Some(Text::translate("entity.minecraft.firework_rocket", &[]))
-                    }
-                    _ => None,
+                let direct = if attacker.is_some() {
+                    None
+                } else {
+                    e.direct
+                        .and_then(|id| saved_name(id).or_else(|| name(self, Who::Mob(id.get()))))
+                        .map(|(_, text)| text)
                 };
                 Entry {
                     damage_type: sunrise_sim::health::source_damage_type(e.source).to_owned(),

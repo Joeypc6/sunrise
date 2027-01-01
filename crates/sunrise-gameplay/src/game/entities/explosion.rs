@@ -78,7 +78,7 @@ impl BlockInteraction {
 }
 
 /// Properties of the direct entity passed to `ServerLevel.explode`.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct ExplosionSource {
     silent: bool,
     pub(in crate::game) portal_proof: bool,
@@ -88,7 +88,7 @@ pub struct ExplosionSource {
     damage_direct: Option<(u32, sunrise_sim::health::DirectEntity)>,
     /// The entity type of `damage_direct`, when known (`Damage.direct` on mob victims).
     damage_direct_kind: Option<&'static str>,
-    removed: Option<sunrise_sim::health::DamageEntity>,
+    removed: Option<sunrise_sim::mobs::combat::SourceName>,
 }
 
 /// An explicit blast `DamageSource` (`ServerLevel.explode(source, damageSource, ...)`): its own direct entity (id, type for its name, class) and causing entity, apart from the exploding one.
@@ -100,7 +100,7 @@ pub struct ExplicitBlastSource {
 impl ExplosionSource {
     pub(in crate::game) fn with_removed(
         mut self,
-        entity: Option<sunrise_sim::health::DamageEntity>,
+        entity: Option<sunrise_sim::mobs::combat::SourceName>,
     ) -> Self {
         self.removed = entity;
         self
@@ -1135,7 +1135,7 @@ impl crate::game::ServerGame<'_> {
         damage_type: &str,
         interaction: BlockInteraction,
         blocks: &[[i32; 3]],
-        blast_source_spec: ExplosionSource,
+        blast_source_spec: &ExplosionSource,
     ) -> Vec<(u32, [f64; 3])> {
         if radius < 1.0e-5 {
             return Vec::new();
@@ -1223,7 +1223,9 @@ impl crate::game::ServerGame<'_> {
         blast_attack.direct = Some(blast_direct_id);
         blast_attack.removed_direct = blast_source_spec
             .removed
-            .filter(|entity| entity.id == blast_direct_id);
+            .as_ref()
+            .filter(|saved| saved.entity.id == blast_direct_id)
+            .cloned();
         blast_attack.explicit_causing = lp
             .pl
             .combat
@@ -2188,7 +2190,7 @@ impl crate::game::ServerGame<'_> {
             damage_type,
             interaction,
             &targets,
-            source,
+            &source,
         );
         lp.pl.combat.0.blast_hit_list = outer;
         lp.pl.combat.0.blast_hit_ids = outer_ids;
@@ -2572,7 +2574,7 @@ impl crate::game::ServerGame<'_> {
                     "minecraft:explosion",
                     BlockInteraction::Destroy,
                     &[],
-                    ExplosionSource::default(),
+                    &ExplosionSource::default(),
                 );
                 let mut remaining: Vec<_> = lp
                     .common

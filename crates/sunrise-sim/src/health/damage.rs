@@ -438,6 +438,8 @@ impl CommittedBlow {
             let wire = mod_api::EntityId::from_wire(id)?;
             attack
                 .removed_direct
+                .as_ref()
+                .map(|saved| saved.entity)
                 .filter(|entity| entity.id == id)
                 .or_else(|| lookup(wire))
         };
@@ -479,7 +481,7 @@ pub struct Attack {
     /// Command and explicit explosion sources can name nonliving causes.
     pub explicit_causing: Option<i32>,
     /// An entity discarded before the blast starts.
-    pub removed_direct: Option<DamageEntity>,
+    pub removed_direct: Option<crate::mobs::combat::SourceName>,
     /// The projectile delivering this hit, if any (`DamageSource.getDirectEntity`).
     pub projectile: Option<i32>,
     /// The class family of [`Self::projectile`] (`AbstractArrow`, `LargeFireball`, or another `Projectile`).
@@ -494,6 +496,8 @@ pub struct Attack {
     pub direct_kind: Option<DirectEntity>,
     /// The entity type of an explicitly supplied direct entity.
     pub direct_type: Option<String>,
+    /// The block state named by the source when a falling block lands.
+    pub falling_block_state: Option<sunrise_world::registry::BlockStateId>,
     /// `DamageSource.getSourcePosition`, as supplied by the hit's factory.
     pub position: Option<[f64; 3]>,
     /// An arrow's fired-from weapon or a thrown trident's complete stack.
@@ -529,6 +533,7 @@ pub static NO_ATTACK: Attack = Attack {
     direct: None,
     direct_kind: None,
     direct_type: None,
+    falling_block_state: None,
     position: None,
     projectile_weapon: None,
     player_uuid: None,
