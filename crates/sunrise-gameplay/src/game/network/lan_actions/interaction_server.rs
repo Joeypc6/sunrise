@@ -680,23 +680,13 @@ impl crate::game::ServerGame<'_> {
                 if !guest.tick_death(&mut body) || body.death.death_time != 20 {
                     return None;
                 }
-                Some((
-                    guest.entity_id,
-                    body.body.view().position(),
-                    body.death.death_canceled,
-                    guest.player,
-                ))
+                Some((guest.entity_id, body.body.view().position()))
             })
         });
-        if let Some((entity, position, death_canceled, key)) = removed {
-            let _ = self.stop_player_riding(lp, key, true);
+        if let Some((entity, position)) = removed {
+            // LivingEntity.tickDeath: entity event 60, then remove(RemovalReason.KILLED).
             self.lan_entity_event(lp, entity, 60, position);
-            if !death_canceled {
-                self.guest_drop_carried(lp, gi);
-            }
-            self.as_player(lp, conn, |game, lp| {
-                game.trigger_player_death_mob_effects(lp);
-            });
+            let _ = self.prepare_old_player_removal(lp, conn, true);
         }
     }
     /// `ServerGamePacketListenerImpl.handleUseItem` for guest `conn` (at `gi`) using the item in

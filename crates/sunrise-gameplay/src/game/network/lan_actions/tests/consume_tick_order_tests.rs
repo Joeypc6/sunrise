@@ -362,3 +362,92 @@ fn a_dead_guest_with_keep_inventory_keeps_ticking_an_in_progress_use() {
         });
     });
 }
+
+/// Respawning before `death_time == 20` still runs `LivingEntity.remove(KILLED)` on the old body,
+/// triggering `oozing` on-death slimes at respawn and leaving the new body with no effects.
+#[test]
+#[ignore = "daily"]
+fn a_dead_guest_respawning_before_tick_20_triggers_on_death_mob_effects() {
+    with_resident_guests(|game| {
+        game.with_turn(|game, lp| {
+            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+            hub.update_guest(GUEST, |guest| {
+                guest.loaded = true;
+                guest.load_timeout = 0;
+            })
+            .unwrap();
+            half_heart(game, lp);
+            game.as_player(lp, GUEST, |game, lp| {
+                assert!(game.add_player_effect(lp, EffectInstance::new("wither", 40, 0)));
+                assert!(game.add_player_effect(lp, EffectInstance::new("oozing", 200, 0)));
+            })
+            .unwrap();
+            let slimes = |lp: &crate::game::server_side::ServerTurn| {
+                lp.common
+                    .lv
+                    .bodies
+                    .mobs
+                    .iter()
+                    .filter(|(_, m)| m.species() == sunrise_sim::mobs::Species::Slime)
+                    .count()
+            };
+            // Tick 1 kills the guest; ticks 2..=10 keep oozing ticking without spawning slimes yet.
+            for _ in 0..10 {
+                game.tick_guest_connections(lp, false).unwrap();
+            }
+            assert_eq!(state(game, lp).health, 0.0);
+            assert_eq!(slimes(lp), 0);
+            // Respawn at death_time == 10 triggers on-death mob effects and clears effects on the new body.
+            game.commit_player_respawn(lp, GUEST);
+            assert!(slimes(lp) > 0, "oozing must spawn slimes on early respawn");
+            assert!(state(game, lp).effects.is_empty());
+        });
+    });
+}
+
+/// With `keep_inventory true`, a use finishing after `death_time == 20` adds effects to the dead
+/// body, but respawning runs `remove(KILLED)` and leaves the new body with no effects.
+#[test]
+#[ignore = "daily"]
+fn a_dead_guest_with_keep_inventory_finishing_use_after_tick_20_respawns_without_effects() {
+    with_resident_guests(|game| {
+        game.with_turn(|game, lp| {
+            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+            hub.update_guest(GUEST, |guest| {
+                guest.loaded = true;
+                guest.load_timeout = 0;
+            })
+            .unwrap();
+            assert!(game.common.ui.rules.set_string("keep_inventory", "true"));
+            game.as_player(lp, GUEST, |game, lp| {
+                lp.common.pl.creative = false;
+                lp.common.pl.selected = 0;
+                lp.common.pl.inventory[0] = Some(ItemStack::new("minecraft:golden_apple", 1));
+                game.server_set_acting_use(lp, true);
+                assert!(game.start_using_item(lp));
+            })
+            .unwrap();
+            for _ in 0..6 {
+                game.tick_guest_connections(lp, false).unwrap();
+            }
+            half_heart(game, lp);
+            game.as_player(lp, GUEST, |game, lp| {
+                assert!(game.add_player_effect(lp, EffectInstance::new("wither", 40, 0)));
+            })
+            .unwrap();
+            // Tick 7 kills the guest; 25 ticks later (death_time == 25) the apple finishes.
+            for _ in 0..26 {
+                game.tick_guest_connections(lp, false).unwrap();
+            }
+            let finished = state(game, lp);
+            assert!(!finished.using);
+            assert_eq!(finished.health, 0.0);
+            assert_eq!(
+                finished.effects,
+                [("absorption", 2400), ("regeneration", 100)]
+            );
+            game.commit_player_respawn(lp, GUEST);
+            assert!(state(game, lp).effects.is_empty());
+        });
+    });
+}

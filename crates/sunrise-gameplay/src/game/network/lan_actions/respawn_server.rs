@@ -1074,21 +1074,38 @@ impl crate::game::ServerGame<'_> {
         self.unlink_old_player(lp, conn, entity);
     }
 
-    /// The callbacks that precede the removal: the riders get off and the menus close. The placed player's entity id.
+    /// `Player.remove(reason)` before unlinking the old body: on-death mob effects
+    /// (`KILLED`), dismounting and ejecting riders (`Entity.remove`), then closing
+    /// menus and dropping carried items. Shared by `guest_tick_death` (tick 20) and
+    /// respawn (including before tick 20 and `immediate_respawn`).
     pub(in crate::game) fn prepare_old_player_removal(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         conn: u32,
         was_death: bool,
     ) -> Option<u32> {
-        let entity = self
-            .server
-            .lan
-            .as_ref()
-            .and_then(|h| h.hub.guest(conn))
-            .filter(|g| g.placed)
-            .map(|g| g.entity_id as u32)?;
+        let (gi, entity, key, death_canceled) = self.server.lan.as_ref().and_then(|h| {
+            let gi = h.hub.guests.connection_index(conn)?;
+            let g = &h.hub.guests[gi];
+            if !g.placed {
+                return None;
+            }
+            let players = ServerPlayersRef::new(&self.server.players, &lp.common.pl, &lp.pl);
+            let death_canceled = players
+                .body_view(g.player)
+                .is_some_and(|v| v.death.death_canceled);
+            Some((gi, g.entity_id as u32, g.player, death_canceled))
+        })?;
+        // LivingEntity.remove(KILLED): trigger on-death mob effects before dismounting.
+        if was_death {
+            self.as_player(lp, conn, |game, lp| {
+                game.trigger_player_death_mob_effects(lp);
+            });
+        }
+        // Entity.remove: dismount vehicle and eject passengers.
+        let _ = self.stop_player_riding(lp, key, true);
         self.eject_player_riders(lp, Some(entity));
+        // Player.remove: close menus and drop any carried stack.
         self.guest_close_menus(
             lp,
             conn,
@@ -1098,6 +1115,9 @@ impl crate::game::ServerGame<'_> {
                 MenuRemoval::ChangedDimension
             },
         );
+        if was_death && !death_canceled {
+            self.guest_drop_carried(lp, gi);
+        }
         Some(entity)
     }
 
