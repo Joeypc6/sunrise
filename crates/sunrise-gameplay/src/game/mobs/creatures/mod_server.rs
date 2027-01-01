@@ -6742,24 +6742,21 @@ impl crate::game::ServerGame<'_> {
                 self.wither_skull_hit(lp, key, p, hit, atp)?;
             }
             (ProjectileKind::ShulkerBullet { .. }, Hit::Block { .. }) => {
-                self.server_play_sound("minecraft:entity.shulker_bullet.hit", atp, 1.0, 1.0);
+                // ShulkerBullet.onHitBlock sends particle spread to the client.
+                // Level.random is untouched; the sound has its own seed generator.
                 if let Some(ty) =
                     sunrise_level::particle_options::ParticleType::from_name("explosion")
                 {
-                    for _ in 0..2 {
-                        let r = lp.common.lv.world.random.get_mut();
-                        let at = [
-                            atp[0] + r.next_gaussian() * 0.2,
-                            atp[1] + r.next_gaussian() * 0.2,
-                            atp[2] + r.next_gaussian() * 0.2,
-                        ];
-                        self.server_particle_at(
-                            lp,
-                            sunrise_sim::lan::server_effects::ServerParticle::simple(ty),
-                            at,
-                            [0.0; 3],
-                        );
-                    }
+                    self.send_particles(lp, ty, atp, [0.2; 3], 0.0, 2);
+                }
+                if !self.entity_silent(lp, shot) {
+                    self.server_play_sound_on(
+                        mod_api::SoundSource::Hostile.index(),
+                        "minecraft:entity.shulker_bullet.hit",
+                        atp,
+                        1.0,
+                        1.0,
+                    );
                 }
                 self.projectile_hit_landed_event(lp, shot, p.owner, hit);
                 self.entity_event_by(
