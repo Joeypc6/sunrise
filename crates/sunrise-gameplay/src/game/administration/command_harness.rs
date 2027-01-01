@@ -425,6 +425,7 @@ impl ServerGame<'_> {
             std::fs::write(path, serde_json::to_vec(&rows)?)?;
         }
         let mut out = String::new();
+        let mut used_uniquifiers = std::collections::HashSet::<i64>::new();
         #[cfg(feature = "state-digest")]
         let mut transcript: Option<super::state_transcript::TranscriptWriter> = None;
         #[cfg(feature = "state-digest")]
@@ -1722,6 +1723,14 @@ impl ServerGame<'_> {
                         field("entity_id")?,
                         field("level_seed")?,
                     );
+                    if uniquifier == 0 {
+                        return Err("sync_randoms: uniquifier must be non-zero".into());
+                    }
+                    if !used_uniquifiers.insert(uniquifier) {
+                        return Err(
+                            format!("sync_randoms: duplicate uniquifier {uniquifier}").into()
+                        );
+                    }
                     #[cfg(feature = "state-digest")]
                     let rand_value = match op.get("rand_value") {
                         None => None,

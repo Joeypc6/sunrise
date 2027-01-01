@@ -702,6 +702,9 @@ impl crate::game::ServerGame<'_> {
         if let Some(b) = lp.common.lv.bodies.boats.get_mut(root_key) {
             // `vehicle.move` records the accepted move for the boat's next pass.
             b.record_move(old, wanted, resolved);
+            if !skipped {
+                b.last_y_velocity = velocity.y;
+            }
         }
         self.server_boat_after_client_move(lp, root_key, old, yaw, resolved.y);
         self.server_position_riders(lp, root);

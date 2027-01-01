@@ -523,6 +523,7 @@ impl crate::game::ServerGame<'_> {
         let effect_attacker = shooter
             .as_ref()
             .map_or(self.own_entity_id(lp) as u32, |s| s.0);
+        let attack = self.current_attack(lp);
         let result = self.guest_hit_by(lp, victim_conn, |g, lp| {
             lp.pl.combat.0.refuse_player_hit = refused;
             lp.pl.combat.0.projectile_attacker = shooter;
@@ -532,7 +533,9 @@ impl crate::game::ServerGame<'_> {
                 .0
                 .enchantment_projectile_attacker
                 .replace(effect_attacker as i32);
-            let res = g.arrow_hit_one_entity(lp, arrow_key, arrow, Who::Player, amount, None);
+            let res = g.with_attack(lp, attack, |g, lp| {
+                g.arrow_hit_one_entity(lp, arrow_key, arrow, Who::Player, amount, None)
+            });
             lp.pl.combat.0.refuse_player_hit = false;
             lp.pl.combat.0.projectile_attacker = None;
             lp.pl.combat.0.enchantment_projectile_attacker = saved_effect_attacker;
@@ -584,7 +587,8 @@ impl crate::game::ServerGame<'_> {
             .base(arrow_key)
             .ok_or("an arrow hitting an entity has a live base")?;
         let shot = shot_base.id.get();
-        lp.pl.combat.0.projectile_owner = match arrow.owner {
+        let owner = self.resolved_projectile_owner(lp, arrow.owner, arrow.guest);
+        lp.pl.combat.0.projectile_owner = match owner {
             Some(Who::Mob(id)) => Some(id),
             _ => None,
         };
@@ -625,7 +629,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         let source_kind = self.common.projectile_damage_kind(arrow);
-        let attacker_species = match arrow.owner {
+        let attacker_species = match owner {
             Some(Who::Mob(id)) => self
                 .mob_object(lp, id)
                 .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species())),
@@ -633,7 +637,7 @@ impl crate::game::ServerGame<'_> {
         };
         let source = Damage {
             kind: source_kind,
-            attacker: arrow.owner,
+            attacker: owner,
             from: Some([arrow.previous.x, arrow.previous.y, arrow.previous.z]),
             attacker_species,
             direct: Some(arrow.entity_type()),
@@ -2533,14 +2537,14 @@ impl crate::game::ServerGame<'_> {
                 } => self.add_fangs(lp, at, yaw, delay, owner),
                 MobEvent::Shoot(..) => {}
                 MobEvent::ExplosionSource {
-                    entity,
+                    source,
                     charged,
-                    name,
                     in_water,
                     kind,
                 } => {
-                    let mob = entity.id as u32;
-                    exploding_entity = Some(entity);
+                    let mob = source.entity.id as u32;
+                    let name = self.recorded_damage_name(&source, &kind);
+                    exploding_entity = Some(source);
                     lp.pl.combat.0.explosion_source = Some(mob);
                     lp.pl.combat.0.explosion_in_water = in_water;
                     // The creeper causes the blast's damage, but it is out of
@@ -3145,6 +3149,13 @@ impl crate::game::ServerGame<'_> {
                     if let Some(thrown) = self.just_spawned_item(lp) {
                         thrown.thrower = Some(thrower);
                     }
+                }
+                MobEvent::AllayDropItemOnBlock { player, pos, stack } => {
+                    self.for_each_player(lp, |g, lp| {
+                        if g.acting_uuid(lp) == player && !g.spectator(&lp.common) {
+                            g.trigger_block(lp, "minecraft:allay_drop_item_on_block", pos, &stack);
+                        }
+                    });
                 }
                 MobEvent::DropStack { mob, stack, at } => {
                     self.native_entity_drop_item(lp, mob, &stack.item, stack.count as i32, at);
@@ -3903,6 +3914,7 @@ impl crate::game::ServerGame<'_> {
         attack.direct_kind = current.direct_kind;
         attack.direct_type.clone_from(&current.direct_type);
         attack.position = from;
+        attack.raw_position = current.raw_position;
         attack.projectile_weapon = current.projectile_weapon.clone();
         if let Some(a) = attacker.or(owner) {
             self.note_attacker(lp, damage_type, a);
@@ -5936,7 +5948,8 @@ impl crate::game::ServerGame<'_> {
             self.burning_projectile_hit(lp, p, block);
             self.projectile_breaks_block(lp, shot, p, block);
         }
-        lp.pl.combat.0.projectile_owner = match p.owner {
+        lp.pl.combat.0.projectile_owner = match self.resolved_projectile_owner(lp, p.owner, p.guest)
+        {
             Some(Who::Mob(id)) => Some(id),
             _ => None,
         };
@@ -6729,24 +6742,21 @@ impl crate::game::ServerGame<'_> {
                 self.wither_skull_hit(lp, key, p, hit, atp)?;
             }
             (ProjectileKind::ShulkerBullet { .. }, Hit::Block { .. }) => {
-                self.server_play_sound("minecraft:entity.shulker_bullet.hit", atp, 1.0, 1.0);
+                // ShulkerBullet.onHitBlock sends particle spread to the client.
+                // Level.random is untouched; the sound has its own seed generator.
                 if let Some(ty) =
                     sunrise_level::particle_options::ParticleType::from_name("explosion")
                 {
-                    for _ in 0..2 {
-                        let r = lp.common.lv.world.random.get_mut();
-                        let at = [
-                            atp[0] + r.next_gaussian() * 0.2,
-                            atp[1] + r.next_gaussian() * 0.2,
-                            atp[2] + r.next_gaussian() * 0.2,
-                        ];
-                        self.server_particle_at(
-                            lp,
-                            sunrise_sim::lan::server_effects::ServerParticle::simple(ty),
-                            at,
-                            [0.0; 3],
-                        );
-                    }
+                    self.send_particles(lp, ty, atp, [0.2; 3], 0.0, 2);
+                }
+                if !self.entity_silent(lp, shot) {
+                    self.server_play_sound_on(
+                        mod_api::SoundSource::Hostile.index(),
+                        "minecraft:entity.shulker_bullet.hit",
+                        atp,
+                        1.0,
+                        1.0,
+                    );
                 }
                 self.projectile_hit_landed_event(lp, shot, p.owner, hit);
                 self.entity_event_by(

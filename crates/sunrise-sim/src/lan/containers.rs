@@ -421,34 +421,26 @@ impl Hub {
         );
     }
 
-    /// `ServerLevel.broadcastDamageEvent`: the clients around show the hurt
-    /// entity's flash and hear its hurt sound.
+    /// `ServerLevel.broadcastDamageEvent`: the victim's trackers and the victim receive its hit.
     pub fn damage_event(
         &self,
         level: HubLevelId,
         id: i32,
-        kind: &str,
-        cause: Option<i32>,
-        direct: Option<i32>,
-        at: [f64; 3],
-        players: &impl PlayerBodies,
+        source: crate::health::DamageEventSource<&str>,
     ) {
-        let Some(source_type) = self.sync.id("minecraft:damage_type", kind) else {
+        let Some(source_type) = self.sync.id("minecraft:damage_type", source.kind) else {
             return;
         };
-        self.broadcast_near(
+        self.send_to_tracking_and_self(
             level,
-            at,
-            128.0,
+            id,
             &C::DamageEvent(play::DamageEvent {
                 id,
                 source_type,
-                cause,
-                direct,
-                position: None,
+                cause: source.cause,
+                direct: source.direct,
+                position: source.position,
             }),
-            None,
-            players,
         );
     }
 

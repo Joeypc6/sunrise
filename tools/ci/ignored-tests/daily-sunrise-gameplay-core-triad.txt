@@ -8,6 +8,7 @@ sunrise-gameplay game::server_side::boat_leads::tests::aborted_transaction_rolls
 sunrise-gameplay game::server_side::boat_leads::tests::expiring_saved_boat_leash_stamps_boat_domain lib daily resources
 sunrise-gameplay game::server_side::boat_passengers::tests::a_retained_broken_cart_stays_removal_pending_after_destroying_clears lib daily resources
 sunrise-gameplay game::server_side::boats::tests::boat_stamp_in_a_host_frame_publishes_only_on_commit lib daily resources
+sunrise-gameplay game::server_side::boats::tests::a_fast_falling_boat_returns_to_the_water_surface lib daily resources
 sunrise-gameplay game::server_side::boats::tests::client_move_stamps_boat_on_ground_and_fall_distance_changes lib daily resources
 sunrise-gameplay game::server_side::creatures_server::borrowed_tick::turn_removal_tests::a_creaking_torn_down_by_its_heart_leaves_at_once lib daily resources
 sunrise-gameplay game::server_side::creatures_server::borrowed_tick::turn_removal_tests::a_ticking_mobs_own_mark_still_leaves_through_its_outcome lib daily resources
