@@ -8,11 +8,43 @@ use sunrise_core::{geometry::Vec3, random::RandomSource};
 
 /// The named entity in a damage source, retained when that entity is removed
 /// before the combat tracker is asked for the death message.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SourceName {
     pub entity: crate::health::DamageEntity,
     pub custom_name: Option<std::sync::Arc<crate::store::cold::CustomName>>,
     pub falling_block: Option<sunrise_world::registry::BlockStateId>,
+    /// A display name read while a source that explodes before discard still has its team.
+    pub display_name: Option<std::sync::Arc<crate::text::Text>>,
+}
+
+impl SourceName {
+    pub fn capture(
+        base: &crate::store::base::EntityBase,
+        custom_name: Option<std::sync::Arc<crate::store::cold::CustomName>>,
+    ) -> Self {
+        Self {
+            entity: crate::health::DamageEntity::from(base),
+            custom_name,
+            falling_block: None,
+            display_name: None,
+        }
+    }
+
+    pub fn capture_in(
+        store: crate::store::entity_store::StoreView<'_, crate::store::occupant::ServerOccupant>,
+        key: crate::store::key::EntityKey,
+    ) -> Option<Self> {
+        let base = store.base(key)?;
+        let name = store
+            .cold(key)
+            .and_then(|cold| cold.custom_name_arc())
+            .cloned()
+            .or_else(|| {
+                let tag = store.raw(key)?.get("CustomName")?;
+                Some(std::sync::Arc::new(tag.clone()))
+            });
+        Some(Self::capture(base, name))
+    }
 }
 
 /// `CombatEntry`: one hit, with where the mob was falling from when it landed.

@@ -445,20 +445,8 @@ impl ServerGame<'_> {
             let silent = self.entity_silent(lp, id);
             let (owner, guest) = self.tnt_owner(lp, id, owner, guest);
             let in_water = self.bounds_in_water(lp, bounds);
-            let removed = lp
-                .common
-                .lv
-                .store
-                .base(key)
-                .map(sunrise_sim::health::DamageEntity::from);
-            let removed_name = lp
-                .common
-                .lv
-                .store
-                .view()
-                .cold(key)
-                .and_then(|cold| cold.custom_name_arc())
-                .cloned();
+            let removed =
+                sunrise_sim::mobs::combat::SourceName::capture_in(lp.common.lv.store.view(), key);
             if self.take_removed_tnt(lp, id).is_none() {
                 return Ok(());
             }
@@ -477,27 +465,23 @@ impl ServerGame<'_> {
             lp.pl.combat.0.explosion_in_water = in_water;
             lp.pl.combat.0.explosion_direct = Some((id, "minecraft:tnt"));
             self.set_blast_owner(lp, owner, guest);
-            let mut attack = lp.pl.combat.0.attack().clone();
-            attack.removed_direct_name = removed_name.map(|name| (id as i32, name));
-            let result = self.with_attack(lp, attack, |g, lp| {
-                g.with_hive_emptying_blast(lp, |g, lp| {
-                    g.server_explode_from(
-                        lp,
-                        center,
-                        power,
-                        interaction,
-                        false,
-                        super::explosion::ExplosionSource::default()
-                            .with_removed(removed)
-                            .with_silence(silent)
-                            .with_portal_proof(used_portal)
-                            .with_entity(
-                                id,
-                                "minecraft:tnt",
-                                sunrise_sim::health::DirectEntity::Other,
-                            ),
-                    )
-                })
+            let result = self.with_hive_emptying_blast(lp, |g, lp| {
+                g.server_explode_from(
+                    lp,
+                    center,
+                    power,
+                    interaction,
+                    false,
+                    super::explosion::ExplosionSource::default()
+                        .with_removed(removed)
+                        .with_silence(silent)
+                        .with_portal_proof(used_portal)
+                        .with_entity(
+                            id,
+                            "minecraft:tnt",
+                            sunrise_sim::health::DirectEntity::Other,
+                        ),
+                )
             });
             lp.pl.combat.0.blast_owner = None;
             lp.pl.combat.0.blast_owner_player = false;

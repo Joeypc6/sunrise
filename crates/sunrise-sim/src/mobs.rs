@@ -1571,9 +1571,8 @@ pub enum MobEvent {
     /// the blast, so its victims' loot cannot look it up, nor the death
     /// message its name (`name`, `getDisplayName`).
     ExplosionSource {
-        entity: crate::health::DamageEntity,
+        source: combat::SourceName,
         charged: bool,
-        name: crate::text::Text,
         /// `Entity.isInWater` of the source: `BlockAttached.ignoreExplosion`.
         in_water: bool,
         /// Its entity type: a player the blast kills is still credited to it

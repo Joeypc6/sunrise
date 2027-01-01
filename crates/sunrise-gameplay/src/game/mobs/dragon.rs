@@ -1590,12 +1590,8 @@ impl crate::game::ServerGame<'_> {
         let Some(c) = lp.common.lv.bodies.crystals.get(key).cloned() else {
             return;
         };
-        let removed = lp
-            .common
-            .lv
-            .store
-            .base(key)
-            .map(sunrise_sim::health::DamageEntity::from);
+        let removed =
+            sunrise_sim::mobs::combat::SourceName::capture_in(lp.common.lv.store.view(), key);
         self.score_destroyed_vehicle_once(lp, c.id);
         self.discard_crystal(lp, key);
         crate::game::record_departure!(
@@ -4892,12 +4888,10 @@ impl crate::game::ServerGame<'_> {
                 .find(|(_, c)| c.position.distance_squared(p) < 0.01)
                 .map(|(key, c)| (key, c.clone()));
             if let Some((key, c)) = found {
-                let removed = lp
-                    .common
-                    .lv
-                    .store
-                    .base(key)
-                    .map(sunrise_sim::health::DamageEntity::from);
+                let removed = sunrise_sim::mobs::combat::SourceName::capture_in(
+                    lp.common.lv.store.view(),
+                    key,
+                );
                 self.discard_crystal(lp, key);
                 crate::game::record_departure!(
                     lp.common.lv.dim(),
