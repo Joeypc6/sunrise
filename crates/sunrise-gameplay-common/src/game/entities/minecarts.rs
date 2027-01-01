@@ -18,10 +18,7 @@ pub use sunrise_core::{
 #[allow(unused_imports)]
 pub(in crate::game) use sunrise_gameplay_common::minecart_cells::CartCells;
 use sunrise_gameplay_common::minecart_seat::*;
-use sunrise_items::{
-    blocks::Fluid,
-    items::{ItemStack, Items},
-};
+use sunrise_items::items::{ItemStack, Items};
 use sunrise_level::containers::BlockEntity;
 use sunrise_mod_package::content::MinecartPlacement;
 use sunrise_sim::minecart_types::{MinecartType, minecart_type, minecart_types};
@@ -421,12 +418,6 @@ pub fn offered_pickup(pushable: bool, species: Species, alive: bool) -> bool {
 /// already rides something) neither moves nor slows the cart.
 pub fn takes_push_from_cart(species: Species) -> bool {
     species != Species::Shulker
-}
-
-/// `Entity.canRide` for a cart: the boarding cooldown, and a warden or the
-/// wither never rides (`canRide` false).
-pub fn can_ride_cart(species: Species, boarding_cooldown: i32) -> bool {
-    boarding_cooldown <= 0 && !matches!(species, Species::Warden | Species::Wither)
 }
 
 /// `Entity.positionRider` on an `AbstractMinecart` at `at`, facing `yaw`: the cart's passenger
@@ -1306,55 +1297,6 @@ pub trait MinecartRailGameExt<'g>: crate::game::SideGame<'g> {
     }
 }
 impl<'g, G: crate::game::SideGame<'g>> MinecartRailGameExt<'g> for G {}
-
-pub trait CartDismountGameExt<'g>: crate::game::SideGame<'g> {
-    /// Where the cart `key` lets a player off.
-    fn cart_player_dismount_target(
-        &self,
-        lp: &crate::game::Turn<Self::TurnSide>,
-        key: EntityKey,
-    ) -> Vec3 {
-        let position = lp
-            .common
-            .lv
-            .store
-            .base(key)
-            .map_or(Vec3::ZERO, |b| b.position());
-        let Some(c) = lp.common.lv.bodies.carts.get(key) else {
-            return position;
-        };
-        let (bx, by, bz) = (
-            position.x.floor() as i32,
-            position.y.floor() as i32,
-            position.z.floor() as i32,
-        );
-        let mut target = None;
-        let face = cart_motion_face(c.yaw, c.flipped, self.minecart_improvements());
-        'search: for dy in [0, 1, -1] {
-            for (dx, dz) in dismount_offsets(face) {
-                let (x, y, z) = (bx + dx, by + dy, bz + dz);
-                let below = self.res.facts().get(lp.common.lv.world.block(x, y - 1, z));
-                let here = self.res.facts().get(lp.common.lv.world.block(x, y, z));
-                let head = self.res.facts().get(lp.common.lv.world.block(x, y + 1, z));
-                if (below.full_collision || below.legacy_solid)
-                    && !here.full_collision
-                    && !head.full_collision
-                    && here.fluid == Fluid::None
-                {
-                    target = Some(Vec3::new(
-                        f64::from(x) + 0.5,
-                        f64::from(y),
-                        f64::from(z) + 0.5,
-                    ));
-                    break 'search;
-                }
-            }
-        }
-        let top = c.bounds_at(position).max_position().y;
-        target.unwrap_or(Vec3::new(position.x, top, position.z))
-    }
-}
-impl<'g, G: crate::game::SideGame<'g>> CartDismountGameExt<'g> for G {}
 
 #[cfg(test)]
 #[test]

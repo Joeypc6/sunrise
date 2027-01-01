@@ -597,9 +597,7 @@ impl crate::game::ServerGame<'_> {
         key: EntityKey,
         _id: u32,
     ) {
-        let mut edit = self.edit_server(lp);
-        edit.remove(key, RemovalReason::Discarded);
-        drop(edit);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         lp.common.lv.bodies.tridents.remove(key);
         crate::game::record_departure!(
             lp.common.lv.dim(),

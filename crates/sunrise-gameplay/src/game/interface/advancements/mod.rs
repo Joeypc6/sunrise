@@ -2727,32 +2727,34 @@ impl crate::game::ServerGame<'_> {
                 && adv::conditions(&c["player"], &pctx, w)
         });
     }
-    /// `Entity.startRiding`'s `sendEventAndTriggers`: `START_RIDING_TRIGGER`
-    /// for every `ServerPlayer` in `entityToRide.getIndirectPassengersStream()`.
+    /// `START_RIDING_TRIGGER` for the players queued by a ride; another player's waits while a guest's action holds the hub.
     pub(in crate::game::server_side) fn trigger_started_riding(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        vehicle: u32,
     ) {
-        let lv = &lp.common.lv;
-        let riders = mod_api::EntityId::new(vehicle)
-            .and_then(|id| lv.store.by_id(id))
-            .map(|root| lv.store.riding().all_passengers_preorder(root))
-            .unwrap_or_default();
-        let aboard: Vec<u32> = std::iter::once(vehicle)
-            .chain(
-                riders
-                    .into_iter()
-                    .filter_map(|o| self.entity_wire_id(lp, o)),
-            )
-            .collect();
-        self.for_each_player(lp, |g, lp| {
-            if g.server_acting_vehicle_id(lp)
-                .is_some_and(|v| aboard.contains(&v))
-            {
-                g.trigger_player(lp, "minecraft:started_riding");
+        use crate::game::server_side::{
+            ServerAtRef,
+            actors::{ActorRef, Actors as _},
+            respawn_scope::ActorLock,
+        };
+        let actor = self.server.players.actor().unwrap_or(PlayerKey::CONSOLE);
+        let hub_free = self.server.lan.is_some() && self.server.players.actor_conn().is_none();
+        for rider in std::mem::take(&mut self.server.started_riding) {
+            if rider.key == actor {
+                self.trigger_player(lp, "minecraft:started_riding");
+            } else if hub_free {
+                let there = (ServerAtRef { g: self, lp }).resolve_exact(ActorRef::Player(rider));
+                if let (Ok(_), Some(body)) = (there, self.record_body(rider.key)) {
+                    let lock = ActorLock {
+                        key: rider.key,
+                        body,
+                    };
+                    self.trigger_player_of(lp, Some(lock), "minecraft:started_riding");
+                }
+            } else {
+                self.server.started_riding.push(rider);
             }
-        });
+        }
     }
     /// `trigger_player` for the exact body `lock` captured: the installed actor in place, a parked guest in its own turn, a suspended one by a deferred award keyed to that same body, and no one once the record's body or level is another; `None` is the actor.
     pub(in crate::game) fn trigger_player_of(

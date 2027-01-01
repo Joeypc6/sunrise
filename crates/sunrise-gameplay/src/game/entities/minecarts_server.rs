@@ -17,7 +17,6 @@ use sunrise_gameplay_common::game::minecarts::CartType;
 use sunrise_gameplay_common::game::minecarts::Minecart;
 use sunrise_gameplay_common::game::minecarts::Rail;
 use sunrise_gameplay_common::game::minecarts::Shape;
-use sunrise_gameplay_common::game::minecarts::can_ride_cart;
 use sunrise_gameplay_common::game::minecarts::cart_key;
 use sunrise_gameplay_common::game::minecarts::cart_push_from;
 use sunrise_gameplay_common::game::minecarts::container_keep;
@@ -626,8 +625,13 @@ impl crate::game::ServerGame<'_> {
                     let _ = self.stop_acting_riding(lp, false);
                 }
                 for (_, rider, player) in self.seated_passengers(lp, id) {
-                    if !player && live_key_of_wire(lp, rider).is_some() {
+                    if player || live_key_of_wire(lp, rider).is_none() {
+                        continue;
+                    }
+                    if self.mob_key_by_id(lp, rider).is_some() {
                         self.dismount_mob_from_cart(lp, rider, id, c);
+                    } else {
+                        self.dismount_entity(lp, rider, id, super::boarding::RideExit::Cart(c));
                     }
                 }
                 if c.hurt_time == 0 {
@@ -1761,7 +1765,6 @@ impl crate::game::ServerGame<'_> {
             let (mob_id, other) = (mob_base.id, mob_base.position());
             let species = m.species();
             let player = &*m.kind.id == "minecraft:player";
-            let cooldown = m.extra.boarding_cooldown;
             let passenger = lp
                 .common
                 .lv
@@ -1773,8 +1776,7 @@ impl crate::game::ServerGame<'_> {
                 if meet == MobMeet::Push {
                     continue;
                 }
-                if can_ride_cart(species, cooldown)
-                    && let Some(cart_eid) = lp.common.lv.store.base(key).map(|b| b.id)
+                if let Some(cart_eid) = lp.common.lv.store.base(key).map(|b| b.id)
                     && self
                         .start_riding_actor(
                             lp,

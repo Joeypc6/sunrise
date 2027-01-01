@@ -308,7 +308,7 @@ impl ServerGame<'_> {
             );
             // Discard clears the scoreboard before the explosion rolls its victims' loot.
             game.score_destroyed_vehicle_once(lp, id);
-            game.edit_server(lp).remove(key, RemovalReason::Discarded);
+            game.set_removed(lp, key, RemovalReason::Discarded);
             let tnt = lp.common.lv.bodies.tnts.remove(key)?;
             game.native_entity_left(lp, id);
             Some(tnt)

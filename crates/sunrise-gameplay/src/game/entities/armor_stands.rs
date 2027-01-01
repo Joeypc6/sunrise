@@ -1560,7 +1560,7 @@ impl crate::game::ServerGame<'_> {
             effects,
             |game, lp| {
                 if lp.common.lv.bodies.armor_stands.contains(key) {
-                    game.edit_server(lp).remove(key, RemovalReason::Killed);
+                    game.set_removed(lp, key, RemovalReason::Killed);
                     lp.common.lv.bodies.remove(Family::ArmorStand, key);
                     crate::game::record_departure!(lp.common.lv.dim(), id, TYPE_ID, None);
                 }

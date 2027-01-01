@@ -1095,7 +1095,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(kind) = sp.rider
                 && let Some(rider) = self.spawn_raider(lp, kind, pos, raid_id, wave, false, odds)
             {
-                self.mount_mob(lp, rider, id);
+                self.mount_with_cause(lp, rider, id, super::ride_transitions::RideCause::Spawn);
             }
         }
         self.native_raid_spawn_wave(lp, raid_id, pos, wave, spawns.len());

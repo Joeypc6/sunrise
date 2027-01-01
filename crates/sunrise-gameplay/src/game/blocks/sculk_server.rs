@@ -110,11 +110,6 @@ fn mob_has_rider(lp: &crate::game::server_side::ServerTurn, id: u32) -> bool {
     })
 }
 
-/// The wire id of an entity occupant of this level.
-fn occupant_id(lp: &crate::game::server_side::ServerTurn, at: ServerOccupant) -> Option<u32> {
-    Some(lp.common.lv.store.base(at.entity_key()?)?.id.get())
-}
-
 /// The wardens and allays of this level, the mobs that hear game events, in store order.
 fn listener_keys(lp: &crate::game::server_side::ServerTurn, out: &mut Vec<EntityKey>) {
     let view = lp.common.lv.store.view();
@@ -236,8 +231,6 @@ pub struct SculkLevelState {
     pub known_revision: Option<u64>,
     /// Items that have fallen since last touching the ground or water.
     pub(in crate::game) falling_items: FxHashSet<u32>, // LOOKUP
-    /// The vehicle each rider had last tick and where it stood.
-    pub(in crate::game) mounts: FxHashMap<Who, (u32, [f64; 3])>, // LOOKUP
     pub damaged: FxHashMap<u32, i64>, // LOOKUP
     pub(in crate::game) ticks: u32,
     /// Which sections may hold a redstone ore, for the tick and block revisions it was read at.
@@ -300,7 +293,6 @@ pub(in crate::game) struct MobSculkSnapshot {
     in_water: bool,
     species: Species,
     damaged: Option<i64>,
-    vehicle: Option<u32>,
     age: u32,
     resting: bool,
 }
@@ -961,10 +953,6 @@ impl crate::game::ServerGame<'_> {
                 in_water: base.flags.contains(BaseFlags::IN_WATER),
                 species: m.species(),
                 damaged: m.last_damage.map(|hit| hit.tick),
-                vehicle: view
-                    .riding()
-                    .vehicle_of(ServerOccupant::Entity(key))
-                    .and_then(|vehicle| occupant_id(lp, vehicle)),
                 age: base.tick_count,
                 resting: m.species() == Species::Bat && sunrise_sim::mobs::bat::resting(m),
             });
@@ -981,7 +969,6 @@ impl crate::game::ServerGame<'_> {
                         in_water,
                         species,
                         damaged,
-                        vehicle,
                         age,
                         resting,
                     } = *entry;
@@ -991,11 +978,6 @@ impl crate::game::ServerGame<'_> {
                     if on_ground && ticked {
                         game.step_on_redstone_ore(lp, at, false);
                     }
-                    // A mob first seen already riding raised its event when it spawned.
-                    let seen = mob_key(lp, id)
-                        .and_then(|key| lp.common.lv.bodies.mobs.get(key))
-                        .is_some_and(|m| m.movement_emission.is_some());
-                    game.mount_events(lp, Who::Mob(id), vehicle, seen);
                     let emits = !matches!(species, Species::Shulker);
                     if emits && !ticked {
                         // Track non-ticking mob placement without emitting walk steps.
@@ -1049,7 +1031,7 @@ impl crate::game::ServerGame<'_> {
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
         }
-        if !lp.lv.sculk.damaged.is_empty() || !lp.lv.sculk.mounts.is_empty() {
+        if !lp.lv.sculk.damaged.is_empty() {
             let mut alive = std::mem::take(&mut self.server.sculk.present_scratch);
             alive.clear();
             let view = lp.common.lv.store.view();
@@ -1060,11 +1042,6 @@ impl crate::game::ServerGame<'_> {
             );
             // ORDER-FREE: drops the entries of gone mobs, each decided alone.
             lp.lv.sculk.damaged.retain(|id, _| alive.contains(id));
-            // ORDER-FREE: drops the entries of gone mobs, each decided alone.
-            lp.lv.sculk.mounts.retain(|who, _| match who {
-                Who::Player => false,
-                Who::Mob(id) => alive.contains(id),
-            });
             alive.clear();
             self.server.sculk.present_scratch = alive;
         }
@@ -1088,8 +1065,6 @@ impl crate::game::ServerGame<'_> {
             if on_ground && !self.common.spectator(&lp.common) {
                 self.step_on_redstone_ore(lp, at, crouch);
             }
-            let vehicle = self.server_acting_vehicle_id(lp);
-            self.mount_events(lp, Who::Player, vehicle, true);
             let in_water = self.in_water_at(lp, at);
             self.entity_motion_events(
                 lp,
@@ -3156,63 +3131,6 @@ impl crate::game::ServerGame<'_> {
         }))
     }
 
-    /// Where the vehicle `id` stands: a mob, boat, minecart or cushion.
-    pub(in crate::game::server_side) fn vehicle_position(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        id: u32,
-    ) -> Option<[f64; 3]> {
-        let p = lp.common.lv.store.base(entity_key(lp, id)?)?.position();
-        Some([p.x, p.y, p.z])
-    }
-    /// `Entity.startRiding` and `removeVehicle`: `entity_mount` at the new
-    /// vehicle and `entity_dismount` at the old one, derived from the vehicle
-    /// the rider has now and the one it had last tick. `announce` is false
-    /// for a rider first seen riding.
-    pub(in crate::game) fn mount_events(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        who: Who,
-        vehicle: Option<u32>,
-        announce: bool,
-    ) {
-        let last = match who {
-            Who::Player => lp.pl.sculk_mount,
-            Who::Mob(_) => lp.lv.sculk.mounts.get(&who).copied(),
-        };
-        // Riding nothing, as last tick: nothing to tell or keep.
-        if vehicle.is_none() && last.is_none() {
-            return;
-        }
-        let now = vehicle.and_then(|id| self.vehicle_position(lp, id));
-        if last.map(|l| l.0) != vehicle {
-            if let Some((_, at)) = last {
-                let ctx = self.who_context(lp, Some(who), None);
-                self.post_game_event(lp, "minecraft:entity_dismount", at, ctx);
-            }
-            if let (true, Some(at)) = (announce, now) {
-                let ctx = self.who_context(lp, Some(who), None);
-                self.post_game_event(lp, "minecraft:entity_mount", at, ctx);
-            }
-        }
-        // A vehicle that is gone keeps the spot it was last seen at.
-        let kept = last.filter(|l| Some(l.0) == vehicle).map(|l| l.1);
-        let entry = match (vehicle, now.or(kept)) {
-            (Some(id), Some(at)) => Some((id, at)),
-            _ => None,
-        };
-        match who {
-            Who::Player => lp.pl.sculk_mount = entry,
-            Who::Mob(_) => match entry {
-                Some(entry) => {
-                    lp.lv.sculk.mounts.insert(who, entry);
-                }
-                None => {
-                    lp.lv.sculk.mounts.remove(&who);
-                }
-            },
-        }
-    }
     pub(in crate::game) fn in_water_at(
         &self,
         lp: &crate::game::server_side::ServerTurn,

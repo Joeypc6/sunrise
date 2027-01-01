@@ -25,7 +25,7 @@ use sunrise_sim::{
 };
 
 /// `Entity.boardingCooldown` once a mob leaves its boat.
-pub const BOARDING_COOLDOWN: i32 = 60;
+pub const BOARDING_COOLDOWN: u8 = 60;
 
 /// What a stretch of vehicle ticks knows about the mobs, so a cart reads only the mobs near it.
 #[derive(Default)]
@@ -60,11 +60,6 @@ pub(in crate::game::server_side) fn mob_may_meet_cart_in(
     }
     near.iter()
         .any(|&k| reach.may_meet(base, cart_bounds[k as usize]))
-}
-
-/// `Entity.canRide`: `Warden` and `WitherBoss` return false, so no vehicle takes them aboard.
-pub(in crate::game::server_side) fn species_can_ride(species: Species) -> bool {
-    !matches!(species, Species::Warden | Species::Wither)
 }
 
 /// `Entity.isVehicle` for a mob: an equine rider or a seated passenger.
@@ -544,8 +539,7 @@ impl crate::game::ServerGame<'_> {
                 if boards {
                     // A cooldown, a submerged boat or a mod's mount veto refuses quietly (no push).
                     let mob_wire = mbase.id.get();
-                    let ready = m.extra.boarding_cooldown <= 0 && species_can_ride(m.species());
-                    if room && ready {
+                    if room {
                         let rider = self.mint_wire_actor(lp, mob_wire);
                         let vehicle = self.mint_wire_actor(lp, id);
                         if let (Some(rider), Some(vehicle)) = (rider, vehicle)
@@ -564,7 +558,6 @@ impl crate::game::ServerGame<'_> {
                                 m.ai.nav.stop();
                             }
                             count = self.seated_passenger_count(lp, id);
-                            self.seat_mob(lp, mob_wire);
                             // Mob.startRiding drops its lead.
                             self.break_leash(lp, mob_wire, true, false);
                             self.vehicle_picked_up();
@@ -778,27 +771,16 @@ impl crate::game::ServerGame<'_> {
         let Some((id, _, _, _, _)) = boat_facts(lp, key) else {
             return;
         };
-        let riders: Vec<EntityKey> = self.boat_mobs_seated(lp, key);
-        for rider in riders {
-            let Some((m, rbase, _)) = live_mob(lp, rider) else {
-                continue;
-            };
-            let wire = rbase.id.get();
-            let at = self.boat_mob_dismount_target(lp, key, m, rbase.yaw);
-            let Some(actor) = self.mint_wire_actor(lp, wire) else {
+        for rider in self.boat_mobs_seated(lp, key) {
+            let Some(wire) = live_mob(lp, rider).map(|(_, base, _)| base.id.get()) else {
                 continue;
             };
             // The ride transition asks a mod's mount hook and keeps the mob seated on a veto.
-            if !matches!(self.stop_riding_actor(lp, actor, false), Ok(true)) {
-                continue;
+            if let Some(actor) = self.mint_wire_actor(lp, wire) {
+                let _ = self.stop_riding_actor(lp, actor, false);
             }
-            if let Some(m) = lp.common.lv.bodies.mobs.get_mut(rider) {
-                m.extra.boarding_cooldown = BOARDING_COOLDOWN;
-            }
-            self.place_riders(lp, &[(ServerOccupant::Entity(rider), at)]);
-            self.snap_mob_passengers(lp, wire);
         }
-        self.dismount_general_passengers(lp, id);
+        self.dismount_entity_passengers(lp, id);
     }
     /// The mobs seated in boat `key`, seat order, removed or dying ones included.
     fn boat_mobs_seated(
@@ -834,13 +816,6 @@ mod tests {
         assert!((v.x - f64::from(0.05_f32)).abs() < 1e-12 && v.z == 0.0);
         // Almost on the same spot: no push.
         assert!(push_impulse(Vec3::ZERO, Vec3::new(0.005, 0.0, 0.0)).is_none());
-    }
-
-    #[test]
-    fn warden_and_wither_never_board() {
-        assert!(!species_can_ride(Species::Warden));
-        assert!(!species_can_ride(Species::Wither));
-        assert!(species_can_ride(Species::Cow));
     }
 
     #[test]

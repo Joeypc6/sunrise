@@ -1949,6 +1949,10 @@ mod refused_open_tests;
 #[path = "tests/player_entity_tick_tests.rs"]
 pub(in crate::game) mod player_entity_tick_tests;
 
+#[cfg(test)]
+#[path = "tests/consume_tick_order_tests.rs"]
+mod consume_tick_order_tests;
+
 #[cfg(any(test, feature = "test-support"))]
 #[path = "tests/stop_menu.rs"]
 pub mod stop_menu;

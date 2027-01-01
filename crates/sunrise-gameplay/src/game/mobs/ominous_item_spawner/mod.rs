@@ -156,10 +156,11 @@ impl ServerGame<'_> {
     ) -> Option<EntityKey> {
         let base = spawner_base(entity, Vec3::new(at[0], at[1], at[2]))?;
         let key = self.spawn_ominous_spawner_with_base(lp, base, cold, body)?;
+        self.native_joins_flush(lp, false, 0);
         self.lan_add_joined(lp, key);
         Some(key)
     }
-    /// `spawn_ominous_spawner` with the common fields and the unknown saved keys a loaded spawner carried.
+    /// `spawn_ominous_spawner` with the common fields and the unknown saved keys a loaded spawner carried; the load pass tells its join.
     fn spawn_ominous_spawner_with_base(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -176,7 +177,6 @@ impl ServerGame<'_> {
         edit.commit()?;
         lp.common.lv.bodies.ominous_spawners.insert(key, body);
         self.sync_family_slots(lp, key);
-        self.native_joins_flush(lp, false, 0);
         Some(key)
     }
     /// `OminousItemSpawner.setItem`: writes the spawner `key`'s item into its synced slot.
@@ -212,7 +212,7 @@ impl ServerGame<'_> {
             "minecraft:ominous_item_spawner",
             Some("discarded")
         );
-        self.edit_server(lp).remove(key, RemovalReason::Discarded);
+        self.set_removed(lp, key, RemovalReason::Discarded);
         lp.common.lv.bodies.ominous_spawners.remove(key);
         self.forget_finished_spawner(lp, id);
         self.native_entity_left(lp, id);

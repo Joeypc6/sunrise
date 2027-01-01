@@ -373,9 +373,9 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let _id = base.id.wire() as u32;
-        let mut edit = self.edit_server(lp);
-        let removed = edit.remove(key, RemovalReason::Discarded).is_some();
-        drop(edit);
+        let removed = self
+            .set_removed(lp, key, RemovalReason::Discarded)
+            .is_some();
         lp.common.lv.bodies.hooks.remove(key);
         // Whatever took it out first has told its leave.
         if !removed {

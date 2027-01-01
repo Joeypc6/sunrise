@@ -75,6 +75,7 @@ trait MobPortal {
         base: &EntityBase,
         lp: &crate::game::server_side::ServerTurn,
         game: &crate::game::ServerGame<'_>,
+        _passenger: bool,
     ) -> bool;
 }
 
@@ -105,6 +106,7 @@ impl MobPortal for sunrise_sim::mobs::MobRead<'_> {
         _base: &EntityBase,
         lp: &crate::game::server_side::ServerTurn,
         game: &crate::game::ServerGame<'_>,
+        _passenger: bool,
     ) -> bool {
         game.mob_portal_eligible(lp, *self)
     }
@@ -1567,14 +1569,7 @@ impl crate::game::ServerGame<'_> {
         }
         let allowed = {
             let (game, turn): (&Self, &crate::game::server_side::ServerTurn) = (&*self, &*lp);
-            sweeps
-                && server_entity!(
-                    &turn.common.lv.bodies,
-                    &turn.common.lv.store,
-                    family,
-                    key,
-                    |e| e.can_use_portal(base, turn, game)
-                ) == Some(true)
+            sweeps && game.can_use_portal(turn, key, base)
         };
         let delay = self.dimension_changing_delay(lp, id);
         let Some(state) = lp.lv.portal_states.entities.get_mut(&id) else {
@@ -1854,34 +1849,34 @@ impl crate::game::ServerGame<'_> {
             self.set_portal_cooldown(lp, id);
         }
     }
-    /// `Entity.canUsePortal(false)` for a primed TNT: it rides nothing and carries no mob.
-    pub(in crate::game::server_side) fn tnt_can_use_portal(
+    /// `Entity.canUsePortal(false)` of the live entity `key`: nobody's passenger unless its class overrides that, and carrying no player this side cannot move.
+    pub(in crate::game::server_side) fn can_use_portal(
         &self,
         lp: &crate::game::server_side::ServerTurn,
-        id: u32,
+        key: EntityKey,
+        base: &EntityBase,
     ) -> bool {
-        entity_key_here(lp, id).is_some_and(|key| {
-            lp.common
-                .lv
-                .store
-                .riding()
-                .passengers_of(ServerOccupant::Entity(key))
-                .is_empty()
-        }) && !is_passenger(lp, id)
-    }
-    /// `canUsePortal(false)` of a boat or minecart: it is nobody's passenger;
-    /// the mobs riding it, and on a server the players, cross with it.
-    pub(in crate::game::server_side) fn vehicle_can_use_portal(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
-        id: u32,
-    ) -> bool {
-        // The window's player is moved by its own trip, not by the vehicle's.
-        if self.server_acting_vehicle_id(lp) == Some(id) || is_passenger(lp, id) {
+        let Some(family) = family_of(base) else {
             return false;
+        };
+        let (at, riding) = (ServerOccupant::Entity(key), lp.common.lv.store.riding());
+        if riding.has_passengers(at) {
+            let id = base.id.get();
+            // The window's player is moved by its own trip, not by the vehicle's.
+            if self.server_acting_vehicle_id(lp) == Some(id)
+                || (self.ridden_by_guest(lp, id) && !self.common.carries_riders())
+            {
+                return false;
+            }
         }
-        // Mob riders always go along; server players only on a server.
-        !self.ridden_by_guest(lp, id) || self.common.carries_riders()
+        let passenger = riding.is_passenger(at);
+        server_entity!(
+            &lp.common.lv.bodies,
+            &lp.common.lv.store,
+            family,
+            key,
+            |e| e.can_use_portal(base, lp, self, passenger)
+        ) == Some(true)
     }
     /// The vehicles that went through a portal in `dim` with server players
     /// on them.
@@ -2006,13 +2001,16 @@ impl crate::game::ServerGame<'_> {
         {
             return None;
         }
+        if !self.can_use_portal(lp, key, base) {
+            return None;
+        }
         let (from, size, crosses_levels) = server_entity!(
             &lp.common.lv.bodies,
             &lp.common.lv.store,
             family,
             key,
             |e| {
-                (e.sweeps_portals() && e.portal_sweeps(base) && e.can_use_portal(base, lp, self))
+                (e.sweeps_portals() && e.portal_sweeps(base))
                     .then(|| (e.portal_from(), e.portal_size(), e.crosses_levels()))
             }
         )??;

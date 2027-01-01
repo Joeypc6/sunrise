@@ -820,9 +820,6 @@ pub struct Extra {
     /// its `yBodyRotO` and `yBodyRot`: a rider of a living vehicle is drawn
     /// from that body (`LivingEntityRenderer.solveBodyRot`), not its own.
     pub vehicle_body: Option<(u32, f32, f32)>,
-    /// `Entity.boardingCooldown`: ticks after leaving a boat before a boat
-    /// can pick this mob up again.
-    pub boarding_cooldown: i32,
     /// A chicken carrying a zombie (`IsChickenJockey`).
     pub jockey: bool,
     /// A skeleton horse waiting to spring its trap, and how long it has waited.

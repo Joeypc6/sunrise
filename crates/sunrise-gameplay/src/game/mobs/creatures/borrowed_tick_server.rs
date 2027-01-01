@@ -1702,7 +1702,7 @@ impl crate::game::ServerGame<'_> {
         reason: sunrise_sim::store::base::RemovalReason,
     ) {
         let id = lp.common.lv.store.base(key).map(|b| b.id.get());
-        let _ = self.edit_server(lp).remove(key, reason);
+        self.set_removed(lp, key, reason);
         let mobs = &lp.common.lv.bodies.mobs;
         let before = (mobs.order_epoch(), mobs.len());
         let removed = lp

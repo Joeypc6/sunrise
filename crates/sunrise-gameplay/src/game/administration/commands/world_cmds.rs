@@ -2,6 +2,8 @@
 //! `/particle`, `/attribute`, `/ride` and `/spreadplayers`.
 use super::{Arg, Context, R, Target, err, wrap_degrees};
 use crate::game::living_attributes::AttributeWrite;
+use crate::game::mounts::Rider;
+use crate::game::server_side::boarding::RideExit;
 use crate::game::server_side::native_mob_refs::mob_row;
 use sunrise_core::geometry::trig;
 use sunrise_core::random::RandomSource;
@@ -1083,12 +1085,13 @@ impl crate::game::ServerGame<'_> {
                     match target {
                         Target::Player => g.stop_riding(lp),
                         Target::Mob(rider) => g.dismount_mob(lp, rider),
-                        Target::Bolt(rider) => {
-                            if let Some(actor) = g.mint_wire_actor(lp, rider) {
-                                let _ = g.stop_riding_actor(lp, actor, true);
+                        _ => {
+                            if let (Some(rider), Some(vehicle)) =
+                                (target.entity_id(), vehicle.entity_id())
+                            {
+                                g.dismount_entity(lp, rider, vehicle, RideExit::Vehicle);
                             }
                         }
-                        _ => {}
                     }
                     Some(vehicle_name)
                 })
@@ -1286,54 +1289,16 @@ impl crate::game::ServerGame<'_> {
         let Some(actor) = self.mint_wire_actor(lp, rider) else {
             return;
         };
+        let exit = match (removed_y, cart) {
+            (Some(y), _) => RideExit::Removed(y),
+            (None, Some((_, cart))) => RideExit::Cart(cart),
+            (None, None) => RideExit::Vehicle,
+        };
         // The dismount veto already ran through `native_mob_may_ride` or the notice that called here.
-        if !matches!(self.stop_riding_actor(lp, actor, true), Ok(true)) {
-            return;
-        }
-        // LivingEntity.dismountVehicle leaves a removed rider at its own position.
-        if removing_rider {
-            if let Some(mob) = self.mob_object_mut(lp, rider) {
-                mob.extra.passenger = false;
-            }
-            return;
-        }
-        let at = if let Some(y) = removed_y {
-            mob_row(lp, rider).map(|(mob, base)| {
-                self.common.removed_vehicle_dismount_point(
-                    &lp.common,
-                    base.position(),
-                    f64::from(mob.width()),
-                    f64::from(mob.height()),
-                    y,
-                )
-            })
-        } else {
-            match cart.filter(|(id, _)| *id == v) {
-                Some((_, cart)) => super::entity_key_of(&lp.common.lv.store, v)
-                    .and_then(|key| lp.common.lv.store.base(key))
-                    .zip(mob_row(lp, rider))
-                    .and_then(|(cart_base, (rider, _))| {
-                        self.cart_dismount_point_from(lp, (cart, cart_base), rider)
-                    }),
-                None => self.mob_dismount_point(lp, v, rider),
-            }
-        };
-        let key = rider_key;
-        let Some(mut base) = lp.common.lv.store.base(key).copied() else {
-            return;
-        };
-        let at = at.unwrap_or(base.position());
-        let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) else {
-            return;
-        };
-        m.extra.passenger = false;
-        m.extra.boarding_cooldown = super::super::boat_passengers::BOARDING_COOLDOWN;
-        sunrise_sim::mobs::living::teleports::snap_to(m, &mut base, at);
-        self.commit_base(lp, key, &base);
-        self.snap_mob_passengers(lp, rider);
+        let _ = self.stop_riding_to(lp, actor, true, exit);
     }
     /// Where `dismount_mob` sets object `rider` down off the vehicle `v`: None when
-    /// `v` is no boat, cart or mob.
+    /// `v` seats nothing.
     pub(in crate::game::server_side) fn mob_dismount_point(
         &self,
         lp: &crate::game::server_side::ServerTurn,
@@ -1398,17 +1363,14 @@ impl crate::game::ServerGame<'_> {
                 y,
             ));
         }
-        if let Some(key) = super::entity_key_of(store, v).filter(|&key| bodies.boats.contains(key))
-        {
-            return Some(self.boat_mob_dismount_target(lp, key, mob, mob_base.yaw));
-        }
-        self.horse_dismount_point(lp, v, rider)
-            .or_else(|| self.cart_dismount_point(lp, v, rider))
-            .or_else(|| {
-                // Entity.getDismountLocationForPassenger: on top of the vehicle.
-                let (vehicle, vehicle_base) = mob_row(lp, v)?;
-                Some(super::super::mounts::on_top(vehicle, vehicle_base))
-            })
+        let synced = sunrise_sim::mobs::mob_synced_ref(store, self.mob_key_by_id(lp, rider)?)?;
+        let rider = Rider {
+            main_arm_left: synced.main_arm_left(),
+            ..Rider::mob(mob, mob_base.yaw)
+        };
+        self.vehicle_dismount(lp, v, &rider)
+            .map(|d| d.0)
+            .or_else(|| self.seat(lp, v).map(|seat| seat.dismount()))
     }
 
     // ---- /spreadplayers -----------------------------------------------------------------------

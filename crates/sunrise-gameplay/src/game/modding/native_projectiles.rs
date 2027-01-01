@@ -542,6 +542,7 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
     ) {
+        self.release_riding(lp, key);
         self.ensure_host_store_scope(lp);
         let Ok(pin) = self
             .server

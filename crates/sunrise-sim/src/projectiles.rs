@@ -2127,7 +2127,7 @@ impl Projectile {
     }
     /// A `ThrowableProjectile`: the thrown kinds but llama spit, a plain
     /// `Projectile` with its own tick.
-    fn is_throwable_projectile(&self) -> bool {
+    pub fn is_throwable_projectile(&self) -> bool {
         self.is_thrown() && self.kind != ProjectileKind::LlamaSpit
     }
     /// `ThrowableProjectile.handleFirstTickBubbleColumn`: a thrown item that

@@ -118,11 +118,12 @@ pub(in crate::game::server_side) trait ServerEntity: Entity {
     /// cannot stays tracked, so its cooldown and process run out.
     fn can_use_portal(
         &self,
-        base: &EntityBase,
-        lp: &crate::game::server_side::ServerTurn,
+        _base: &EntityBase,
+        _lp: &crate::game::server_side::ServerTurn,
         _game: &crate::game::ServerGame<'_>,
+        passenger: bool,
     ) -> bool {
-        !super::nether_portal::is_passenger(lp, base.id.get())
+        !passenger
     }
     /// Whether movement applies portal block effects before Entity's base tick.
     fn portal_after_move(&self) -> bool {
@@ -3051,15 +3052,6 @@ impl crate::game::ServerGame<'_> {
         )
         .is_some()
     }
-    /// Whether `load_listed` loads `kind` as a vehicle that takes its mob
-    /// riders (`take_mob_passengers`): a mob, boat, minecart or primed TNT.
-    pub(in crate::game::server_side) fn listed_kind_takes_riders(&self, kind: &str) -> bool {
-        self.loads_as_mob(kind)
-            || self.loads_as_boat(kind)
-            || loads_as_cart(kind)
-            || loads_as_tnt(kind)
-    }
-
     /// Loads a saved entity as the first kind that claims its type id: `Err` hands the compound back when none does.
     pub fn load_listed(
         &mut self,
@@ -3091,14 +3083,16 @@ impl crate::game::ServerGame<'_> {
             <ThrownTrident as ServerEntity>::load_nbt,
             <sunrise_gameplay_common::game::general::GeneralRow as ServerEntity>::load_nbt,
         ];
-        let mut tag = tag;
-        for load in LOADERS {
-            match load(lp, self, kind, uuid, player_uuid, tag) {
-                Ok(()) => return Ok(()),
-                Err(back) => tag = back,
+        self.load_entity_recursive(lp, kind, tag, |game, lp, mut tag| {
+            for load in LOADERS {
+                match load(lp, game, kind, uuid, player_uuid, tag) {
+                    Ok(()) => return Ok(()),
+                    Err(back) => tag = back,
+                }
             }
-        }
-        Err(tag)
+            Err(tag)
+        })
+        .map(drop)
     }
 
     /// The ids of every live entity in the level and of their dragon parts.
@@ -3155,6 +3149,7 @@ impl ServerEntity for sunrise_sim::mobs::MobEntityMut<'_> {
         base: &EntityBase,
         lp: &crate::game::server_side::ServerTurn,
         game: &crate::game::ServerGame<'_>,
+        _passenger: bool,
     ) -> bool {
         game.mob_portal_eligible(
             lp,
@@ -3267,14 +3262,6 @@ impl ServerEntity for Boat {
             super::boats_common::HEIGHT as f32,
         ))
     }
-    fn can_use_portal(
-        &self,
-        base: &EntityBase,
-        lp: &crate::game::server_side::ServerTurn,
-        game: &crate::game::ServerGame<'_>,
-    ) -> bool {
-        game.vehicle_can_use_portal(lp, base.id.get())
-    }
 }
 
 impl ServerEntity for Minecart {
@@ -3309,14 +3296,6 @@ impl ServerEntity for Minecart {
             super::minecarts::WIDTH as f32,
             super::minecarts::HEIGHT as f32,
         ))
-    }
-    fn can_use_portal(
-        &self,
-        base: &EntityBase,
-        lp: &crate::game::server_side::ServerTurn,
-        game: &crate::game::ServerGame<'_>,
-    ) -> bool {
-        game.vehicle_can_use_portal(lp, base.id.get())
     }
 }
 
@@ -3391,14 +3370,6 @@ impl ServerEntity for PrimedTnt {
     /// `PrimedTnt` is 0.98 across.
     fn portal_size(&self) -> Option<(f32, f32)> {
         Some((0.98, 0.98))
-    }
-    fn can_use_portal(
-        &self,
-        base: &EntityBase,
-        lp: &crate::game::server_side::ServerTurn,
-        game: &crate::game::ServerGame<'_>,
-    ) -> bool {
-        game.tnt_can_use_portal(lp, base.id.get())
     }
 }
 
@@ -3495,15 +3466,15 @@ impl ServerEntity for Projectile {
             sunrise_sim::projectiles::ProjectileKind::EnderPearl
         )
     }
-    /// `ThrowableProjectile.canUsePortal` is always true.
+    /// `ThrowableProjectile.canUsePortal` is always true, a passenger's too.
     fn can_use_portal(
         &self,
-        base: &EntityBase,
-        lp: &crate::game::server_side::ServerTurn,
+        _base: &EntityBase,
+        _lp: &crate::game::server_side::ServerTurn,
         _game: &crate::game::ServerGame<'_>,
+        passenger: bool,
     ) -> bool {
-        sunrise_sim::entity_nbt::throwable_kind(self.entity_type()).is_some()
-            || !super::nether_portal::is_passenger(lp, base.id.get())
+        !passenger || sunrise_sim::entity_nbt::throwable_kind(self.entity_type()).is_some()
     }
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)

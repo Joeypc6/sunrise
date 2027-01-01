@@ -2433,8 +2433,7 @@ impl crate::game::ServerGame<'_> {
             .base(key)
             .and_then(|base| store_family(base.kind));
         let removed = self
-            .edit_server(lp)
-            .remove(key, sunrise_sim::store::base::RemovalReason::Killed)
+            .set_removed(lp, key, sunrise_sim::store::base::RemovalReason::Killed)
             .is_some();
         if removed && let Some(family) = family {
             lp.common.lv.bodies.remove(family, key);
