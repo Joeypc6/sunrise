@@ -7,23 +7,10 @@ use sunrise_sim::{
     store::key::EntityKey,
 };
 
-/// A player an allay can like: where they stand and where their eyes are.
-pub struct AllayPlayer {
-    pub position: Vec3,
-    pub eye: [f64; 3],
-    pub spectator: bool,
-}
-
 /// What the allay tick calls beyond `MobLevel`.
 pub trait AllayLevel: MobLevel {
     /// The UUID of the host's own player, if the level has one.
     fn level_player_uuid(&self) -> Option<[i32; 4]>;
-    /// The host's own player (`ServerLevel.getPlayers` first), none for a server without one.
-    fn host_player(&self) -> Option<AllayPlayer>;
-    /// The guest in the level with this UUID who is not a spectator (`lan_present`).
-    fn guest_player(&self, uuid: [i32; 4]) -> Option<AllayPlayer>;
-    /// The level's dimension id.
-    fn dimension_id(&self) -> &'static str;
     /// `LevelSound` bound to mob `key`, as `Level.playSound(null, mob, ...)`.
     fn play_mob_bound_sound(
         &mut self,
@@ -120,8 +107,17 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                 }
             }
         }
-        if !no_ai && !took_item {
-            allay_deliver(level, key);
+        let deposit = level
+            .parts()
+            .mobs
+            .get(key)
+            .and_then(|m| m.extra.allay.as_ref())
+            .and_then(|state| state.pending_delivery);
+        if !no_ai
+            && !took_item
+            && let Some([x, y, z]) = deposit
+        {
+            allay_deliver(level, key, Vec3::new(x, y, z));
         }
     }
 }
@@ -136,64 +132,14 @@ fn allay_liked_uuid(level: &mut impl AllayLevel, key: EntityKey) -> [i32; 4] {
         .unwrap_or([0, 0, 0, 1])
 }
 
-/// `AllayAi.getLikedPlayer`: the host or a guest of the level by UUID, not a spectator, within 64 blocks.
-fn allay_liked_player(level: &mut impl AllayLevel, key: EntityKey) -> Option<Vec3> {
-    let (tame, mob_position) = {
-        let p = level.parts();
-        let (m, base) = (p.mobs.get(key)?, p.store.base(key)?);
-        (m.extra.tame, base.position())
-    };
-    if !tame {
-        return None;
-    }
-    let uuid = allay_liked_uuid(level, key);
-    let host = level
-        .host_player()
-        .filter(|p| !p.spectator && level.level_player_uuid().unwrap_or([0, 0, 0, 1]) == uuid)
-        .map(|p| (p.position, p.eye));
-    let found = host.or_else(|| level.guest_player(uuid).map(|p| (p.position, p.eye)));
-    // The 64-block search uses the feet; the deposit point is the eyes (`new EntityTracker(player, true)`).
-    found
-        .filter(|(feet, _)| feet.distance_squared(mob_position) < 64.0 * 64.0)
-        .map(|(_, eye)| Vec3::new(eye[0], eye[1], eye[2]))
-}
-
 /// `AllayAi.throwItem` when the allay is close enough to its deposit.
-fn allay_deliver(level: &mut impl AllayLevel, key: EntityKey) {
-    if level
-        .parts()
-        .mobs
-        .get(key)
-        .and_then(allay::inventory)
-        .is_none()
-    {
-        return;
-    }
-    // AllayAi.getItemDepositPosition: the liked note block, else the player.
-    let dimension = level.dimension_id();
-    let noteblock = {
-        let p = level.parts();
-        let (Some(m), Some(base)) = (p.mobs.get_mut(key), p.store.base(key)) else {
-            return;
-        };
-        allay::noteblock_deposit(m, base, dimension, |at| {
-            &*p.facts.get(p.world.block(at[0], at[1], at[2])).name == "minecraft:note_block"
-        })
-    };
-    let player = allay_liked_player(level, key);
-    let (target, item, from, d, id) = {
+fn allay_deliver(level: &mut impl AllayLevel, key: EntityKey, target: Vec3) {
+    let (item, from, d, id) = {
         let p = level.parts();
         let (Some(m), Some(base)) = (p.mobs.get(key), p.store.base(key)) else {
             return;
         };
         let at = base.position();
-        let target = match noteblock {
-            Some(deposit) => Vec3::new(deposit[0], deposit[1], deposit[2]),
-            None => match player.filter(|_| m.extra.tame) {
-                Some(player) => player,
-                None => return,
-            },
-        };
         let eye = Vec3::new(at.x, m.eye_y(base), at.z);
         if target.distance_squared(eye) >= 9.0 {
             return;
@@ -203,7 +149,6 @@ fn allay_deliver(level: &mut impl AllayLevel, key: EntityKey) {
         };
         // BehaviorUtils.throwItem: the vector runs from the allay's feet.
         (
-            target,
             item,
             [at.x, at.y + m.eye_height() - 0.2, at.z],
             [target.x - at.x, target.y + 1.0 - at.y, target.z - at.z],

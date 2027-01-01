@@ -9,7 +9,7 @@
 //! own random drives positions, sounds and jumps. `RunOne` shuffles with a
 //! random of its own, seeded when it is built.
 use super::{
-    Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld, Species, Who, armadillo,
+    Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld, Species, Who, allay, armadillo,
     brain::{Timed, living_near},
     camel, equine,
     item_sensor::RememberedDrop,
@@ -109,6 +109,7 @@ pub enum Tracker {
         drop: RememberedDrop,
         eye: bool,
     },
+    PlayerByUuid([i32; 4]),
     Block([i32; 3]),
     /// A `BlockPosTracker` of a point, not of a block's middle.
     Point(Vec3),
@@ -138,6 +139,9 @@ impl Tracker {
                 }
                 Some(at.components())
             }
+            Tracker::PlayerByUuid(uuid) => {
+                allay::liked_player_view(w, uuid).map(|player| player.eye)
+            }
             Tracker::Block(p) => Some([
                 f64::from(p[0]) + 0.5,
                 f64::from(p[1]) + 0.5,
@@ -157,6 +161,8 @@ impl Tracker {
                 }
             }),
             Tracker::Item { ref drop, .. } => Some(block_of(drop.position(w.side.dropped_items()))),
+            Tracker::PlayerByUuid(uuid) => allay::liked_player_view(w, uuid)
+                .map(|player| block_of(Vec3::new(player.eye[0], player.eye[1], player.eye[2]))),
             Tracker::Block(p) => Some(p),
             Tracker::Point(p) => Some(block_of(p)),
         }
@@ -459,8 +465,7 @@ fn build(m: &mut Mob, seeds: &mut dyn FnMut() -> i64) {
         (kind == Kind::CopperGolem).then(|| 60 + m.random.next_int_bound(40).unwrap_or(0));
     let rates = kind.sensors().iter().map(|s| (*s, s.scan_rate()));
     let (list, sensors) = super::brain::born(&mut m.random, rates, seeds, |seeds| match kind {
-        // The allay's existing goals consume its brain's item sensor.
-        Kind::Allay => Vec::new(),
+        Kind::Allay => allay_package(seeds()),
         Kind::Armadillo => armadillo_package(seeds),
         Kind::Axolotl => axolotl_package(seeds()),
         Kind::Sniffer => sniffer_package(seeds()),
@@ -627,6 +632,9 @@ pub(super) fn tick_until_birth(
     ensure_brain(m, base);
     brain(m)?;
     // forgetOutdatedMemories
+    if m.species() == Species::Allay {
+        allay::start_brain_tick(m);
+    }
     mem(m).tick();
     tick_sensors(m, base, synced.read(), w, level.damage_tags());
     if m.species() == Species::Armadillo {
@@ -1105,6 +1113,7 @@ impl Gate {
 
 #[derive(Clone, Debug)]
 enum B {
+    Allay(AllayBehavior),
     ArmadilloRollOut(bool),
     ArmadilloBallUp(Timed),
     AxolotlAction {
@@ -1179,9 +1188,9 @@ enum B {
     CamelSitting(Timed),
     /// `RandomLookAround(150..250, 30, 0, 0)`.
     LookAround(Timed),
-    /// `SetEntityLookTargetSometimes.create(PLAYER, 6, 40..80)`: running,
+    /// `SetEntityLookTargetSometimes`: running,
     /// and the ticker's ticks until the next start.
-    LookAtPlayerSometimes(bool, i32),
+    LookAtEntitySometimes(bool, i32),
     /// `InteractWithDoor.create()`: opens the doors on the path and closes
     /// the ones it has passed.
     InteractWithDoor {
@@ -1193,9 +1202,12 @@ enum B {
     Transport(Box<super::transport_items::Transport>),
 }
 
+include!("animal_brain/allay_schedule.rs");
+
 impl B {
     fn running(&self) -> bool {
         match self {
+            B::Allay(behavior) => behavior.timing.running,
             B::ArmadilloBallUp(t)
             | B::PlayDead(t)
             | B::Swim(t)
@@ -1217,7 +1229,7 @@ impl B {
             | B::LookAround(t)
             | B::CountDownTransport(t) => t.running,
             B::Transport(x) => x.running,
-            B::LookAtPlayerSometimes(running, _) => *running,
+            B::LookAtEntitySometimes(running, _) => *running,
             B::InteractWithDoor { running, .. } => *running,
             B::ArmadilloRollOut(running)
             | B::AxolotlAction { running, .. }
@@ -1233,6 +1245,7 @@ impl B {
     /// cleared with the rest).
     fn reset(&mut self) {
         match self {
+            B::Allay(behavior) => behavior.timing.running = false,
             B::ArmadilloBallUp(t)
             | B::PlayDead(t)
             | B::Swim(t)
@@ -1275,7 +1288,7 @@ impl B {
                 | B::AxolotlAction { .. }
                 | B::WalkToLookTarget { .. }
                 | B::LookAtPlayer(_)
-                | B::LookAtPlayerSometimes(..)
+                | B::LookAtEntitySometimes(..)
                 | B::InteractWithDoor { .. }
                 | B::Stroll { .. }
                 | B::FollowAdult { .. }
@@ -1287,7 +1300,7 @@ impl B {
             | B::AxolotlAction { running, .. }
             | B::WalkToLookTarget { running, .. }
             | B::LookAtPlayer(running)
-            | B::LookAtPlayerSometimes(running, _)
+            | B::LookAtEntitySometimes(running, _)
             | B::InteractWithDoor { running, .. }
             | B::Stroll { running, .. }
             | B::FollowAdult { running, .. } => *running = on,
@@ -1306,6 +1319,7 @@ impl B {
         }
         let now = cx.now;
         match self {
+            B::Allay(behavior) => behavior.try_start(m, cx),
             B::ArmadilloBallUp(t) => {
                 if !armadillo::can_start_ball_up(cx.base) || !cx.begin(t) {
                     return false;
@@ -1612,7 +1626,7 @@ impl B {
             | B::AxolotlAction { .. }
             | B::WalkToLookTarget { .. }
             | B::LookAtPlayer(_)
-            | B::LookAtPlayerSometimes(..)
+            | B::LookAtEntitySometimes(..)
             | B::InteractWithDoor { .. }
             | B::Stroll { .. }
             | B::FollowAdult { .. } => unreachable!("one-shots trigger"),
@@ -1704,20 +1718,20 @@ impl B {
                 interact_with_doors(m, cx, from, next);
                 true
             }
-            B::LookAtPlayerSometimes(_, ref mut ticks) => {
+            B::LookAtEntitySometimes(_, ref mut ticks) => {
                 let mm = mem(m);
                 if mm.look_target.present() || !mm.visible_mobs.present() {
                     return false;
                 }
                 let w = cx.w;
                 let at = cx.base.position();
-                let found = find_closest(m, cx.base, w, |_, who| {
-                    who == Who::Player
+                let found = find_closest(m, cx.base, w, |m, who| {
+                    (m.species() == Species::Allay || who == Who::Player)
                         && w.target_info(who)
                             .is_some_and(|t| t.position.distance_squared(at) <= 36.0)
                 });
                 let Some(t) = found else { return false };
-                // Ticker.tickDownAndCheck (UniformInt 40..80 on the level random).
+                // The look ticker samples the delay from the level random.
                 if *ticks == 0 {
                     let Ok(random) = cx.level.random() else {
                         return false;
@@ -1725,7 +1739,7 @@ impl B {
                     let kind = brain_mut(m).kind;
                     *ticks = if matches!(
                         kind,
-                        Kind::Axolotl | Kind::Tadpole | Kind::Camel | Kind::Armadillo
+                        Kind::Allay | Kind::Axolotl | Kind::Tadpole | Kind::Camel | Kind::Armadillo
                     ) {
                         30 + random.next_int_bound(31).unwrap_or(0) - 1
                     } else {
@@ -1822,6 +1836,7 @@ impl B {
         }
         let now = cx.now;
         match self {
+            B::Allay(behavior) => behavior.tick_or_stop(m, cx),
             B::ArmadilloBallUp(t) => {
                 if t.timed_out(now) || !armadillo::scared(m) {
                     self.do_stop(m, cx);
@@ -2087,7 +2102,7 @@ impl B {
             B::ArmadilloRollOut(_)
             | B::WalkToLookTarget { .. }
             | B::LookAtPlayer(_)
-            | B::LookAtPlayerSometimes(..)
+            | B::LookAtEntitySometimes(..)
             | B::InteractWithDoor { .. }
             | B::Stroll { .. }
             | B::FollowAdult { .. } => {}
@@ -2102,6 +2117,7 @@ impl B {
         }
         let now = cx.now;
         match self {
+            B::Allay(behavior) => behavior.timing.running = false,
             B::ArmadilloBallUp(t) => {
                 t.running = false;
                 if !armadillo::can_stay_rolled_up(m, cx.base, cx.w.rides) {
@@ -2225,7 +2241,7 @@ impl B {
             B::ArmadilloRollOut(_)
             | B::WalkToLookTarget { .. }
             | B::LookAtPlayer(_)
-            | B::LookAtPlayerSometimes(..)
+            | B::LookAtEntitySometimes(..)
             | B::InteractWithDoor { .. }
             | B::Stroll { .. }
             | B::FollowAdult { .. } => {}
@@ -2259,6 +2275,7 @@ fn tracker_visible(m: &mut Mob, base: &EntityBase, w: &MobWorld, t: Tracker) -> 
         }
         // EntityTracker only checks the visible-living memory for living targets.
         Tracker::Item { .. } | Tracker::Block(_) | Tracker::Point(_) => true,
+        Tracker::PlayerByUuid(uuid) => allay::liked_player_view(w, uuid).is_some(),
     }
 }
 /// `MoveToTargetSink.reachedTarget`.
@@ -2514,7 +2531,7 @@ fn armadillo_package(seeds: &mut dyn FnMut() -> i64) -> Vec<Entry> {
     let e = |prio, act, b| Entry { prio, act, b };
     vec![
         e(0, Act::Core, B::Swim(Timed::new(60, 60))),
-        e(0, Act::Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(0, Act::Idle, B::LookAtEntitySometimes(false, 0)),
         e(0, Act::Panic, B::ArmadilloBallUp(Timed::new(6000, 6000))),
         e(
             1,
@@ -2689,7 +2706,7 @@ fn copper_golem_package(seed: i64) -> Vec<Entry> {
         e(0, Act::Idle, B::Transport(Box::default())),
         // Priority 1.
         e(1, Act::Core, B::LookAtTargetSink(Timed::new(45, 90))),
-        e(1, Act::Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(1, Act::Idle, B::LookAtEntitySometimes(false, 0)),
         // Priority 2: RunOne(stroll or do nothing) while there is no walk
         // target and the transport cools down.
         e(2, Act::Core, move_to_target_sink(150, 250)),
@@ -2753,7 +2770,7 @@ fn camel_package(seeds: &mut dyn FnMut() -> i64) -> Vec<Entry> {
     vec![
         // Priority 0.
         e(0, Core, B::Swim(Timed::new(60, 60))),
-        e(0, Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(0, Idle, B::LookAtEntitySometimes(false, 0)),
         // Priority 1.
         e(
             1,
@@ -3334,7 +3351,7 @@ fn tadpole_package(seed: i64) -> Vec<Entry> {
                 speed: 2.0,
             },
         ),
-        e(0, Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(0, Idle, B::LookAtEntitySometimes(false, 0)),
         // Priority 1.
         e(1, Core, B::LookAtTargetSink(Timed::new(45, 90))),
         e(
@@ -3458,7 +3475,7 @@ fn axolotl_package(seed: i64) -> Vec<Entry> {
     vec![
         // Native activity slots, merged by behavior priority.
         e(0, Core, B::LookAtTargetSink(Timed::new(45, 90))),
-        e(0, Idle, B::LookAtPlayerSometimes(false, 0)),
+        e(0, Idle, B::LookAtEntitySometimes(false, 0)),
         e(0, Fight, action(StopAttack)),
         e(0, PlayDead, B::PlayDead(Timed::new(200, 200))),
         e(1, Core, move_to_target_sink(150, 250)),
@@ -3547,6 +3564,7 @@ fn tracker(t: &Tracker) -> String {
         Tracker::Entity { who: e, .. } => who(*e),
         Tracker::Item { drop, .. } => format!("e{}", drop.id().get()),
         Tracker::Block(p) => pos(*p),
+        Tracker::PlayerByUuid(_) => "player".into(),
         Tracker::Point(p) => pos(block_of(*p)),
     }
 }

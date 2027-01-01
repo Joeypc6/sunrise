@@ -691,7 +691,10 @@ pub fn reads_another_player<'v>(
     is_player: impl Fn(u32) -> bool,
 ) -> bool {
     // The pets the mob tick binds to their owner: the ones with owner goals.
-    if !matches!(m.species(), Species::Wolf | Species::Cat | Species::Parrot) {
+    if !matches!(
+        m.species(),
+        Species::Wolf | Species::Cat | Species::Parrot | Species::Allay
+    ) {
         return false;
     }
     let Some(owner) = m.extra.owner.filter(|_| m.extra.tame) else {

@@ -377,7 +377,7 @@ pub enum BehaviorTarget {
     NoBrain,
     /// Villager brain carrying `generation`.
     Villager(u64),
-    /// Animal brain (axolotl, sniffer, ghastling, copper golem, tadpole, camel) carrying `generation`.
+    /// Animal brain (allay, axolotl, sniffer, ghastling, copper golem, tadpole, camel) carrying `generation`.
     Animal(u64),
     /// Monster brain (breeze, creaking) carrying `generation`.
     Monster(u64),

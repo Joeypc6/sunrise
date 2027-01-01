@@ -5,7 +5,6 @@ use super::{
     Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld,
     anim::{Poses, State as AnimState},
     control::MoveKind,
-    goals::{Cx, Goal, LookAtPlayer, MOVE, Panic, RandomLookAround, Stroll, goal_clone},
     nav::NavKind,
 };
 use crate::health::DamageLevel;
@@ -24,7 +23,7 @@ mod allay_liked_player_tests;
 pub mod interaction;
 
 // Allay state: `main_hand` the held filter; `State::inventory` the fetched stack,
-// `tame` a liked player, `point` the wanted item (set by the game),
+// `tame` a liked player, the brain holds the wanted item entity,
 // `State::noteblock` the liked note block with `ints[2]` its cooldown,
 // `pickup_cooldown` the pickup cooldown, `flag` dancing with `ints[4]` the dance clock,
 // `egg_time` the duplication cooldown. AnimState slots: holding (0),
@@ -207,6 +206,8 @@ pub struct State {
     /// None for a memory that never expires. The memory itself is
     /// `Extra::tame` and `Extra::owner`.
     pub liked_player_ttl: Option<i64>,
+    /// The brain's delivery behavior is running this tick.
+    pub pending_delivery: Option<[f64; 3]>,
     /// `Allay.jukeboxPos`: the jukebox the dance started from. Not saved.
     pub jukebox: Option<[i32; 3]>,
 }
@@ -255,7 +256,7 @@ impl State {
 
 pub fn register(m: &mut Mob) {
     m.extra.allay = Some(Box::default());
-    super::animal_brain::init(m, 0);
+    super::animal_brain::make(m);
     m.ai.mov.kind = MoveKind::Flying {
         max_turn: 20.0,
         hovers: true,
@@ -263,14 +264,6 @@ pub fn register(m: &mut Mob) {
     m.ai.nav.kind = NavKind::Flying;
     // FlyingPathNavigation.setRequiredPathLength(48).
     m.set_required_path_length(48.0);
-    let g = &mut m.ai.goals;
-    g.add(0, Panic::new(2.5));
-    g.add(1, Fetch);
-    g.add(2, Deliver);
-    g.add(3, StayClose);
-    g.add(4, Stroll::flying(1.0));
-    g.add(5, LookAtPlayer::new(6.0));
-    g.add(6, RandomLookAround::default());
 }
 /// `Entity.blockPosition`.
 fn block_pos(base: &EntityBase) -> [i32; 3] {
@@ -326,7 +319,7 @@ fn receive_vibration(m: &mut Mob, dimension: &'static str, info: Info) {
 /// still a note block and the cooldown runs (`shouldDepositItemsAtLikedNoteblock`),
 /// else the memory (`liked_noteblock_position`) is erased and the liked player
 /// is the target.
-pub fn noteblock_deposit(
+fn noteblock_deposit(
     m: &mut Mob,
     base: &EntityBase,
     dimension: &str,
@@ -347,28 +340,46 @@ pub fn noteblock_deposit(
     m.extra.allay.as_mut()?.noteblock = None;
     None
 }
-/// `AllayAi.getItemDepositPosition`: the liked note block, else the player
-/// (`getLikedPlayerPositionTracker`).
-fn deposit(m: &mut Mob, cx: &Cx) -> Option<[f64; 3]> {
-    let dimension = dimension(cx.w);
-    if let Some(p) = noteblock_deposit(m, cx.base, dimension, |p| {
-        cx.w.block_name(p[0], p[1], p[2]) == "minecraft:note_block"
+/// Resolve the liked player in the current level by UUID.
+pub(super) fn liked_player_view<'w>(
+    w: &'w MobWorld<'_>,
+    uuid: [i32; 4],
+) -> Option<&'w super::PlayerView> {
+    let selected = w.selected_player();
+    if uuid == [0, 0, 0, 1] {
+        return selected.filter(|player| player.alive && !player.spectator);
+    }
+    selected
+        .filter(|player| player.uuid == uuid)
+        .or_else(|| w.player_selection?.by_uuid(uuid).map(|player| &player.view))
+        .filter(|player| player.alive && !player.spectator)
+}
+
+/// `AllayAi.getItemDepositPosition`: a block above the liked note block, or
+/// a tracker for the liked player while that player is within range.
+pub(super) fn deposit_target(
+    m: &mut Mob,
+    base: &EntityBase,
+    w: &MobWorld<'_>,
+) -> Option<super::animal_brain::Tracker> {
+    use super::animal_brain::Tracker;
+    if let Some(p) = noteblock_deposit(m, base, dimension(w), |p| {
+        w.block_name(p[0], p[1], p[2]) == "minecraft:note_block"
     }) {
-        return Some(p);
+        return Some(Tracker::Block([
+            p[0].floor() as i32,
+            p[1].floor() as i32,
+            p[2].floor() as i32,
+        ]));
     }
     if !m.extra.tame {
         return None;
     }
-    let p = cx.w.selected_player().filter(|p| p.alive && !p.spectator)?;
-    (p.position.distance_squared(cx.base.position()) <= 64.0 * 64.0).then_some([
-        p.position.x,
-        p.position.y,
-        p.position.z,
-    ])
+    let uuid = m.extra.owner.unwrap_or([0, 0, 0, 1]);
+    let player = liked_player_view(w, uuid)?;
+    (player.position.distance_squared(base.position()) < 64.0 * 64.0)
+        .then_some(Tracker::PlayerByUuid(player.uuid))
 }
-/// `GoToWantedItem`: fly to the wanted drop.
-#[derive(Clone, Debug)]
-struct Fetch;
 
 /// `Allay.wantsToPickUp`: the held stack matches and the one-slot inventory
 /// has room. The pickup cooldown and delay belong to the pickup itself.
@@ -403,88 +414,6 @@ pub fn wanted_position(m: &Mob, w: &MobWorld<'_>) -> Option<[f64; 3]> {
     .position(w)
 }
 
-impl Goal for Fetch {
-    goal_clone!();
-    #[inline]
-    fn flags(&self) -> u8 {
-        MOVE
-    }
-    #[inline]
-    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        pickup_cooldown(m).is_none() && wanted_position(m, cx.w).is_some()
-    }
-    #[inline]
-    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if let Some(p) = wanted_position(m, cx.w)
-            && (m.ai.nav.is_done() || cx.base.tick_count.is_multiple_of(10))
-        {
-            m.nav_move_to(cx.base, cx.synced.read(), cx.w, p, 1.75);
-        }
-    }
-}
-/// `GoAndGiveItemsToTarget`: carry the load to the deposit and throw it.
-#[derive(Clone, Debug)]
-struct Deliver;
-impl Goal for Deliver {
-    goal_clone!();
-    #[inline]
-    fn flags(&self) -> u8 {
-        MOVE
-    }
-    #[inline]
-    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        inventory(m).is_some() && deposit(m, cx).is_some()
-    }
-    #[inline]
-    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if let Some(p) = deposit(m, cx)
-            && (m.ai.nav.is_done() || cx.base.tick_count.is_multiple_of(10))
-        {
-            m.nav_move_to(cx.base, cx.synced.read(), cx.w, p, 2.25);
-        }
-    }
-}
-/// `StayCloseToTarget.create(.., 4, 16, 2.25)`: acts only once the deposit is
-/// 16 blocks away or more, then walks until within 4.
-#[derive(Clone, Debug)]
-struct StayClose;
-impl Goal for StayClose {
-    goal_clone!();
-    #[inline]
-    fn flags(&self) -> u8 {
-        MOVE
-    }
-    #[inline]
-    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        wanted_position(m, cx.w).is_none()
-            && deposit(m, cx).is_some_and(|p| {
-                let at = cx.base.position();
-                let d = (p[0] - at.x).powi(2) + (p[1] - at.y).powi(2) + (p[2] - at.z).powi(2);
-                d >= 256.0
-            })
-    }
-    /// `MoveToTargetSink.reachedTarget`: the walk target it set is reached
-    /// within a Manhattan block distance of 4 (`closeEnough`).
-    #[inline]
-    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        wanted_position(m, cx.w).is_none()
-            && deposit(m, cx).is_some_and(|p| {
-                let at = cx.base.position().components();
-                (0..3)
-                    .map(|i| (p[i].floor() as i32 - at[i].floor() as i32).abs())
-                    .sum::<i32>()
-                    > 4
-            })
-    }
-    #[inline]
-    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if let Some(p) = deposit(m, cx)
-            && (m.ai.nav.is_done() || cx.base.tick_count.is_multiple_of(10))
-        {
-            m.nav_move_to(cx.base, cx.synced.read(), cx.w, p, 2.25);
-        }
-    }
-}
 /// `VibrationSystem.Listener.handleGameEvent` for an allay: a free listener
 /// within 16 blocks of its eyes schedules the note block notes it can hear
 /// (`GameEventTags.ALLAY_CAN_LISTEN`). `occluded` is
@@ -597,7 +526,7 @@ pub(super) fn travel(
         base, synced, w, level, input, events, 0.02, 0.02, speed, pause,
     )
 }
-/// `Allay.aiStep` / `tick`: pause the Brain's memory clocks, not passive work.
+/// Passive work continues during `Allay.aiStep` when the brain is paused.
 pub fn ai_step(
     m: &mut Mob,
     base: &EntityBase,
@@ -605,21 +534,18 @@ pub fn ai_step(
     w: &MobWorld,
     tags: &TagGeneration,
 ) {
-    if !m.ai.ai_paused {
-        tick_liked_player(m);
-        // `AllayAi.initCoreActivity`: both cooldowns are Brain behaviours.
-        if m.extra.ints[2] > 0 {
-            m.extra.ints[2] -= 1;
-        }
-        // CountDownCooldownTicks stops and erases a nonpositive memory; a positive
-        // value reaches zero for one tick before that stop.
-        set_pickup_cooldown(m, pickup_cooldown(m).filter(|t| *t > 0).map(|t| t - 1));
-    }
     passive_heal(m, base, synced, w.loop_context, w.side);
     stop_dancing_away(m, base, synced.read(), w, tags);
     update_duplication_cooldown(m);
     animate(m);
 }
+pub(super) fn start_brain_tick(m: &mut Mob) {
+    if let Some(state) = m.extra.allay.as_mut() {
+        state.pending_delivery = None;
+    }
+    tick_liked_player(m);
+}
+
 /// `MemorySlot.tick` for `LIKED_PLAYER` in the Allay's brain tick
 /// (`customServerAiStep`, which `NoAI` skips): a memory with a time to live
 /// counts down, and is cleared on the tick after it reaches 0.
