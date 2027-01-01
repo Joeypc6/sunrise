@@ -1070,7 +1070,7 @@ pub struct Mob {
     /// Client-visible hurt animation ticks (`handleDamageEvent`), separate from server `hurt_time`.
     pub hurt_animation_time: i32,
     /// Enabled damage-event hits waiting for the LAN flush, in hit order.
-    pub pending_damage_events: Vec<(&'static str, Option<i32>, Option<i32>)>,
+    pub pending_damage_events: Vec<crate::health::DamageEventSource<&'static str>>,
     /// `LivingEntity.damageCooldownTime`: 20 after a hit, counting down;
     /// while it is above 10 a weaker hit does only the difference.
     pub invulnerable: i32,
@@ -4922,17 +4922,14 @@ impl Mob {
         // `onBlocked` requires a raised `BlocksAttacks` item (no mob has one), so synthetic blocks still broadcast.
         if knock {
             self.hurt_animation_time = 10;
-            let hit = crate::health::mob_source(&source, level.attack());
-            let cause = (hit.causing != 0).then_some(hit.causing);
+            let attack = level.attack();
+            let hit = crate::health::mob_source(&source, attack);
+            let event = attack.damage_event(crate::health::source_damage_type(source), hit);
             if self.species() == Species::Villager {
-                villager::ext_mut(self).pending_hurt_damage = Some((source, cause));
+                villager::ext_mut(self).pending_hurt_damage = Some(event);
             } else {
                 // Capture both identities while the attack is lent. The mob may target a different guest by the flush.
-                self.pending_damage_events.push((
-                    crate::health::source_damage_type(source),
-                    cause,
-                    (hit.direct != 0).then_some(hit.direct),
-                ));
+                self.pending_damage_events.push(event);
             }
         }
         // dealDefaultKnockback, unless the damage type is tagged no_knockback or
@@ -9989,7 +9986,12 @@ mod live_damage_reduction_tests {
         assert_eq!(mob.hurt_animation_time, 10);
         assert_eq!(
             mob.pending_damage_events,
-            [("minecraft:mob_attack", Some(77), Some(77))]
+            [crate::health::DamageEventSource {
+                kind: "minecraft:mob_attack",
+                cause: Some(77),
+                direct: Some(77),
+                position: None,
+            }]
         );
         assert!(mob.base.velocity.x < 0.0);
     }

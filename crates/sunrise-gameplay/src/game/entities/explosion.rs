@@ -89,6 +89,8 @@ pub struct ExplosionSource {
     /// The entity type of `damage_direct`, when known (`Damage.direct` on mob victims).
     damage_direct_kind: Option<&'static str>,
     removed: Option<sunrise_sim::mobs::combat::SourceName>,
+    /// For positional damage factories such as beds and respawn anchors.
+    raw_position: Option<[f64; 3]>,
 }
 
 /// An explicit blast `DamageSource` (`ServerLevel.explode(source, damageSource, ...)`): its own direct entity (id, type for its name, class) and causing entity, apart from the exploding one.
@@ -98,6 +100,11 @@ pub struct ExplicitBlastSource {
     pub cause: Option<ExplosionCause>,
 }
 impl ExplosionSource {
+    pub(in crate::game::server_side) fn with_raw_position(mut self, position: [f64; 3]) -> Self {
+        self.raw_position = Some(position);
+        self
+    }
+
     pub(in crate::game) fn with_removed(
         mut self,
         entity: Option<sunrise_sim::mobs::combat::SourceName>,
@@ -1148,7 +1155,7 @@ impl crate::game::ServerGame<'_> {
             self.blast_knockback(lp, false),
             self.blast_knockback(lp, true),
         );
-        let kind = self.blast_damage_kind(lp);
+        let kind = self.blast_damage_kind(lp, damage_type);
         // Without a listener's list the passes run kind by kind; with one, the walk below reaches each entry's kind in the list's order.
         let listed = lp.pl.combat.0.blast_hit_list.is_some();
         if hurts && !listed {
@@ -1235,6 +1242,7 @@ impl crate::game::ServerGame<'_> {
             .map(|cause| cause.as_ref().map_or(0, |cause| cause.entity.0 as i32));
         blast_attack.direct_kind = Some(blast_direct_kind);
         blast_attack.position = Some(center);
+        blast_attack.raw_position = blast_source_spec.raw_position;
         if let Some(actor) = self.enchantment_actor(lp, blast_direct_id) {
             blast_attack.enchantment_direct = Some(actor);
         }
@@ -2129,7 +2137,7 @@ impl crate::game::ServerGame<'_> {
             owner: self.blast_attacker(lp).and_then(|(id, _)| entity(id)),
         })
     }
-    /// `server_explode` with the damage type the player takes and a block whose explosion resistance the damage calculator overrides.
+    /// `server_explode` with an explicit damage type and a block whose resistance the damage calculator overrides.
     pub fn server_explode_as(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -2151,7 +2159,7 @@ impl crate::game::ServerGame<'_> {
             ExplosionSource::default(),
         )
     }
-    fn server_explode_as_source(
+    pub(in crate::game::server_side) fn server_explode_as_source(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         center: [f64; 3],

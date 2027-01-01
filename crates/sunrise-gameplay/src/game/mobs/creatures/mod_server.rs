@@ -523,6 +523,7 @@ impl crate::game::ServerGame<'_> {
         let effect_attacker = shooter
             .as_ref()
             .map_or(self.own_entity_id(lp) as u32, |s| s.0);
+        let attack = self.current_attack(lp);
         let result = self.guest_hit_by(lp, victim_conn, |g, lp| {
             lp.pl.combat.0.refuse_player_hit = refused;
             lp.pl.combat.0.projectile_attacker = shooter;
@@ -532,7 +533,9 @@ impl crate::game::ServerGame<'_> {
                 .0
                 .enchantment_projectile_attacker
                 .replace(effect_attacker as i32);
-            let res = g.arrow_hit_one_entity(lp, arrow_key, arrow, Who::Player, amount, None);
+            let res = g.with_attack(lp, attack, |g, lp| {
+                g.arrow_hit_one_entity(lp, arrow_key, arrow, Who::Player, amount, None)
+            });
             lp.pl.combat.0.refuse_player_hit = false;
             lp.pl.combat.0.projectile_attacker = None;
             lp.pl.combat.0.enchantment_projectile_attacker = saved_effect_attacker;
@@ -584,7 +587,8 @@ impl crate::game::ServerGame<'_> {
             .base(arrow_key)
             .ok_or("an arrow hitting an entity has a live base")?;
         let shot = shot_base.id.get();
-        lp.pl.combat.0.projectile_owner = match arrow.owner {
+        let owner = self.resolved_projectile_owner(lp, arrow.owner, arrow.guest);
+        lp.pl.combat.0.projectile_owner = match owner {
             Some(Who::Mob(id)) => Some(id),
             _ => None,
         };
@@ -625,7 +629,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         let source_kind = self.common.projectile_damage_kind(arrow);
-        let attacker_species = match arrow.owner {
+        let attacker_species = match owner {
             Some(Who::Mob(id)) => self
                 .mob_object(lp, id)
                 .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species())),
@@ -633,7 +637,7 @@ impl crate::game::ServerGame<'_> {
         };
         let source = Damage {
             kind: source_kind,
-            attacker: arrow.owner,
+            attacker: owner,
             from: Some([arrow.previous.x, arrow.previous.y, arrow.previous.z]),
             attacker_species,
             direct: Some(arrow.entity_type()),
@@ -3910,6 +3914,7 @@ impl crate::game::ServerGame<'_> {
         attack.direct_kind = current.direct_kind;
         attack.direct_type.clone_from(&current.direct_type);
         attack.position = from;
+        attack.raw_position = current.raw_position;
         attack.projectile_weapon = current.projectile_weapon.clone();
         if let Some(a) = attacker.or(owner) {
             self.note_attacker(lp, damage_type, a);
@@ -5943,7 +5948,8 @@ impl crate::game::ServerGame<'_> {
             self.burning_projectile_hit(lp, p, block);
             self.projectile_breaks_block(lp, shot, p, block);
         }
-        lp.pl.combat.0.projectile_owner = match p.owner {
+        lp.pl.combat.0.projectile_owner = match self.resolved_projectile_owner(lp, p.owner, p.guest)
+        {
             Some(Who::Mob(id)) => Some(id),
             _ => None,
         };

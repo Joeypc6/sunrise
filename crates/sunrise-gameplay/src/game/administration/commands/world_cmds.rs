@@ -163,10 +163,11 @@ impl crate::game::ServerGame<'_> {
             Some(Arg::Entity(_)) => self.entities(lp, ctx, "cause", false)?.first().copied(),
             _ => None,
         };
-        let from = match ctx.get("location") {
+        let raw_position = match ctx.get("location") {
             Some(Arg::Coords(_)) => self.position_arg(lp, ctx, "location"),
-            _ => by.and_then(|t| self.target_position(lp, t)),
+            _ => None,
         };
+        let from = raw_position.or_else(|| by.and_then(|t| self.target_position(lp, t)));
         // Destruction can remove the target before its success message is built.
         let discarded_name = matches!(
             target,
@@ -182,8 +183,17 @@ impl crate::game::ServerGame<'_> {
         .then(|| self.target_name(lp, target));
         // `DamageCommand` hurts in the source's level, whose `broadcastDamageEvent` tracks no player elsewhere.
         let tracked = self.target_level(lp, target) == lp.common.lv.dim();
-        let hurt =
-            self.hurt_target_tracked(lp, target, amount, &ty, by, cause.or(by), from, tracked);
+        let hurt = self.hurt_target_tracked(
+            lp,
+            target,
+            amount,
+            &ty,
+            by,
+            cause.or(by),
+            from,
+            raw_position,
+            tracked,
+        );
         if !hurt {
             return Err(err("commands.damage.invulnerable", &[]));
         }
@@ -217,7 +227,7 @@ impl crate::game::ServerGame<'_> {
         cause: Option<Target>,
         from: Option<[f64; 3]>,
     ) -> bool {
-        self.hurt_target_tracked(lp, target, amount, ty, by, cause, from, true)
+        self.hurt_target_tracked(lp, target, amount, ty, by, cause, from, None, true)
     }
 
     /// `hurt_target` for a hit whose level may not track the player it hurts (`tracked`).
@@ -230,6 +240,7 @@ impl crate::game::ServerGame<'_> {
         by: Option<Target>,
         cause: Option<Target>,
         from: Option<[f64; 3]>,
+        raw_position: Option<[f64; 3]>,
         tracked: bool,
     ) -> bool {
         // Resolve the damage registry at the shared command/API boundary before
@@ -241,7 +252,8 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         let attacker = cause.and_then(|t| self.network_entity_id(lp, t));
-        let attack = self.command_attack(lp, attacker.unwrap_or(0), by);
+        let mut attack = self.command_attack(lp, attacker.unwrap_or(0), by);
+        attack.raw_position = raw_position;
         self.with_attack(lp, attack, |g, lp| {
             g.hurt_target_from_source(lp, target, amount, ty, by, cause, from, tracked)
         })
