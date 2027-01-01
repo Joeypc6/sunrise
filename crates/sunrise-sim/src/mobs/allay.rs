@@ -341,45 +341,19 @@ fn noteblock_deposit(
     m.extra.allay.as_mut()?.noteblock = None;
     None
 }
-/// The player position the Allay uses as a delivery target.
-#[derive(Clone, Copy, Debug)]
-pub struct DepositPlayer {
-    pub uuid: [i32; 4],
-    pub position: Vec3,
-    pub eye: [f64; 3],
-}
-
-/// Read the actual player by UUID, independently of delivery and sight.
-pub(super) fn player_view<'w>(
-    w: &'w MobWorld<'_>,
-    uuid: [i32; 4],
-) -> Option<&'w super::PlayerView> {
-    let selected = w.selected_player();
-    if uuid == [0, 0, 0, 1] {
-        return selected;
-    }
-    selected
-        .filter(|player| player.uuid == uuid)
-        .or_else(|| w.player_selection?.by_uuid(uuid).map(|player| &player.view))
-}
-
-pub(super) fn deposit_player(w: &MobWorld<'_>, uuid: [i32; 4]) -> Option<DepositPlayer> {
-    if let Some(player) = player_view(w, uuid) {
-        return (!player.spectator).then_some(DepositPlayer {
-            uuid: player.uuid,
-            position: player.position,
-            eye: player.eye,
-        });
-    }
-    w.dead_allay_player.filter(|player| player.uuid == uuid)
-}
-
 /// `AllayAi.getLikedPlayer`: a non-spectator in the same level within 64 blocks.
-fn liked_player(m: &Mob, base: &EntityBase, w: &MobWorld<'_>) -> Option<DepositPlayer> {
+fn liked_player(m: &Mob, base: &EntityBase, w: &MobWorld<'_>) -> Option<super::PlayerLocation> {
     if !m.extra.tame {
         return None;
     }
-    let player = deposit_player(w, m.extra.owner.unwrap_or([0, 0, 0, 1]))?;
+    // An older save may use the selected player in place of a stored UUID.
+    let uuid = match m.extra.owner {
+        None | Some([0, 0, 0, 1]) => w.selected_player()?.uuid,
+        Some(uuid) => uuid,
+    };
+    let player = w
+        .player_location_by_uuid(uuid)
+        .filter(|player| !player.spectator)?;
     (player.position.distance_squared(base.position()) < 64.0 * 64.0).then_some(player)
 }
 

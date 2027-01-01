@@ -9,7 +9,8 @@
 //! own random drives positions, sounds and jumps. `RunOne` shuffles with a
 //! random of its own, seeded when it is built.
 use super::{
-    Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld, Species, Who, allay, armadillo,
+    Mob, MobEvent, MobSyncedRef, MobSyncedWork, MobWorld, PlayerView, Species, Who, allay,
+    armadillo,
     brain::{Timed, living_near},
     camel, equine,
     item_sensor::RememberedDrop,
@@ -139,7 +140,10 @@ impl Tracker {
                 }
                 Some(at.components())
             }
-            Tracker::PlayerByUuid(uuid) => allay::deposit_player(w, uuid).map(|player| player.eye),
+            Tracker::PlayerByUuid(uuid) => w
+                .player_location_by_uuid(uuid)
+                .filter(|p| !p.spectator)
+                .map(|player| player.eye),
             Tracker::Block(p) => Some([
                 f64::from(p[0]) + 0.5,
                 f64::from(p[1]) + 0.5,
@@ -159,7 +163,9 @@ impl Tracker {
                 }
             }),
             Tracker::Item { ref drop, .. } => Some(block_of(drop.position(w.side.dropped_items()))),
-            Tracker::PlayerByUuid(uuid) => allay::deposit_player(w, uuid)
+            Tracker::PlayerByUuid(uuid) => w
+                .player_location_by_uuid(uuid)
+                .filter(|p| !p.spectator)
                 .map(|player| block_of(Vec3::new(player.eye[0], player.eye[1], player.eye[2]))),
             Tracker::Block(p) => Some(p),
             Tracker::Point(p) => Some(block_of(p)),
@@ -196,10 +202,34 @@ impl WalkTarget {
 /// cache of `Sensor.isEntityTargetable`.
 #[derive(Clone, Debug, Default)]
 pub struct Visible {
-    list: Vec<Who>,
-    cache: Vec<(Who, bool)>,
-    player: Option<[i32; 4]>,
-    liked_player: Option<([i32; 4], Option<bool>)>,
+    list: Vec<VisibleEntity>,
+    cache: Vec<(VisibleEntity, bool)>,
+}
+
+/// A visible player keeps its identity when the tick changes its selected player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VisibleEntity {
+    Mob(u32),
+    Player([i32; 4]),
+}
+
+impl VisibleEntity {
+    fn from_target(w: &MobWorld, who: Who) -> Option<Self> {
+        match who {
+            Who::Mob(id) => Some(Self::Mob(id)),
+            Who::Player => Some(Self::Player(w.selected_player()?.uuid)),
+        }
+    }
+
+    fn target(self, w: &MobWorld) -> Option<Who> {
+        match self {
+            Self::Mob(id) => Some(Who::Mob(id)),
+            Self::Player(uuid) => w
+                .selected_player()
+                .filter(|player| player.uuid == uuid)
+                .map(|_| Who::Player),
+        }
+    }
 }
 
 /// The memories these brains register.
@@ -845,70 +875,88 @@ pub(super) fn tick_sensors(
 /// `NearestLivingEntitySensor`: everything alive within the follow range,
 /// nearest first.
 fn sense_living(m: &mut Mob, base: &EntityBase, w: &MobWorld) {
-    let list = living_near(m, base, w);
-    let player = w
-        .selected_player()
-        .filter(|_| list.contains(&Who::Player))
-        .map(|p| p.uuid);
-    let liked_player = if m.species() == Species::Allay && m.extra.tame {
+    let nearby = living_near(m, base, w);
+    let mut list: Vec<_> = nearby
+        .iter()
+        .filter_map(|&who| VisibleEntity::from_target(w, who))
+        .collect();
+    // A remembered owner can be in range even when this tick selected another player.
+    if let Some(uuid) = m.extra.owner.filter(|_| m.extra.tame)
+        && !list.contains(&VisibleEntity::Player(uuid))
+        && let Some((player, _)) = w.player_view_by_uuid(uuid)
+    {
         let r = m.attrs.follow_range;
         let area = m.bounds(base).inflate(Vec3::new(r, r, r));
-        allay::player_view(w, m.extra.owner.unwrap_or([0, 0, 0, 1]))
-            .filter(|p| p.alive && p.bounds.intersects(area))
-            .map(|p| (p.uuid, None))
-    } else {
-        None
-    };
+        if player.alive && player.bounds.intersects(area) {
+            list.push(VisibleEntity::Player(uuid));
+        }
+    }
     let mm = mem(m);
-    mm.mobs.set_list(list.clone());
+    mm.mobs.set_list(nearby);
     mm.visible_mobs.set(Visible {
         list,
         cache: Vec::new(),
-        player,
-        liked_player,
     });
 }
+
+/// `TargetingConditions.forNonCombat()` for a player already resolved by the caller.
+fn player_targetable(m: &mut Mob, base: &EntityBase, w: &MobWorld, player: &PlayerView) -> bool {
+    if !player.alive || player.spectator {
+        return false;
+    }
+    let range = (m.attrs.follow_range
+        * w.player_visibility(
+            player,
+            base.id.get(),
+            player.visibility_percent(m.species()),
+        ))
+    .max(2.0);
+    m.distance_sqr(base, player.position) <= range * range
+        && if w
+            .selected_player()
+            .is_some_and(|selected| std::ptr::eq(selected, player))
+        {
+            m.sees(base, w, Who::Player)
+        } else {
+            m.sight_line_to(base, w, player.eye).unwrap_or(false)
+        }
+}
+
 /// `Sensor.isEntityTargetable`: `TargetingConditions.forNonCombat()` within
 /// the follow range, in sight.
 fn targetable(m: &mut Mob, base: &EntityBase, w: &MobWorld, who: Who) -> bool {
-    let range = m.attrs.follow_range;
     match who {
-        Who::Player => {
-            // TargetingConditions.forNonCombat(): in range (scaled by the
-            // player's visibility, at least 2) and in sight.
-            let Some(p) = w.selected_player() else {
-                return false;
-            };
-            if !p.alive || p.spectator {
-                return false;
-            }
-            let r = (range
-                * w.player_visibility(p, base.id.get(), p.visibility_percent(m.species())))
-            .max(2.0);
-            m.distance_sqr(base, p.position) <= r * r && m.sees(base, w, who)
-        }
+        Who::Player => w
+            .selected_player()
+            .is_some_and(|p| player_targetable(m, base, w, p)),
         Who::Mob(id) => {
+            let range = m.attrs.follow_range;
             let Some(s) = w.seen(id) else { return false };
             s.alive && m.distance_sqr(base, s.position) <= range * range && m.sees(base, w, who)
         }
     }
 }
-/// The visible-entities memory's line-of-sight test, cached per memory.
-fn visible_test(m: &mut Mob, base: &EntityBase, w: &MobWorld, who: Who) -> bool {
-    match mem_ref(m).and_then(|mm| mm.visible_mobs.get()) {
-        Some(v) => {
-            if let Some(&(_, r)) = v.cache.iter().find(|(k, _)| *k == who) {
-                return r;
-            }
-        }
-        None => return false,
+
+/// The visible-entities memory's line-of-sight test, cached per entity until the next scan.
+fn visible_test(m: &mut Mob, base: &EntityBase, w: &MobWorld, entity: VisibleEntity) -> bool {
+    let Some(visible) = mem_ref(m).and_then(|mm| mm.visible_mobs.get()) else {
+        return false;
+    };
+    if let Some(&(_, visible)) = visible.cache.iter().find(|(key, _)| *key == entity) {
+        return visible;
     }
-    let r = targetable(m, base, w, who);
-    if let Some(v) = mem(m).visible_mobs.v.as_mut() {
-        v.cache.push((who, r));
+    let result = match entity {
+        VisibleEntity::Mob(id) => targetable(m, base, w, Who::Mob(id)),
+        VisibleEntity::Player(uuid) => w
+            .player_view_by_uuid(uuid)
+            .is_some_and(|(player, _)| player_targetable(m, base, w, player)),
+    };
+    if let Some(visible) = mem(m).visible_mobs.v.as_mut() {
+        visible.cache.push((entity, result));
     }
-    r
+    result
 }
+
 /// `NearestVisibleLivingEntities.findClosest`.
 fn find_closest(
     m: &mut Mob,
@@ -917,15 +965,28 @@ fn find_closest(
     filter: impl Fn(&Mob, Who) -> bool,
 ) -> Option<Who> {
     let list = mem_ref(m)?.visible_mobs.get()?.list.clone();
-    list.into_iter()
-        .find(|&who| filter(m, who) && visible_test(m, base, w, who))
+    list.into_iter().find_map(|entity| {
+        let who = entity.target(w)?;
+        (filter(m, who) && visible_test(m, base, w, entity)).then_some(who)
+    })
 }
+
 /// `NearestVisibleLivingEntities.contains(entity)`.
 fn visible_contains(m: &mut Mob, base: &EntityBase, w: &MobWorld, who: Who) -> bool {
+    VisibleEntity::from_target(w, who)
+        .is_some_and(|entity| visible_entity_contains(m, base, w, entity))
+}
+
+fn visible_entity_contains(
+    m: &mut Mob,
+    base: &EntityBase,
+    w: &MobWorld,
+    entity: VisibleEntity,
+) -> bool {
     let listed = mem_ref(m)
         .and_then(|mm| mm.visible_mobs.get())
-        .is_some_and(|v| v.list.contains(&who));
-    listed && visible_test(m, base, w, who)
+        .is_some_and(|visible| visible.list.contains(&entity));
+    listed && visible_test(m, base, w, entity)
 }
 /// `PlayerSensor`.
 fn sense_players(m: &mut Mob, base: &EntityBase, synced: MobSyncedRef<'_>, w: &MobWorld) {
@@ -2308,41 +2369,9 @@ fn tracker_visible(m: &mut Mob, base: &EntityBase, w: &MobWorld, t: Tracker) -> 
         // EntityTracker only checks the visible-living memory for living targets.
         Tracker::Item { .. } | Tracker::Block(_) | Tracker::Point(_) => true,
         Tracker::PlayerByUuid(uuid) => {
-            let Some(player) = allay::player_view(w, uuid).filter(|p| p.alive) else {
-                return false;
-            };
-            let Some(visible) = mem_ref(m).and_then(|mm| mm.visible_mobs.get()) else {
-                return false;
-            };
-            if visible.player == Some(uuid) && w.selected_player().is_some_and(|p| p.uuid == uuid) {
-                return visible_contains(m, base, w, Who::Player);
-            }
-            let Some((_, cached)) = visible.liked_player.filter(|(owner, _)| *owner == uuid) else {
-                return false;
-            };
-            if let Some(result) = cached {
-                return result;
-            }
-            let range = (m.attrs.follow_range
-                * w.player_visibility(
-                    player,
-                    base.id.get(),
-                    player.visibility_percent(m.species()),
-                ))
-            .max(2.0);
-            let eye = player.eye;
-            let result = !player.spectator
-                && !super::ravager::blind(m)
-                && m.distance_sqr(base, player.position) <= range * range
-                && w.line_of_sight_for(
-                    Some(base.position().y),
-                    m.eye_pos(base),
-                    Vec3::new(eye[0], eye[1], eye[2]),
-                );
-            if let Some(visible) = mem(m).visible_mobs.v.as_mut() {
-                visible.liked_player = Some((uuid, Some(result)));
-            }
-            result
+            w.player_view_by_uuid(uuid)
+                .is_some_and(|(player, _)| player.alive)
+                && visible_entity_contains(m, base, w, VisibleEntity::Player(uuid))
         }
     }
 }
@@ -3864,9 +3893,8 @@ mod axolotl_parity_tests {
                 let prey_id = prey.base.id.get();
                 let mut brain = empty_brain();
                 brain.mem.visible_mobs.set(Visible {
-                    list: vec![Who::Mob(prey_id)],
-                    cache: vec![(Who::Mob(prey_id), true)],
-                    ..Visible::default()
+                    list: vec![VisibleEntity::Mob(prey_id)],
+                    cache: vec![(VisibleEntity::Mob(prey_id), true)],
                 });
                 axolotl.extra.animal_brain = Some(Box::new(brain));
                 sense_axolotl_attackables(&mut axolotl.mob, &axolotl.base, &w);

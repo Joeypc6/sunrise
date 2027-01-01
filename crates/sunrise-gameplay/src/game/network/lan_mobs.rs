@@ -160,35 +160,6 @@ impl ServerGame<'_> {
         }
     }
 
-    pub(in crate::game) fn dead_allay_player(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
-        uuid: [i32; 4],
-    ) -> Option<sunrise_sim::mobs::allay::DepositPlayer> {
-        let host = self.server.lan.as_ref()?;
-        let players = ServerPlayersRef::new(&self.server.players, &lp.common.pl, &lp.pl);
-        let row = host
-            .hub
-            .guests
-            .iter()
-            .find(|row| sunrise_sim::lan::playerdata::uuid_ints(row.uuid) == uuid)?;
-        let guest = GuestRead::of(row, &players)?;
-        if !guest.body.death.dead
-            || !guest.loaded
-            || guest.is_fake()
-            || !host.hub.here(lp.lv.hub_level(), &guest)
-            || guest.spectator()
-        {
-            return None;
-        }
-        let [x, y, z] = guest.position();
-        Some(sunrise_sim::mobs::allay::DepositPlayer {
-            uuid,
-            position: Vec3::new(x, y, z),
-            eye: guest.eye(),
-        })
-    }
-
     fn any_guest_faulted(&self) -> bool {
         self.server.lan.as_ref().is_some_and(|host| {
             host.hub
