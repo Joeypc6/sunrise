@@ -24,7 +24,7 @@ pub mod interaction;
 
 // Allay state: `main_hand` the held filter; `State::inventory` the fetched stack,
 // `tame` a liked player, the brain holds the wanted item entity,
-// `State::noteblock` the liked note block with `ints[2]` its cooldown,
+// `State::noteblock` the liked note block with `noteblock_cooldown` its cooldown,
 // `pickup_cooldown` the pickup cooldown, `flag` dancing with `ints[4]` the dance clock,
 // `egg_time` the duplication cooldown. AnimState slots: holding (0),
 // spinning (1).
@@ -192,8 +192,7 @@ pub fn pickup_reach(bounds: Aabb) -> Aabb {
 }
 
 /// An allay's vibration listener (`Allay.vibrationData`) and the brain
-/// memory `LIKED_NOTEBLOCK_POSITION`; `LIKED_NOTEBLOCK_COOLDOWN_TICKS` is
-/// `ints[2]`.
+/// memories for liked note blocks, item pickup and the liked player.
 #[derive(Clone, Debug, Default)]
 pub struct State {
     /// Allay's separate one-slot SimpleContainer.
@@ -202,6 +201,8 @@ pub struct State {
     pub pickup_cooldown: Option<i32>,
     pub vibration: sculk::Data,
     pub noteblock: Option<GlobalPos>,
+    /// `LIKED_NOTEBLOCK_COOLDOWN_TICKS`, present through the tick that reaches zero.
+    pub noteblock_cooldown: Option<i32>,
     /// The `LIKED_PLAYER` memory's time to live (`MemorySlot.timeToLive`);
     /// None for a memory that never expires. The memory itself is
     /// `Extra::tame` and `Extra::owner`.
@@ -297,14 +298,14 @@ pub fn hear_noteblock(m: &mut Mob, dimension: &'static str, pos: [i32; 3]) {
     let Some(st) = m.extra.allay.as_mut() else {
         return;
     };
-    let liked_noteblock_cooldown_ticks = TIME_TO_FORGET_NOTEBLOCK;
+    let cooldown = Some(TIME_TO_FORGET_NOTEBLOCK);
     let liked_noteblock_position = st.noteblock;
     match liked_noteblock_position {
         None => {
             st.noteblock = Some(heard);
-            m.extra.ints[2] = liked_noteblock_cooldown_ticks;
+            st.noteblock_cooldown = cooldown;
         }
-        Some(liked) if liked == heard => m.extra.ints[2] = liked_noteblock_cooldown_ticks,
+        Some(liked) if liked == heard => st.noteblock_cooldown = cooldown,
         Some(_) => {}
     }
 }
@@ -325,10 +326,11 @@ fn noteblock_deposit(
     dimension: &str,
     is_note_block: impl Fn([i32; 3]) -> bool,
 ) -> Option<[f64; 3]> {
-    let liked = m.extra.allay.as_ref()?.noteblock?;
+    let state = m.extra.allay.as_ref()?;
+    let liked = state.noteblock?;
     if liked.is_close_enough(dimension, block_pos(base), MAX_NOTEBLOCK_DISTANCE)
         && is_note_block(liked.pos)
-        && m.extra.ints[2] > 0
+        && state.noteblock_cooldown.is_some()
     {
         // `BlockPosTracker(pos.above())`: `Vec3.atCenterOf`.
         return Some([

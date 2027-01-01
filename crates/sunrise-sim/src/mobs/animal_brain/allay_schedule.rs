@@ -82,11 +82,8 @@ impl AllayBehavior {
                 self.timing.running = true;
                 true
             }
-            AllayAction::LikedNoteblockCooldown => {
-                m.extra.ints[2] > 0 && cx.begin(&mut self.timing)
-            }
-            AllayAction::PickupCooldown => {
-                allay::pickup_cooldown(m).is_some() && cx.begin(&mut self.timing)
+            AllayAction::LikedNoteblockCooldown | AllayAction::PickupCooldown => {
+                self.cooldown(m).is_some_and(|ticks| ticks.is_some()) && cx.begin(&mut self.timing)
             }
         }
     }
@@ -110,18 +107,24 @@ impl AllayBehavior {
                     state.pending_delivery = Some(target);
                 }
             }
-            AllayAction::LikedNoteblockCooldown => {
-                if m.extra.ints[2] > 0 {
-                    m.extra.ints[2] -= 1;
+            AllayAction::LikedNoteblockCooldown | AllayAction::PickupCooldown => {
+                if let Some(ticks) = self.cooldown(m) {
+                    let remaining = ticks.filter(|ticks| *ticks > 0);
+                    *ticks = remaining.map(|ticks| ticks - 1);
+                    self.timing.running = remaining.is_some();
                 } else {
                     self.timing.running = false;
                 }
             }
-            AllayAction::PickupCooldown => {
-                let remaining = allay::pickup_cooldown(m).filter(|ticks| *ticks > 0);
-                self.timing.running = remaining.is_some();
-                allay::set_pickup_cooldown(m, remaining.map(|ticks| ticks - 1));
-            }
+        }
+    }
+
+    fn cooldown<'a>(&self, m: &'a mut Mob) -> Option<&'a mut Option<i32>> {
+        let state = m.extra.allay.as_mut()?;
+        match self.action {
+            AllayAction::LikedNoteblockCooldown => Some(&mut state.noteblock_cooldown),
+            AllayAction::PickupCooldown => Some(&mut state.pickup_cooldown),
+            _ => None,
         }
     }
 }
