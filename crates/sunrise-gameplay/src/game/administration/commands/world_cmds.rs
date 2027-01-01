@@ -948,11 +948,11 @@ impl crate::game::ServerGame<'_> {
         };
         let catalog = self.common.motion.attributes().clone();
         let key = catalog.id(attribute).ok_or_else(no_attribute)?;
-        let stand_scale = match target {
-            Target::Stand(stand) if attribute == "minecraft:scale" => Some(stand),
+        let stand_id = match target {
+            Target::Stand(stand) => Some(stand),
             _ => None,
         };
-        let map = if stand_scale.is_some() {
+        let map = if stand_id.is_some() {
             catalog
                 .default_base("minecraft:armor_stand", key)
                 .ok_or_else(no_attribute)?;
@@ -1012,7 +1012,7 @@ impl crate::game::ServerGame<'_> {
             "attribute.base.reset" => {
                 self.write_attribute(lp, target, attribute, AttributeWrite::ResetBase)
                     .ok_or_else(no_attribute)?;
-                let v = if stand_scale.is_some() {
+                let v = if stand_id.is_some() {
                     self.native_target_attribute(lp, target, attribute, ValueKind::Base)
                         .ok_or_else(no_attribute)?
                 } else {
@@ -1069,7 +1069,7 @@ impl crate::game::ServerGame<'_> {
                 )
             }
             _ => {
-                let v = if let Some(stand) = stand_scale {
+                let v = if let Some(stand) = stand_id {
                     let lv = &lp.common.lv;
                     mod_api::EntityId::new(stand)
                         .and_then(|id| lv.store.by_id(id))

@@ -510,6 +510,7 @@ impl crate::game::ServerGame<'_> {
                     new.attachment_lifetime = std::mem::take(&mut slot.attachment_lifetime);
                     let on_ground = new.ground.on_ground;
                     let no_physics = new.no_physics.unwrap_or(new.marker || new.no_gravity);
+                    new.size_answer = slot.size_answer;
                     new.load_scale(Some(slot), self.common.motion.attributes());
                     *slot = new;
                     self.write_loaded_base(lp, key, at, |base| {

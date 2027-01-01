@@ -734,7 +734,7 @@ impl ServerGame<'_> {
                 }
                 self.write_generic_attribute(lp, t, name, id, write, default)
             }
-            Target::Stand(stand) if name == "minecraft:scale" => {
+            Target::Stand(stand) => {
                 let done = self.write_live_attributes(lp, t, name, write, default)?;
                 if done {
                     let lv = &mut lp.common.lv;
@@ -746,7 +746,6 @@ impl ServerGame<'_> {
                 }
                 Some(done)
             }
-            Target::Stand(_) => self.write_generic_attribute(lp, t, name, id, write, default),
             _ => None,
         }
     }
@@ -920,6 +919,122 @@ pub mod tests {
             insert,
         )
         .unwrap();
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_stands_attribute_command_reads_and_writes_its_loaded_instance() {
+        use super::Target;
+        use sunrise_core::nbt::Tag;
+        use sunrise_game_data::text::Text;
+
+        crate::game::native_entity_refs::tests::with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                spawn(game, lp);
+                let stand = Target::Stand(13);
+                let mut nbt = game.entity_tag_in_level(lp, stand, false).unwrap();
+                let Tag::Compound(data) = &mut nbt else {
+                    panic!("expected an armor stand compound");
+                };
+                data.insert(
+                    "attributes".into(),
+                    Tag::List(vec![Tag::compound([
+                        ("id", Tag::String("minecraft:gravity".into())),
+                        ("base", Tag::Double(0.02_f64.to_bits())),
+                    ])]),
+                );
+                game.apply_entity_nbt(lp, stand, nbt).unwrap();
+
+                let label = Text::literal("gravity");
+                let command = |game: &mut crate::game::ServerGame<'_>,
+                               lp: &mut crate::game::server_side::ServerTurn,
+                               id,
+                               value,
+                               modifier| {
+                    game.generic_attribute(
+                        lp,
+                        stand,
+                        id,
+                        "minecraft:gravity",
+                        (&label, &label),
+                        (value, 100.0, modifier, "add_value"),
+                    )
+                    .unwrap()
+                    .0
+                };
+                // Java 26.3 loads the NBT base and commands edit that same instance.
+                assert_eq!(command(game, lp, "attribute.base.get", 0.0, ""), 2);
+                assert_eq!(
+                    command(game, lp, "attribute.modifier.add", 0.01, "test:gravity"),
+                    1
+                );
+                assert_eq!(command(game, lp, "attribute.get", 0.0, ""), 3);
+                assert_eq!(
+                    read(game, lp, 13, "minecraft:gravity"),
+                    (Some(0.03), Some(0.02))
+                );
+                assert_eq!(
+                    command(
+                        game,
+                        lp,
+                        "attribute.modifier.value.get",
+                        0.0,
+                        "test:gravity"
+                    ),
+                    1
+                );
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_stand_nbt_update_preserves_a_valid_size_answer() {
+        use super::Target;
+        use sunrise_core::nbt::Tag;
+        use sunrise_sim::pose::SizeAnswer;
+
+        crate::game::native_entity_refs::tests::with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                spawn(game, lp);
+                let target = Target::Stand(13);
+                let lv = &mut lp.common.lv;
+                let key = lv
+                    .store
+                    .by_id(mod_api::EntityId::new(13).unwrap())
+                    .unwrap()
+                    .entity_key()
+                    .unwrap();
+                let stand = lv.bodies.armor_stands.get_mut(key).unwrap();
+                let size = [1.5, 2.0, 1.0];
+                stand.size_answer = Some(SizeAnswer {
+                    pose: mod_api::Pose::Standing,
+                    vanilla: stand.default_dimensions(),
+                    size: Some(size),
+                });
+
+                let mut tag = game.entity_tag_in_level(lp, target, false).unwrap();
+                game.apply_entity_nbt(lp, target, tag.clone()).unwrap();
+                assert_eq!(
+                    lp.common
+                        .lv
+                        .bodies
+                        .armor_stands
+                        .get(key)
+                        .unwrap()
+                        .dimensions(),
+                    size
+                );
+                assert_eq!(lp.common.lv.store.bounds(key).unwrap().size().x, 1.5);
+
+                let Tag::Compound(data) = &mut tag else {
+                    panic!("expected an armor stand compound");
+                };
+                data.insert("Marker".into(), Tag::Byte(1));
+                game.apply_entity_nbt(lp, target, tag).unwrap();
+                assert_eq!(lp.common.lv.store.bounds(key).unwrap().size(), Vec3::ZERO);
+            });
+        });
     }
 
     pub fn read(
