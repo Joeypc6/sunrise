@@ -2349,6 +2349,10 @@ impl crate::game::ServerGame<'_> {
                             .filter(|(k, _)| Some(*k) != guest_slot)
                             .map(|(_, (_, view))| view),
                     ),
+                    |uuid| {
+                        let at = crate::game::server_side::ServerAtRef { g: self, lp };
+                        sunrise_sim::mobs::WhoLookup::owner_combat(&at, uuid)
+                    },
                     |entity| {
                         host_identity.is_some_and(|(_, own)| own == entity)
                             || st.guests.iter().any(|(conn, _)| {
