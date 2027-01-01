@@ -2165,20 +2165,32 @@ impl crate::game::ServerGame<'_> {
         if !self.common.clock.runs_normally() || lp.common.lv.bodies.carts.is_empty() {
             return;
         }
-        let mut scratch = std::mem::take(&mut self.server.cart_push_scratch);
-        scratch.near.clear();
-        scratch.rebuild(&lp.common.lv.store, &lp.common.lv.bodies.carts);
-        self.cart_grid_candidates(&mut scratch, bb);
-        for k in 0..scratch.near.len() {
-            let cart = scratch.keys[scratch.near[k] as usize];
+        let mut carts = Vec::new();
+        lp.common.lv.store.visit(
+            bb,
+            QueryRoute::Typed {
+                test: &FamilyTest(Family::Cart),
+                max: 0,
+            },
+            |hit| {
+                if let QueryHit::Occupant(ServerOccupant::Entity(key)) = hit {
+                    carts.push(key);
+                }
+                QueryControl::Continue
+            },
+        );
+        for cart in carts {
+            let cart_team = cart_id(lp, cart).and_then(|id| self.team_with_owner(lp, id, || None));
+            if !pushable_by(self.player_team(lp), cart_team, true) {
+                continue;
+            }
             if let Some((xa, za)) = self.player_pushes_cart(lp, cart, feet, bb)
                 && let Some(p) = lp.common.pl.player.as_mut()
             {
                 p.velocity = p.velocity.add_vector(Vec3::new(xa / 4.0, 0.0, za / 4.0));
+                p.request_sync(sunrise_sim::store::entity_store::SyncBits::NEEDS);
             }
         }
-        scratch.near.clear();
-        self.server.cart_push_scratch = scratch;
     }
     /// Fill `scratch.near` with the grid's carts that may meet `bb`, or every cart when the grid cannot say.
     fn cart_grid_candidates(&self, scratch: &mut CartPushScratch, bb: Aabb) {
@@ -2216,6 +2228,8 @@ impl crate::game::ServerGame<'_> {
         za = za / d * pow * f64::from(0.1f32) * 0.5;
         let v = base.velocity;
         self.put_body_velocity(lp, cart, Vec3::new(v.x - xa, v.y, v.z - za));
+        self.edit_server(lp)
+            .request_sync(cart, sunrise_sim::store::entity_store::SyncBits::NEEDS);
         Some((xa, za))
     }
     /// `AbstractMinecart.push(mob)` from each mob walking into a cart: the cart gets the push and a mob that carries no one a quarter of it back; bats push nothing.
