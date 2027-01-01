@@ -1803,6 +1803,11 @@ pub enum MobEvent {
         motion: [f64; 3],
         pickup_delay: i32,
     },
+    AllayThrowItem {
+        mob: u32,
+        stack: crate::items::ItemStack,
+        target: [f64; 3],
+    },
     /// `AllayAi.throwItem` credits the player whose item the allay holds.
     AllayDropItemOnBlock {
         player: [i32; 4],
@@ -2100,8 +2105,8 @@ pub enum MobEvent {
     },
     /// A villager throws a hero's gift (a loot table) toward the player.
     ThrowGift {
+        mob: u32,
         table: String,
-        from: [f64; 3],
         to: [f64; 3],
     },
     /// A patrol leader hands its patrol target to a companion.

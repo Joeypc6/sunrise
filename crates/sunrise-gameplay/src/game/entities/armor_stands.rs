@@ -1920,24 +1920,23 @@ impl crate::game::ServerGame<'_> {
         let a = stand.clone();
         let removed = self.remove_armor_stand_after(lp, key, |game, lp| {
             let (width, height) = stand_box(&a);
-            let center = [at[0], at[1] + if a.small { 0.4875 } else { 0.9875 }, at[2]];
+            let block_pos = [
+                at[0].floor() as i32,
+                at[1].floor() as i32,
+                at[2].floor() as i32,
+            ];
             let mut stand = ItemStack::new("minecraft:armor_stand", 1);
             if let Some(name) = &a.custom_name {
                 stand
                     .data_mut()
                     .set_loot_name("minecraft:custom_name", &name.component());
             }
-            game.spawn_item(lp, stand, center, [0.0; 3], 10);
+            game.pop_resource(lp, block_pos, stand);
             game.server_play_sound("minecraft:entity.armor_stand.break", at, 1.0, 1.0);
             game.armor_stand_death_drops(lp, key, &a, damage_type, causing_id);
-            for stack in a.equipment.into_iter().flatten() {
-                let r = lp.common.lv.world.random.get_mut();
-                let v = [
-                    f64::from(r.next_float()) * 0.2 - 0.1,
-                    0.2,
-                    f64::from(r.next_float()) * 0.2 - 0.1,
-                ];
-                game.spawn_item(lp, stack, center, v, 10);
+            let (pos, drops) = broken_armor_stand_equipment(a, Vec3::new(at[0], at[1], at[2]));
+            for stack in drops {
+                game.pop_resource(lp, pos, stack);
             }
             game.show_breaking_particles(lp, at, f64::from(width), f64::from(height));
         });

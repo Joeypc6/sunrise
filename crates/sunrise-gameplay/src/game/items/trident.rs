@@ -1423,8 +1423,8 @@ impl crate::game::ServerGame<'_> {
                     rest
                 }
             };
-            if let Some(rest) = rest {
-                self.spawn_item(lp, rest, [by.feet.x, by.feet.y, by.feet.z], [0.0; 3], 0);
+            if rest.is_some() {
+                return false;
             }
         }
         // Player.take, for a creative thrower's trident too: the clients near
