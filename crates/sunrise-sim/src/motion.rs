@@ -253,11 +253,13 @@ impl MotionResources {
             fluids: FluidResources::new(assets, facts)?,
             player_supplier,
             player_movement_speed,
-            blocks: properties.bind(&MovementTags {
-                fences: tag("minecraft:fences"),
-                walls: tag("minecraft:walls"),
-                suppresses_bounce: tag("minecraft:suppresses_bounce"),
-            })?,
+            blocks: properties
+                .bind(&MovementTags {
+                    fences: tag("minecraft:fences"),
+                    walls: tag("minecraft:walls"),
+                    suppresses_bounce: tag("minecraft:suppresses_bounce"),
+                })?
+                .with_redstone_ore(|state| facts.get(state).is_redstone_ore()),
             climbable: tag("minecraft:climbable"),
             causes_suffocation: tag("minecraft:causes_suffocation"),
             soul_speed_blocks: tag("minecraft:soul_speed_blocks"),
@@ -1755,6 +1757,7 @@ pub fn block_support_at(
 /// An interrupted server block walk, holding no borrow of the acting body or its level.
 pub struct PlayerBlockWalk {
     pass: BlockPass,
+    ore_step: Option<BlockPos>,
     movements: Vec<sunrise_world::entity_move::MovementRecord>,
     sweep: crate::block_contact::MovementSweep,
     // LOOKUP
@@ -1763,6 +1766,11 @@ pub struct PlayerBlockWalk {
 }
 
 impl PlayerBlockWalk {
+    /// Finish the ore's step on the live server before resuming the walk.
+    pub fn take_ore_step(&mut self) -> Option<BlockPos> {
+        self.ore_step.take()
+    }
+
     fn run(&mut self, world: &mut MotionWorld<'_, '_, '_>, pause: bool) -> Result<bool> {
         // Skip early ServerStuck and replayed client ticks, which revisit already-dispatched contacts.
         let fluid_part = crate::block_contact::HOOKS.get().and_then(|hooks| {

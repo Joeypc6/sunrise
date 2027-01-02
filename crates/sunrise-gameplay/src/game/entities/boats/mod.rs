@@ -885,6 +885,11 @@ impl crate::game::ServerGame<'_> {
             let Some((base, b)) = boat_row(lp, key) else {
                 return true;
             };
+            let (at, ground) = (base.position(), b.ground);
+            self.body_step_on_redstone_ore(lp, at, &ground);
+            let Some((base, b)) = boat_row(lp, key) else {
+                return true;
+            };
             let (before, was_freezing) = (base.fire_ticks, b.ticks_frozen > 0);
             let cells = self.awaiting_blocks_along(lp, movement, |p| b.bounds_at(p));
             let _ = self.press_blocks_inside(lp, cells);
