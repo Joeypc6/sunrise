@@ -813,6 +813,10 @@ pub enum Pause {
     },
     /// The mob's `InsideEffects` collector is ready to flush against the live level.
     InsideEffects(InsidePause),
+    /// `LivingEntity.pushEntities` for overlapping boats, after travel and freezing.
+    PushBoats {
+        no_ai: bool,
+    },
     /// `LivingEntity.updatingUsingItem` raised this tick's spear stabs. `LivingEntity.stabAttack` hurts and pushes each target and slows the attacker (`causeExtraKnockback`) before `aiStep` moves it, so the owner settles them before resuming. They are the last `events` of the tick's events; the ones before them (the base tick's sounds, a leash break) keep their usual delivery.
     Stab {
         events: usize,
@@ -1201,6 +1205,7 @@ fn settle_hostless(
         | Pause::RegisterBehaviors { .. }
         | Pause::Breeding { .. } => unreachable!("a hostless tick cannot reach this pause"),
         Pause::InsideEffects(_) => unreachable!("hostless inside-block flush cannot pause"),
+        Pause::PushBoats { .. } => unreachable!("hostless boat push cannot pause"),
     }
 }
 
@@ -2156,8 +2161,15 @@ fn continue_ai_tail(
                 AiStage::Push
             }
             AiStage::Push => {
-                push_entities_until_hurt(m, base, synced, w, level, events, pause_damage)
-                    .map_or(AiStage::AfterPush, AiStage::PushTail)
+                if let Some(push) =
+                    push_entities_until_hurt(m, base, synced, w, level, events, pause_damage)
+                {
+                    AiStage::PushTail(push)
+                } else if pause_damage && has_overlapping_boat(m, base, w) {
+                    return TickProgress::Paused(Pause::PushBoats { no_ai });
+                } else {
+                    AiStage::AfterPush
+                }
             }
             AiStage::PushTail(push) => {
                 apply_entity_pushes(
@@ -2170,6 +2182,9 @@ fn continue_ai_tail(
                     true,
                     push.player_before_hurt,
                 );
+                if pause_damage && has_overlapping_boat(m, base, w) {
+                    return TickProgress::Paused(Pause::PushBoats { no_ai });
+                }
                 AiStage::AfterPush
             }
             AiStage::AfterPush => {
@@ -2294,6 +2309,53 @@ pub(super) fn resume_after_inside_effects(
         no_ai,
         true,
         AiStage::Freeze,
+        None,
+    )
+}
+
+fn has_overlapping_boat(m: &Mob, base: &EntityBase, w: &MobWorld) -> bool {
+    if w.leash_boats.is_empty() {
+        return false;
+    }
+    let bb = m.bounds(base);
+    w.leash_boats.iter().any(|(_, b)| {
+        let half = b.width / 2.0;
+        let boat_bb = Aabb::new(
+            Vec3::new(b.position.x - half, b.position.y, b.position.z - half),
+            Vec3::new(
+                b.position.x + half,
+                b.position.y + b.height,
+                b.position.z + half,
+            ),
+        );
+        bb.intersects(boat_bb)
+    })
+}
+
+/// Resume a mob after the owning `Game` ran `mob_pushes_boats` at `LivingEntity.pushEntities`.
+pub(super) fn resume_after_push_boats(
+    m: &mut Mob,
+    base: &mut EntityBase,
+    synced: &mut MobSyncedWork,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+    no_ai: bool,
+) -> TickProgress {
+    let removed = base.is_removed() || synced.pending_removal().is_some();
+    if removed {
+        return TickProgress::Complete(false);
+    }
+    continue_ai_tail(
+        m,
+        base,
+        synced,
+        w,
+        level,
+        events,
+        no_ai,
+        true,
+        AiStage::AfterPush,
         None,
     )
 }
