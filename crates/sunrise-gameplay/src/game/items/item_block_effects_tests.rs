@@ -197,6 +197,65 @@ fn an_item_without_physics_enters_no_end_gateway() {
     });
 }
 
+/// An item that fell through a portal and rests under it meets the portal again until its next move, which `tickCount`
+/// and its id put up to 3 ticks later.
+#[test]
+#[ignore = "daily"]
+fn an_item_at_rest_meets_the_portals_of_its_last_move() {
+    let floor = "setblock 4 198 4 stone";
+    let portal = "setblock 4 200 4 nether_portal";
+    for (commands, again) in [(&[floor, portal][..], true), (&[floor][..], false)] {
+        with_level(Dim::Overworld, commands, |game, lp| {
+            // Of two ids in a row, one at least is not due to move on the tick after its fall.
+            for item in ["coal", "stick"] {
+                let nbt = format!(
+                    r#"{{Item:{{id:"minecraft:{item}"}},PortalCooldown:9,Motion:[0d,-3d,0d]}}"#
+                );
+                game.summon_with_nbt(lp, "minecraft:item", [FREE, 201.1, 4.5], &nbt)
+                    .unwrap()
+                    .expect("the summoned item");
+            }
+            tick(game, lp);
+            let last_moves = |lp: &ServerTurn| -> Vec<_> {
+                let items = lp.common.lv.bodies.items.iter();
+                items.map(|(k, i)| (k, i.last_move.unwrap())).collect()
+            };
+            let falls = last_moves(lp);
+            assert_eq!(falls.len(), 2);
+            let mut rests = 0;
+            for n in 0..3 {
+                tick(game, lp);
+                for (key, last) in last_moves(lp) {
+                    assert_eq!(motion(lp, key).0.y, 199.0);
+                    if falls.contains(&(key, last)) {
+                        rests += 1;
+                        let left = lp.lv.portal_states.entities[&id(lp, key)].cooldown;
+                        assert_eq!(left, if again { 300 } else { 7 - n }, "tick {n}");
+                    }
+                }
+            }
+            assert!(rests > 0);
+        });
+    }
+}
+
+/// `ShulkerBullet.tick` handles the portal its move ended in at once.
+#[test]
+#[ignore = "daily"]
+fn a_shulker_bullet_leaves_through_a_gateway_in_the_tick_it_meets_it() {
+    let gateway = "end_gateway{Age:200L,exit_portal:[I;8,210,8],ExactTeleport:1b}";
+    with_block(Dim::Overworld, gateway, |game, lp| {
+        run(
+            game,
+            lp,
+            "summon shulker_bullet 4.5 200.3 4.5 {NoGravity:1b}",
+        );
+        tick(game, lp);
+        let bullet = lp.common.lv.bodies.projectiles.iter().next().unwrap().0;
+        assert_eq!(motion(lp, bullet).0.y, 210.0);
+    });
+}
+
 /// `WebBlock.entityInside` (`makeStuckInBlock`) and `BubbleColumnBlock.entityInside`.
 #[test]
 #[ignore = "daily"]
