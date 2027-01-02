@@ -292,3 +292,116 @@ fn guest_boat_push_runs_after_boat_tick_from_post_travel_pose() {
         },
     );
 }
+
+/// A seated guest still pushes a nearby boat, and a guest on a ladder gets no push back.
+#[test]
+#[ignore = "daily"]
+fn a_seated_guest_and_a_climbing_guest_push_boats() {
+    sunrise_gameplay_common::game::in_own_process(
+        concat!(
+            module_path!(),
+            "::a_seated_guest_and_a_climbing_guest_push_boats"
+        )
+        .split_once("::")
+        .unwrap()
+        .1,
+        || {
+            with_game_role(fixture_root(), ExecutionRole::IntegratedServer, |game| {
+                game.with_turn(|game, lp| {
+                    open_fixture_hub(game, lp);
+                    let _rx = add_fixture_guest_listening(game, 12);
+                    game.ensure_datapacks(lp);
+                    game.build_registries();
+                    for cx in -1..=1 {
+                        for cz in -1..=1 {
+                            lp.common
+                                .lv
+                                .world
+                                .chunks
+                                .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
+                        }
+                    }
+                    let registry = &game.pack.assets.registry;
+                    let stone = registry.default_state("minecraft:stone").unwrap();
+                    let ladder = registry.default_state("minecraft:ladder").unwrap();
+                    for x in -3..=4 {
+                        for z in -3..=4 {
+                            lp.common.lv.world.set(x, 63, z, stone).unwrap();
+                        }
+                    }
+                    admit_fixture_guests(game, lp, &[12]);
+                    game.server
+                        .lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .update_guest(12, |g| {
+                            g.loaded = true;
+                            g.load_timeout = 0;
+                        })
+                        .unwrap();
+                    let stand = |game: &mut crate::game::ServerGame<'_>| {
+                        with_guest_body(game, 12, |parts| {
+                            let m = parts.body.motion_mut().unwrap();
+                            m.position = Vec3::new(0.0, 64.0, 0.0);
+                            m.velocity = Vec3::ZERO;
+                            m.ground.on_ground = true;
+                        });
+                    };
+                    let boat = |game: &mut crate::game::ServerGame<'_>,
+                                lp: &mut crate::game::server_side::ServerTurn,
+                                x: f64| {
+                        game.summon_with_nbt(lp, "minecraft:oak_boat", [x, 64.0, 0.0], "{}")
+                            .unwrap()
+                            .expect("summon oak_boat");
+                        lp.common.lv.bodies.boats.iter().last().unwrap().0
+                    };
+
+                    stand(game);
+                    let beside = boat(game, lp, 0.7);
+                    lp.common.lv.world.set(0, 64, 0, ladder).unwrap();
+                    game.tick_mobs(lp).unwrap();
+                    let velocity = |lp: &crate::game::server_side::ServerTurn, key| {
+                        lp.common.lv.store.base(key).unwrap().velocity.x
+                    };
+                    assert_eq!(velocity(lp, beside), 0.0, "a climber is not picked to push");
+                    game.tick_guest_connections(lp, false).unwrap();
+                    assert!(velocity(lp, beside) > 0.0, "the climber pushes the boat");
+                    let recoil = game
+                        .as_player(lp, 12, |_, lp| {
+                            lp.common.pl.player.as_ref().unwrap().velocity.x
+                        })
+                        .unwrap();
+                    assert_eq!(recoil, 0.0, "a climber is not pushed back");
+
+                    lp.common
+                        .lv
+                        .world
+                        .set(0, 64, 0, sunrise_world::registry::BlockStateId(0))
+                        .unwrap();
+                    stand(game);
+                    game.put_body_velocity(lp, beside, Vec3::ZERO);
+                    let seat = boat(game, lp, -0.2);
+                    let seat_id = lp.common.lv.store.base(seat).unwrap().id.get();
+                    let key = game.server.lan.as_ref().unwrap().hub.guests[0].player;
+                    let rider = game.server.players.player_body_of(key).unwrap();
+                    let vehicle = game.mint_wire_actor(lp, seat_id).unwrap();
+                    game.start_riding_actor(
+                        lp,
+                        crate::game::server_side::actors::ActorRef::Player(rider),
+                        vehicle,
+                        true,
+                        crate::game::server_side::ride_transitions::RideCause::Load,
+                    )
+                    .unwrap();
+                    game.tick_guest_connections(lp, false).unwrap();
+                    assert!(
+                        velocity(lp, beside) > 0.0,
+                        "a seated guest pushes the boat beside"
+                    );
+                    assert_eq!(velocity(lp, seat), 0.0, "never its own vehicle");
+                });
+            });
+        },
+    );
+}
