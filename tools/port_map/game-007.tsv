@@ -138,9 +138,9 @@ GiveGiftToHero.canStillUse	inline	crates/sunrise-sim/src/mobs/villager_brain.rs:
 GiveGiftToHero.stop	inline	crates/sunrise-sim/src/mobs/villager_brain.rs::do_stop	next gift in 600 to 6600 ticks, memories cleared
 GiveGiftToHero.throwGift	port	crates/sunrise-gameplay/src/game/mobs/raids/mod.rs::throw_gift	loot table by profession (villager::gift_table), tossed toward the player
 GiveGiftToHero.isWithinThrowingDistance	inline	crates/sunrise-sim/src/mobs/villager_brain.rs::tick_or_stop	block distance under 5
-GoAndGiveItemsToTarget.start	inline	crates/sunrise-sim/src/mobs/allay.rs::tick	the Deliver goal flies to the deposit
-GoAndGiveItemsToTarget.tick	port	crates/sunrise-gameplay/src/allays.rs::allay_deliver	within 3 blocks of the deposit it throws one item a tick
-GoAndGiveItemsToTarget.canThrowItemToTarget	inline	crates/sunrise-sim/src/mobs/allay.rs::can_use	holding something and a deposit (note block or tame owner) exists
+GoAndGiveItemsToTarget.start	inline	crates/sunrise-sim/src/mobs/animal_brain/allay_schedule.rs::AllayBehavior::try_start	sets the look and walk targets
+GoAndGiveItemsToTarget.tick	port	crates/sunrise-sim/src/mobs/allay.rs::deliver	within 3 blocks of the deposit it throws one item a tick
+GoAndGiveItemsToTarget.canThrowItemToTarget	inline	crates/sunrise-sim/src/mobs/animal_brain/allay_schedule.rs::AllayBehavior::try_start	carried inventory and a deposit target are present
 GoToClosestVillage.create	port	crates/sunrise-sim/src/mobs/villager_brain.rs::try_start	B::GoToClosestVillage arm: five tries at a land position closer to a village
 GoToPotentialJobSite.checkExtraStartConditions	inline	crates/sunrise-sim/src/mobs/villager_brain.rs::try_start	idle, work or play activity
 GoToPotentialJobSite.tick	inline	crates/sunrise-sim/src/mobs/villager_brain.rs::tick_or_stop	walk to the potential job site

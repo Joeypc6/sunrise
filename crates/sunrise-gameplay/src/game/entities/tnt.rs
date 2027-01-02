@@ -445,12 +445,8 @@ impl ServerGame<'_> {
             let silent = self.entity_silent(lp, id);
             let (owner, guest) = self.tnt_owner(lp, id, owner, guest);
             let in_water = self.bounds_in_water(lp, bounds);
-            let removed = lp
-                .common
-                .lv
-                .store
-                .base(key)
-                .map(sunrise_sim::health::DamageEntity::from);
+            let removed =
+                sunrise_sim::mobs::combat::SourceName::capture_in(lp.common.lv.store.view(), key);
             if self.take_removed_tnt(lp, id).is_none() {
                 return Ok(());
             }

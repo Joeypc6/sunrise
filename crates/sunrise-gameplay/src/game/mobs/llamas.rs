@@ -197,7 +197,7 @@ impl ServerGame<'_> {
                     .and_then(|m| m.take_body_equipment())
                     .expect("the carpet was just seen");
                 self.server_play_sound("minecraft:item.llama_carpet.unequip", at, 1.0, 1.0);
-                self.spawn_item(lp, carpet, at, [0.0, 0.2, 0.0], 10);
+                self.mob_shear_drop(lp, key, carpet);
                 self.damage_held_tool(lp);
                 self.mob_equip_event(lp, id, pos, false);
                 return true;

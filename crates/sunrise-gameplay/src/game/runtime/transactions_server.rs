@@ -3503,7 +3503,7 @@ impl crate::game::ServerGame<'_> {
                 }
             },
             After::Drop(pos, stack) => {
-                self.spawn_item(lp, stack, pos.map(|p| f64::from(p) + 0.5), [0.0; 3], 10);
+                self.spawn_item_thrown(lp, stack, pos.map(|p| f64::from(p) + 0.5), [0.0; 3], 10);
             }
             After::PlayerDrop { .. }
             | After::PlayerRespawn { .. }
@@ -3522,7 +3522,7 @@ impl crate::game::ServerGame<'_> {
                     self.lan_send_station(lp, conn);
                 }
             }
-            After::Spawn(at, stack) => self.spawn_item(lp, stack, at, [0.0; 3], 10),
+            After::Spawn(at, stack) => self.spawn_item_thrown(lp, stack, at, [0.0; 3], 10),
             After::Emptied(id) => {
                 let lv = &lp.common.lv;
                 let emptied = entity_key_of(&lv.store, id).filter(|&key| {

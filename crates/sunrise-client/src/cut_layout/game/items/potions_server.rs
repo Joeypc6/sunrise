@@ -1356,11 +1356,16 @@ pub(crate) mod host_write_effect_tests {
                                 lp.common.pl.player.as_ref().unwrap().health.dead_or_dying(),
                                 "the tick killed its holder through the host"
                             );
-                            // Sunrise clears a dead player's effects on the next tick_mob_effects pass.
+                            // Active effects keep ticking while dead until death_time == 20 removal.
                             game.tick_mob_effects(lp);
-                            assert!(
-                                lp.common.pl.potion_effects.list.is_empty(),
-                                "the dead holder's effects left on the next pass"
+                            assert_eq!(
+                                lp.common
+                                    .pl
+                                    .potion_effects
+                                    .get(id)
+                                    .map(|effect| effect.duration),
+                                Some(38),
+                                "the dead holder's effect keeps counting down on the next pass"
                             );
                         }
                         APPEND_EFFECT => {

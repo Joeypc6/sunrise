@@ -8,7 +8,7 @@ impl crate::game::ServerGame<'_> {
         shot: u32,
         p: &Projectile,
     ) -> Attack {
-        let mut attack = match p.owner {
+        let mut attack = match self.resolved_projectile_owner(lp, p.owner, p.guest) {
             Some(Who::Player) => self
                 .player_entity_id_by_connection(lp, p.guest)
                 .or(lp.pl.combat.0.enchantment_projectile_attacker)

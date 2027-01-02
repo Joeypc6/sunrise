@@ -743,7 +743,7 @@ impl crate::game::ServerGame<'_> {
             );
         }
         for stack in drops {
-            self.spawn_item(lp, stack, at, [0.0; 3], 10);
+            self.spawn_item_own(lp, stack, at, 10);
         }
     }
     /// `ServerExplosion.hurtEntities` for item frames: a frame within the blast

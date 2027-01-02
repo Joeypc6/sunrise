@@ -8,6 +8,7 @@ use crate::game::server_side::native_mob_refs::mob_row;
 use sunrise_core::geometry::trig;
 use sunrise_core::random::RandomSource;
 use sunrise_game_data::text::Text;
+use sunrise_gameplay_common::game::native_living_body::NativeLivingBodyGameExt6 as _;
 use sunrise_level::sim_settings::SOUND_SOURCES;
 use sunrise_sim::{
     mobs::{DamageKind, MobEvent, Who, finalize},
@@ -163,10 +164,11 @@ impl crate::game::ServerGame<'_> {
             Some(Arg::Entity(_)) => self.entities(lp, ctx, "cause", false)?.first().copied(),
             _ => None,
         };
-        let from = match ctx.get("location") {
+        let raw_position = match ctx.get("location") {
             Some(Arg::Coords(_)) => self.position_arg(lp, ctx, "location"),
-            _ => by.and_then(|t| self.target_position(lp, t)),
+            _ => None,
         };
+        let from = raw_position.or_else(|| by.and_then(|t| self.target_position(lp, t)));
         // Destruction can remove the target before its success message is built.
         let discarded_name = matches!(
             target,
@@ -182,8 +184,17 @@ impl crate::game::ServerGame<'_> {
         .then(|| self.target_name(lp, target));
         // `DamageCommand` hurts in the source's level, whose `broadcastDamageEvent` tracks no player elsewhere.
         let tracked = self.target_level(lp, target) == lp.common.lv.dim();
-        let hurt =
-            self.hurt_target_tracked(lp, target, amount, &ty, by, cause.or(by), from, tracked);
+        let hurt = self.hurt_target_tracked(
+            lp,
+            target,
+            amount,
+            &ty,
+            by,
+            cause.or(by),
+            from,
+            raw_position,
+            tracked,
+        );
         if !hurt {
             return Err(err("commands.damage.invulnerable", &[]));
         }
@@ -217,7 +228,7 @@ impl crate::game::ServerGame<'_> {
         cause: Option<Target>,
         from: Option<[f64; 3]>,
     ) -> bool {
-        self.hurt_target_tracked(lp, target, amount, ty, by, cause, from, true)
+        self.hurt_target_tracked(lp, target, amount, ty, by, cause, from, None, true)
     }
 
     /// `hurt_target` for a hit whose level may not track the player it hurts (`tracked`).
@@ -230,6 +241,7 @@ impl crate::game::ServerGame<'_> {
         by: Option<Target>,
         cause: Option<Target>,
         from: Option<[f64; 3]>,
+        raw_position: Option<[f64; 3]>,
         tracked: bool,
     ) -> bool {
         // Resolve the damage registry at the shared command/API boundary before
@@ -241,7 +253,8 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         let attacker = cause.and_then(|t| self.network_entity_id(lp, t));
-        let attack = self.command_attack(lp, attacker.unwrap_or(0), by);
+        let mut attack = self.command_attack(lp, attacker.unwrap_or(0), by);
+        attack.raw_position = raw_position;
         self.with_attack(lp, attack, |g, lp| {
             g.hurt_target_from_source(lp, target, amount, ty, by, cause, from, tracked)
         })
@@ -947,18 +960,42 @@ impl crate::game::ServerGame<'_> {
         };
         let catalog = self.common.motion.attributes().clone();
         let key = catalog.id(attribute).ok_or_else(no_attribute)?;
-        let map = self
-            .generic_attributes(lp, target)
-            .ok_or_else(no_attribute)?;
-        if !map.has(key) {
-            return Err(no_attribute());
-        }
+        let stand_id = match target {
+            Target::Stand(stand) => Some(stand),
+            _ => None,
+        };
+        let map = if stand_id.is_some() {
+            catalog
+                .default_base("minecraft:armor_stand", key)
+                .ok_or_else(no_attribute)?;
+            None
+        } else {
+            let map = self
+                .generic_attributes(lp, target)
+                .ok_or_else(no_attribute)?;
+            if !map.has(key) {
+                return Err(no_attribute());
+            }
+            Some(map)
+        };
         let (message, args, result) = match id {
             "attribute.get" | "attribute.base.get" => {
-                let v = if id == "attribute.get" {
-                    map.value(key).map_err(|_| no_attribute())?
+                let computed = id == "attribute.get";
+                let v = if let Some(map) = map {
+                    if computed {
+                        map.value(key)
+                    } else {
+                        map.base_value(key)
+                    }
+                    .map_err(|_| no_attribute())?
                 } else {
-                    map.base_value(key).map_err(|_| no_attribute())?
+                    let kind = if computed {
+                        ValueKind::Computed
+                    } else {
+                        ValueKind::Base
+                    };
+                    self.native_target_attribute(lp, target, attribute, kind)
+                        .ok_or_else(no_attribute)?
                 };
                 let k = if id == "attribute.get" {
                     "commands.attribute.value.get.success"
@@ -987,10 +1024,14 @@ impl crate::game::ServerGame<'_> {
             "attribute.base.reset" => {
                 self.write_attribute(lp, target, attribute, AttributeWrite::ResetBase)
                     .ok_or_else(no_attribute)?;
-                let v = self
-                    .generic_attributes(lp, target)
-                    .and_then(|map| map.base_value(key).ok())
-                    .unwrap_or(0.0);
+                let v = if stand_id.is_some() {
+                    self.native_target_attribute(lp, target, attribute, ValueKind::Base)
+                        .ok_or_else(no_attribute)?
+                } else {
+                    self.generic_attributes(lp, target)
+                        .and_then(|map| map.base_value(key).ok())
+                        .unwrap_or(0.0)
+                };
                 (
                     "commands.attribute.base_value.reset.success",
                     vec![description.clone(), name.clone(), java_double_text(v)],
@@ -1040,9 +1081,30 @@ impl crate::game::ServerGame<'_> {
                 )
             }
             _ => {
-                let v = map
-                    .modifier_value(key, modifier_id)
-                    .map_err(|_| no_modifier())?;
+                let v = if let Some(stand) = stand_id {
+                    let lv = &lp.common.lv;
+                    mod_api::EntityId::new(stand)
+                        .and_then(|id| lv.store.by_id(id))
+                        .and_then(|row| row.entity_key())
+                        .and_then(|key| lv.bodies.armor_stands.get(key))
+                        .and_then(|stand| {
+                            stand.live.modifiers(
+                                &catalog,
+                                "minecraft:armor_stand",
+                                attribute,
+                                Vec::new,
+                            )
+                        })
+                        .and_then(|modifiers| {
+                            modifiers
+                                .iter()
+                                .find(|modifier| modifier.id() == modifier_id)
+                        })
+                        .map(sunrise_world::attributes::Modifier::amount)
+                } else {
+                    map.and_then(|map| map.modifier_value(key, modifier_id).ok())
+                }
+                .ok_or_else(no_modifier)?;
                 (
                     "commands.attribute.modifier.value.get.success",
                     vec![

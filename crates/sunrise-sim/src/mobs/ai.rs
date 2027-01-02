@@ -3265,7 +3265,7 @@ fn finish_server_ai_step_from(
 ) -> ControlFlow<AiPause> {
     // A creaking looked at stands still: its navigation, move, look and jump controls wait (CreakingPathNavigation and the Creaking*Control).
     let frozen = super::creaking::is_creaking(m) && !super::creaking::can_move(m);
-    let animal_brain_active = m.species() == Species::Sniffer
+    let animal_brain_active = matches!(m.species(), Species::Allay | Species::Sniffer)
         || m.species() == Species::HappyGhast && m.is_baby()
         || m.species() == Species::CopperGolem
         || m.species() == Species::Axolotl
@@ -3320,9 +3320,6 @@ fn finish_server_ai_step_from(
     if m.species() == Species::Warden {
         // Warden.customServerAiStep: the brain and its bookkeeping.
         super::warden::server_ai_step(m, base, synced, w, level, events);
-    }
-    if m.species() == Species::Allay {
-        super::animal_brain::tick_sensors(m, base, synced.read(), w, level.damage_tags());
     }
     // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's only while it is a ghastling), then updateActivity.
     if animal_brain_active

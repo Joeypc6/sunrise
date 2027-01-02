@@ -3971,15 +3971,7 @@ impl crate::game::ServerGame<'_> {
                     if let Some(base) = base
                         && synced.is_some()
                     {
-                        let pos = base.position();
-                        flush_damage_events(
-                            &host.hub,
-                            hub_level,
-                            &players,
-                            base.id.get() as i32,
-                            [pos.x, pos.y, pos.z],
-                            events,
-                        );
+                        flush_damage_events(&host.hub, hub_level, base.id.get() as i32, events);
                     } else {
                         events.clear();
                     }
@@ -4038,13 +4030,10 @@ impl crate::game::ServerGame<'_> {
                 if let Some(base) = store.base(key) {
                     let id = base.id.get();
                     let dead = !d.alive();
-                    let at = [base.position().x, base.position().y, base.position().z];
                     flush_damage_events(
                         &host.hub,
                         hub_level,
-                        &players,
                         id as i32,
-                        at,
                         &mut d.pending_damage_events,
                     );
                     let anim = LanAnim {
@@ -4399,13 +4388,11 @@ fn clear_damage_events(bodies: &mut LevelBodies) {
 fn flush_damage_events(
     hub: &Hub,
     level: sunrise_sim::lan::hub::levels::HubLevelId,
-    players: &impl sunrise_sim::lan::PlayerBodies,
     id: i32,
-    at: [f64; 3],
-    events: &mut Vec<(&'static str, Option<i32>, Option<i32>)>,
+    events: &mut Vec<sunrise_sim::health::DamageEventSource<&'static str>>,
 ) {
-    for (kind, cause, direct) in events.drain(..) {
-        hub.damage_event(level, id, kind, cause, direct, at, players);
+    for source in events.drain(..) {
+        hub.damage_event(level, id, source);
     }
 }
 
@@ -6347,11 +6334,12 @@ pub(in crate::game) mod sources_tests {
         use sunrise_core::geometry::Vec3;
         use sunrise_protocol::packets::play::Clientbound;
         use sunrise_sim::{
-            health::{Attack, DamageHooks, DamageLevel, Hurting, TestLevel},
+            health::{Attack, DamageEventSource, DamageHooks, DamageLevel, Hurting, TestLevel},
             lan::{
                 Joined, Lan, NetConfig, Out, PlayerSender,
                 chunks::ChunkEncoder,
                 data::SyncData,
+                entity::{FixtureRow, TrackFixture, TrackPhase},
                 guest::Guest,
                 hub::{Hub, HubConfig},
             },
@@ -6373,6 +6361,10 @@ pub(in crate::game) mod sources_tests {
             .unwrap();
         let magic_id = sync.id("minecraft:damage_type", "minecraft:magic").unwrap();
         let arrow_id = sync.id("minecraft:damage_type", "minecraft:arrow").unwrap();
+        sync.builtin.registries.insert(
+            "minecraft:entity_type".into(),
+            sunrise_protocol::registry::Ids::from_names(vec!["minecraft:zombie".into()]),
+        );
         sync.add_vanilla_dimension_types();
         let sync = Arc::new(sync);
         let net = NetConfig {
@@ -6435,6 +6427,7 @@ pub(in crate::game) mod sources_tests {
             8,
         );
         guest.placed = true;
+        guest.sent_chunks.insert((0, 0));
         guest.dimension = "minecraft:overworld".into();
         hub.guests.push(guest, &mut players);
         let decode_damage = || {
@@ -6447,11 +6440,38 @@ pub(in crate::game) mod sources_tests {
                 let id = reader.varint().unwrap();
                 if let Clientbound::DamageEvent(p) = Clientbound::decode(id, reader.rest()).unwrap()
                 {
-                    out.push((p.id, p.source_type, p.cause, p.direct));
+                    out.push((p.id, p.source_type, p.cause, p.direct, p.position));
                 }
             }
             out
         };
+
+        hub.damage_event(
+            level,
+            77,
+            DamageEventSource {
+                kind: "minecraft:magic",
+                cause: None,
+                direct: None,
+                position: None,
+            },
+        );
+        assert!(
+            decode_damage().is_empty(),
+            "proximity does not pair a victim"
+        );
+
+        let mut tracked = TrackFixture::new();
+        tracked.push(FixtureRow::new(77, 77, mod_api::__private::entity_types::ZOMBIE).at(at));
+        hub.track_level_entities(
+            level,
+            TrackPhase::Scheduled,
+            &tracked.keys(),
+            &mut tracked,
+            None,
+            &mut players,
+        );
+        assert!(hub.guest(1).unwrap().tracker.is_tracking(77));
 
         let mut mob = Mob::new(sunrise_sim::mobs::sensor_scan_tests::kind(), 0.0);
         let mut base = sunrise_sim::store::base::EntityBase::new(
@@ -6463,14 +6483,7 @@ pub(in crate::game) mod sources_tests {
         );
         let mut synced = sunrise_sim::mobs::MobSyncedWork::for_mob(&mob, None);
         let flush = |mob: &mut Mob| {
-            super::flush_damage_events(
-                &hub,
-                level,
-                &players,
-                77,
-                at,
-                &mut mob.pending_damage_events,
-            )
+            super::flush_damage_events(&hub, level, 77, &mut mob.pending_damage_events)
         };
         let hit_a = Damage::mob(78, at);
         let hit_b = Damage {
@@ -6494,7 +6507,7 @@ pub(in crate::game) mod sources_tests {
         flush(&mut mob);
         assert_eq!(
             decode_damage(),
-            vec![(77, mob_attack_id, Some(78), Some(78))]
+            vec![(77, mob_attack_id, Some(78), Some(78), None)]
         );
         flush(&mut mob);
         assert!(decode_damage().is_empty());
@@ -6521,8 +6534,8 @@ pub(in crate::game) mod sources_tests {
         assert_eq!(
             decode_damage(),
             vec![
-                (77, mob_attack_id, Some(78), Some(78)),
-                (77, magic_id, Some(79), None),
+                (77, mob_attack_id, Some(78), Some(78), None),
+                (77, magic_id, Some(79), None, None),
             ]
         );
         flush(&mut mob);
@@ -6553,7 +6566,30 @@ pub(in crate::game) mod sources_tests {
             }
         ));
         flush(&mut mob);
-        assert_eq!(decode_damage(), vec![(77, arrow_id, Some(80), Some(80))]);
+        assert_eq!(
+            decode_damage(),
+            vec![(77, arrow_id, Some(80), Some(80), None)]
+        );
+
+        synced.set_health(20.0);
+        mob.invulnerable = 0;
+        let position = [3.25, 202.5, 4.75];
+        let attack = Attack {
+            raw_position: Some(position),
+            ..Attack::default()
+        };
+        assert!(mob.damage(
+            &mut base,
+            &mut synced,
+            &mut plain.level().attacked_by(&attack),
+            2.0,
+            Damage::of(DamageKind::Magic),
+        ));
+        flush(&mut mob);
+        assert_eq!(
+            decode_damage(),
+            vec![(77, magic_id, None, None, Some(position))]
+        );
     }
     include!("sulfur_cube_meta_tests.rs");
 }

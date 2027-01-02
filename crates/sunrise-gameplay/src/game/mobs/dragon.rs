@@ -1590,12 +1590,8 @@ impl crate::game::ServerGame<'_> {
         let Some(c) = lp.common.lv.bodies.crystals.get(key).cloned() else {
             return;
         };
-        let removed = lp
-            .common
-            .lv
-            .store
-            .base(key)
-            .map(sunrise_sim::health::DamageEntity::from);
+        let removed =
+            sunrise_sim::mobs::combat::SourceName::capture_in(lp.common.lv.store.view(), key);
         self.score_destroyed_vehicle_once(lp, c.id);
         self.discard_crystal(lp, key);
         crate::game::record_departure!(
@@ -2441,6 +2437,7 @@ impl crate::game::ServerGame<'_> {
         if revalidated && !same_dragon(self, lp) {
             return hurt;
         }
+        let raw_position = lp.pl.combat.0.attack().raw_position;
         let Some(d) = dragon_mut(lp) else {
             return hurt;
         };
@@ -2458,7 +2455,13 @@ impl crate::game::ServerGame<'_> {
                 ("minecraft:generic", None, None)
             };
             d.last_source = Some(source);
-            d.pending_damage_events.push(source);
+            d.pending_damage_events
+                .push(sunrise_sim::health::DamageEventSource {
+                    kind: source.0,
+                    cause: source.1,
+                    direct: source.2,
+                    position: raw_position,
+                });
             let pitch = 0.8 + lp.common.lv.world.random.get_mut().next_float() * 0.3;
             self.server_play_sound("minecraft:entity.ender_dragon.hurt", at, 5.0, pitch);
             if kind.is("minecraft:thorns") {
@@ -4892,12 +4895,10 @@ impl crate::game::ServerGame<'_> {
                 .find(|(_, c)| c.position.distance_squared(p) < 0.01)
                 .map(|(key, c)| (key, c.clone()));
             if let Some((key, c)) = found {
-                let removed = lp
-                    .common
-                    .lv
-                    .store
-                    .base(key)
-                    .map(sunrise_sim::health::DamageEntity::from);
+                let removed = sunrise_sim::mobs::combat::SourceName::capture_in(
+                    lp.common.lv.store.view(),
+                    key,
+                );
                 self.discard_crystal(lp, key);
                 crate::game::record_departure!(
                     lp.common.lv.dim(),
