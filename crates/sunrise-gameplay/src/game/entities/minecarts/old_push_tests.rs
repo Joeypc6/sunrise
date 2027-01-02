@@ -530,3 +530,22 @@ fn a_riding_boat_keeps_gravity_and_push_velocity() {
         });
     });
 }
+
+/// `LivingEntity.rideTick` resets the fall after the tick, so a riding mob never builds one up.
+#[test]
+#[ignore = "daily"]
+fn a_riding_mob_ends_its_ride_tick_with_no_fall() {
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            lay_track(game, lp);
+            let cart = summon_cart(game, lp, 0.5, r#"{Passengers:[{id:"minecraft:zombie"}]}"#);
+            let zombie = riders(lp, cart)[0];
+            for tick in 1..=3 {
+                game.tick_entities_walk(lp, true).unwrap();
+                assert_eq!(riders(lp, cart), [zombie]);
+                let fall = lp.common.lv.store.base(zombie).unwrap().fall_distance;
+                assert_eq!(fall, 0.0, "tick {tick}");
+            }
+        });
+    });
+}
