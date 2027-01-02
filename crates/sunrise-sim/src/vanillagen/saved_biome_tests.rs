@@ -92,16 +92,22 @@ fn restored_proto_keeps_stored_air_variants_in_an_air_only_section() {
     }
     let snapshot = saved.column.clone();
     terrain.restore_proto(&mut proto, saved);
-    let Some(VanillaProto::Ready(restored)) = proto.downcast_ref::<VanillaProto>() else {
-        panic!("vanilla proto");
-    };
-    for (x, state) in (1..).zip(airs) {
-        assert_eq!(restored.block(x, y, 1).0, state);
-    }
-    let beside = terrain
+    let mut beside = terrain
         .proto_beside_final(&mut worker, &snapshot)
         .expect("proto beside final");
+    let stone = assets.registry.default_state("minecraft:stone").unwrap();
+    // A proto reads an all-air section as plain air, so a block must join it first.
+    for proto in [&mut proto, &mut beside] {
+        let Some(VanillaProto::Ready(chunk)) = proto.downcast_mut::<VanillaProto>() else {
+            panic!("vanilla proto");
+        };
+        chunk.terrain.set_block_raw(3, y, 1, stone).unwrap();
+        for (x, state) in (1..).zip(airs) {
+            assert_eq!(chunk.block(x, y, 1).0, state);
+        }
+    }
     let writes = terrain.final_writes(&snapshot, &beside);
+    assert!(writes.contains(&([3, y, 1], stone.0)));
     for x in 1..=2 {
         assert!(writes.iter().all(|(pos, _)| *pos != [x, y, 1]));
     }
