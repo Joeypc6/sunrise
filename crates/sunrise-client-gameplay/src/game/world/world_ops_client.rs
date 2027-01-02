@@ -346,6 +346,7 @@ impl crate::game::ClientGame<'_> {
             interacting_tool: None,
             location: location_world::LocationRefs {
                 dimension: dim.id(),
+                sky_darken: darken,
                 end: &lp.common.lv.end,
                 tags: sunrise_gameplay_common::game::advancements_common::TagSources {
                     pack_tags: None,

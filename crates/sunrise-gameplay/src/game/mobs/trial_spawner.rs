@@ -21,6 +21,7 @@ use sunrise_gameplay_common::game::commands_common::{
     CommandsCommonGameExt2 as _, Target, entity_key_of,
 };
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+use sunrise_gameplay_common::game::weather::WeatherGameExt as _;
 use sunrise_items::items::ItemStack;
 use sunrise_items::random_sequences::RandomSequences;
 use sunrise_level::containers::BlockEntity;
@@ -178,7 +179,8 @@ fn roll_reward(
         log::error!("trial spawner loot table {table} is not loaded");
         return Vec::new();
     };
-    let mut operands = loot_operands_with(common, tables, items, sequences, lp);
+    let mut operands =
+        loot_operands_with(common, tables, items, sequences, lp, game.sky_darken(lp));
     let (reads, mut pool, mut effects, caps) = operands.split();
     let streams = if by_sequence {
         LootStreams::Level {
