@@ -24,6 +24,10 @@ use sunrise_world::worldgen::decoration_order::DecorationOrder;
 
 type Region = [[Option<Arc<Chunk>>; 3]; 3];
 
+/// Forced chunks in the order their tickets were added; remove with `shift_remove`.
+pub type ForcedSet =
+    indexmap::IndexSet<(i32, i32), std::hash::BuildHasherDefault<crate::fast_hash::FxHasher>>; // ORDER: TicketStorage add order
+
 fn borrow(region: &Region) -> [[Option<&Chunk>; 3]; 3] {
     region
         .each_ref()
@@ -677,7 +681,7 @@ pub struct ChunkState {
     /// Chunks kept loaded whatever the distance: the `/forceload`ed ones and
     /// those a mod holds a ticket for. Changed only through `set_forced_area`,
     /// `clear_forced`, `set_mod_forced` and `load_forced`, through `settle`.
-    pub forced: FxHashSet<(i32, i32)>, // LOOKUP
+    pub forced: ForcedSet, // ORDER: ticket add order (ForceLoadCommand.changeForceLoad)
     /// The `/forceload`ed chunks, the ones saved in `chunk_tickets.dat`.
     commanded: HashSet<(i32, i32)>,
     /// The same membership in `ForceLoadCommand.listForceLoad`'s signed packed order.
@@ -769,7 +773,7 @@ struct DecorationBasis {
     center: (i32, i32),
     radius: i32,
     extra: Vec<((i32, i32), i32)>,
-    forced: FxHashSet<(i32, i32)>, // LOOKUP
+    forced: ForcedSet, // LOOKUP
     band: Option<Band>,
     async_requests: FxHashSet<(i32, i32)>, // LOOKUP
 }
@@ -790,7 +794,7 @@ struct GenerationScan {
     center: (i32, i32),
     radius: i32,
     extra: Vec<((i32, i32), i32)>,
-    forced: FxHashSet<(i32, i32)>, // LOOKUP
+    forced: ForcedSet, // LOOKUP
     band: Option<Band>,
     async_requests: FxHashSet<(i32, i32)>, // LOOKUP
     chunk_revision: u64,
@@ -2422,7 +2426,7 @@ impl ChunkState {
         if self.commanded.contains(&chunk) || self.mod_tickets.holds(chunk) {
             self.forced.insert(chunk)
         } else {
-            self.forced.remove(&chunk);
+            self.forced.shift_remove(&chunk);
             false
         }
     }
@@ -2676,7 +2680,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             sequence: 0,
             center: (0, 0),
             radius: 8,
-            forced: FxHashSet::default(),
+            forced: ForcedSet::default(),
             commanded: HashSet::new(),
             ordered_commanded: BTreeSet::new(),
             mod_tickets: ModTickets::default(),
@@ -2877,7 +2881,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             return ChunkPlanStep::Ready(ChunkUpdate::paused());
         }
         ExtraCover::refresh(&mut self.state.cover, &self.state.extra);
-        ForcedCover::refresh(&mut self.state.forced_cover, &self.state.forced);
+        ForcedCover::refresh(&mut self.state.forced_cover, self.state.forced.iter());
         let mut async_requests_changed = false;
         if self.state.async_requests.is_empty() {
             async_requests_changed = self.state.async_request_cover.is_some();
@@ -2887,11 +2891,11 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                 .state
                 .async_request_cover
                 .as_ref()
-                .is_none_or(|c| !c.matches(&self.state.async_requests));
+                .is_none_or(|c| !c.matches(self.state.async_requests.iter())); // ORDER-FREE: membership compare
             if had_diff {
                 ForcedCover::refresh(
                     &mut self.state.async_request_cover,
-                    &self.state.async_requests,
+                    self.state.async_requests.iter(), // ORDER-FREE: distance minimum and bit-or
                 );
                 async_requests_changed = true;
             }
@@ -3842,7 +3846,7 @@ struct Ranges<'a> {
     center: (i32, i32),
     radius: i32,
     extra: &'a [((i32, i32), i32)],
-    forced: &'a FxHashSet<(i32, i32)>, // LOOKUP
+    forced: &'a ForcedSet, // LOOKUP
     /// `extra` indexed by a grid or buckets: coverage queries without a
     /// scan of every area.
     cover: Option<&'a ExtraCover>,
@@ -5405,7 +5409,7 @@ mod tests {
 
     #[test]
     fn queued_jobs_follow_the_centre() {
-        let forced = FxHashSet::default();
+        let forced = ForcedSet::default();
         let ranges = |center| Ranges {
             center,
             radius: 32,
@@ -5632,7 +5636,7 @@ mod tests {
         center: (i32, i32),
         radius: i32,
         extra: Vec<((i32, i32), i32)>,
-        forced: FxHashSet<(i32, i32)>, // LOOKUP
+        forced: ForcedSet, // LOOKUP
         generating: FxHashSet<(i32, i32)>,
         failed: FxHashSet<(i32, i32)>,
         protos: FxHashMap<(i32, i32), Option<Proto>>,
@@ -5647,7 +5651,7 @@ mod tests {
                 center: (0, 0),
                 radius,
                 extra: Vec::new(),
-                forced: FxHashSet::default(),
+                forced: ForcedSet::default(),
                 generating: Default::default(),
                 failed: Default::default(),
                 protos: Default::default(),
@@ -6040,7 +6044,7 @@ mod tests {
     /// neighbours generated and kept. Render distance 2 once stopped short.
     #[test]
     fn spawn_neighbourhood_completes_at_every_distance() {
-        let forced = FxHashSet::default();
+        let forced = ForcedSet::default();
         for decorates in [true, false] {
             let (margin, reach) = Ranges::margins(decorates);
             for radius in 2..=32 {
@@ -6099,7 +6103,7 @@ mod tests {
     /// after a teleport at render distance 16 held 8 of the in-flight slots).
     #[test]
     fn requested_columns_stay_loaded() {
-        let forced = FxHashSet::default();
+        let forced = ForcedSet::default();
         for decorates in [true, false] {
             for radius in 2..=32 {
                 let r = Ranges {
@@ -6138,7 +6142,7 @@ mod tests {
     /// forced chunks.
     #[test]
     fn no_area_around_an_idle_servers_centre() {
-        let forced: FxHashSet<(i32, i32)> = [(30, 30)].into_iter().collect();
+        let forced: ForcedSet = [(30, 30)].into_iter().collect();
         let extra = [((5, -3), -1)];
         let r = Ranges {
             center: (5, -3),
@@ -6173,7 +6177,7 @@ mod tests {
                 .chunks
                 .insert(key, Arc::new(Chunk::empty(key.0, key.1)));
         }
-        let forced = FxHashSet::default();
+        let forced = ForcedSet::default();
         let idle = Ranges {
             center: (0, 0),
             radius: -1,
@@ -6199,7 +6203,7 @@ mod tests {
     /// TERRAIN (35) rings.
     #[test]
     fn server_player_areas_finish_vanillas_full_square() {
-        let forced = FxHashSet::default();
+        let forced = ForcedSet::default();
         for view in 2..=32 {
             let extra = [((40, -9), view + 1)];
             let r = Ranges {
@@ -6257,7 +6261,7 @@ mod tests {
     /// fourth its terrain (35), and the rings past that are left alone.
     #[test]
     fn forced_chunks_reach_vanillas_rings() {
-        let forced: FxHashSet<(i32, i32)> = [(40, -40)].into_iter().collect();
+        let forced: ForcedSet = [(40, -40)].into_iter().collect();
         let r = Ranges {
             // The player's own area, far away.
             center: (-400, 300),
@@ -6445,7 +6449,7 @@ mod tests {
 
     #[test]
     fn async_request_columns_sort_strictly_after_player_forced_and_band_work() {
-        let forced: FxHashSet<(i32, i32)> = [(200, 200)].into_iter().collect();
+        let forced: ForcedSet = [(200, 200)].into_iter().collect();
         let async_reqs: FxHashSet<(i32, i32)> = [(15, 0), (30, 0)].into_iter().collect();
         let band = Band {
             x0: 40,
@@ -6556,7 +6560,7 @@ mod tests {
             sequence: 0,
             center: (0, 0),
             radius: 0,
-            forced: FxHashSet::default(),
+            forced: ForcedSet::default(),
             commanded: HashSet::new(),
             ordered_commanded: BTreeSet::new(),
             mod_tickets: ModTickets::default(),
@@ -6588,6 +6592,17 @@ mod tests {
             jobs,
         };
         (World::new(BlockStateId(0), 0), streaming)
+    }
+
+    #[test]
+    fn forced_chunks_keep_ticket_add_order() {
+        let (_, mut streamer) = inert_streamer();
+        let order = |s: &ChunkStreamer| s.forced.iter().copied().collect::<Vec<_>>();
+        streamer.set_forced_area((-24, 6), (-23, 7), true, |_, _, _| {});
+        assert_eq!(order(&streamer), [(-24, 6), (-24, 7), (-23, 6), (-23, 7)]);
+        streamer.set_forced(-24, 7, false);
+        streamer.set_forced(-24, 7, true);
+        assert_eq!(order(&streamer), [(-24, 6), (-23, 6), (-23, 7), (-24, 7)]);
     }
 
     #[test]
@@ -6866,7 +6881,7 @@ mod cover_tests {
     fn the_grid_answers_as_the_scan() {
         let stride = if cfg!(debug_assertions) { 4 } else { 1 };
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
-        let forced: FxHashSet<(i32, i32)> = [(40, -40)].into_iter().collect();
+        let forced: ForcedSet = [(40, -40)].into_iter().collect();
         for case in 0..60 {
             let extra = areas(&mut seed, 2 + case % 20, [4, 30, 120][case % 3]);
             let cover = ExtraCover::new(&extra).expect("a grid");
@@ -6906,7 +6921,7 @@ mod cover_tests {
     /// grid and the buckets answer as a scan, and the column is covered from margin one.
     #[test]
     fn a_single_column_ticket_keeps_the_index() {
-        let forced: FxHashSet<(i32, i32)> = FxHashSet::default();
+        let forced: ForcedSet = ForcedSet::default();
         for (extra, span) in [
             (vec![((0, 0), 10), ((30, 5), -1)], 0..=40),
             (vec![((0, 0), 10), ((5000, 5000), -1)], 4980..=5020),
@@ -6945,7 +6960,7 @@ mod cover_tests {
     #[ignore = "daily"]
     fn the_buckets_answer_as_the_scan() {
         let mut seed = 0x51_7CC1_B727_220Au64;
-        let forced: FxHashSet<(i32, i32)> = FxHashSet::default();
+        let forced: ForcedSet = ForcedSet::default();
         for case in 0..12 {
             // Spread over 6000 columns (96 000 blocks), some side by side.
             let mut extra = areas(&mut seed, 2 + case * 9, 3000);
@@ -7018,7 +7033,7 @@ mod cover_tests {
     #[test]
     #[ignore]
     fn cover_cost() {
-        let forced = FxHashSet::default();
+        let forced = ForcedSet::default();
         for players in [10usize, 25, 50] {
             // The benchmark's bots: most near spawn, a fifth flying outwards.
             let extra: Vec<_> = (0..players)

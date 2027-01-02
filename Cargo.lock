@@ -5191,6 +5191,7 @@ dependencies = [
  "chrono",
  "flate2",
  "glam",
+ "indexmap",
  "log",
  "png",
  "rustix 1.1.5",

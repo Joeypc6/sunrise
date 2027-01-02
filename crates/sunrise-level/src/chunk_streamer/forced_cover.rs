@@ -20,17 +20,23 @@ impl ForcedCover {
     /// `(2 * REACH + 1)^2` entries a forced chunk): the tiles answer.
     const MOST: usize = 4096;
     /// Whether this cover already reflects `forced`.
-    pub(super) fn matches(&self, forced: &FxHashSet<(i32, i32)>) -> bool {
-        self.forced == *forced
+    pub(super) fn matches<'a>(
+        &self,
+        mut forced: impl ExactSizeIterator<Item = &'a (i32, i32)>,
+    ) -> bool {
+        forced.len() == self.forced.len() && forced.all(|chunk| self.forced.contains(chunk))
     }
-    pub(super) fn refresh(cover: &mut Option<Self>, forced: &FxHashSet<(i32, i32)>) {
-        if cover.as_ref().is_some_and(|c| c.forced == *forced) {
+    pub(super) fn refresh<'a>(
+        cover: &mut Option<Self>,
+        forced: impl ExactSizeIterator<Item = &'a (i32, i32)> + Clone,
+    ) {
+        if cover.as_ref().is_some_and(|c| c.matches(forced.clone())) {
             return;
         }
         let near = (forced.len() <= Self::MOST).then(|| {
             let mut near = FxHashMap::default(); // LOOKUP
             // ORDER-FREE: each entry keeps the minimum distance, whatever the order
-            for &(fx, fz) in forced.iter() {
+            for &(fx, fz) in forced.clone() {
                 for dx in -Self::REACH..=Self::REACH {
                     for dz in -Self::REACH..=Self::REACH {
                         let d = dx.abs().max(dz.abs()) as u8;
@@ -43,9 +49,9 @@ impl ForcedCover {
             near
         });
         *cover = Some(Self {
-            forced: forced.clone(),
+            forced: forced.clone().copied().collect(),
             near,
-            tiles: Tiles::new(forced.iter()), // ORDER-FREE: bit-or per chunk, order-independent
+            tiles: Tiles::new(forced), // ORDER-FREE: bit-or per chunk, order-independent
         });
     }
     /// Whether a forced chunk lies within `reach` of `(x, z)` (Chebyshev).
@@ -144,8 +150,9 @@ impl Ranges<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk_streamer::ForcedSet;
 
-    fn chunks(seed: &mut u64, n: usize, spread: i32) -> FxHashSet<(i32, i32)> {
+    fn chunks(seed: &mut u64, n: usize, spread: i32) -> ForcedSet {
         let mut next = |m: i32| {
             *seed ^= *seed << 13;
             *seed ^= *seed >> 7;
@@ -169,7 +176,7 @@ mod tests {
             let mut mod_forced = chunks(&mut seed, case % 4, spread);
             mod_forced.extend(forced.iter().take(case % 2));
             forced.extend(mod_forced);
-            ForcedCover::refresh(&mut cover, &forced);
+            ForcedCover::refresh(&mut cover, forced.iter());
             let made = cover.as_ref().expect("a few forced chunks get a map");
             let ranges = |forced_cover| Ranges {
                 // The player's circle far away: only the forced chunks answer.
@@ -206,12 +213,11 @@ mod tests {
     /// Too many forced chunks for a map: none is made, and the tiles answer.
     #[test]
     fn past_the_most_no_map_is_made() {
-        let forced: FxHashSet<(i32, i32)> =
-            (0..=ForcedCover::MOST as i32).map(|x| (x, 0)).collect();
+        let forced: ForcedSet = (0..=ForcedCover::MOST as i32).map(|x| (x, 0)).collect();
         let mut cover = None;
-        ForcedCover::refresh(&mut cover, &[(0, 0)].into_iter().collect::<FxHashSet<_>>());
+        ForcedCover::refresh(&mut cover, [(0, 0)].iter());
         assert!(cover.as_ref().is_some_and(|c| c.near.is_some()));
-        ForcedCover::refresh(&mut cover, &forced);
+        ForcedCover::refresh(&mut cover, forced.iter());
         let made = cover
             .as_ref()
             .expect("a cover is made however many are forced");
@@ -220,14 +226,14 @@ mod tests {
     }
 
     /// Forced chunks in a disc, in clusters and scattered: `n` of them (the clusters a few more).
-    fn sets(seed: &mut u64, n: usize) -> [FxHashSet<(i32, i32)>; 3] {
+    fn sets(seed: &mut u64, n: usize) -> [ForcedSet; 3] {
         let r = (n as f64 / std::f64::consts::PI).sqrt().ceil() as i32;
-        let disc: FxHashSet<_> = (-r..=r)
+        let disc: ForcedSet = (-r..=r)
             .flat_map(|z| (-r..=r).map(move |x| (x, z)))
             .filter(|&(x, z)| x * x + z * z <= r * r)
             .take(n)
             .collect();
-        let mut clusters = FxHashSet::default(); // LOOKUP
+        let mut clusters = ForcedSet::default(); // LOOKUP
         while clusters.len() < n {
             let (cx, cz) = chunks(seed, 1, 400).into_iter().next().unwrap();
             clusters.extend(
@@ -237,7 +243,7 @@ mod tests {
             );
         }
         let spread = (n as f64).sqrt() as i32 * 6;
-        let mut scattered = FxHashSet::default();
+        let mut scattered = ForcedSet::default();
         while scattered.len() < n {
             scattered.extend(chunks(seed, n - scattered.len(), spread));
         }
@@ -253,7 +259,7 @@ mod tests {
         for n in [m, m + 1, 6000] {
             for (kind, forced) in sets(&mut seed, n).into_iter().enumerate() {
                 let mut cover = None;
-                ForcedCover::refresh(&mut cover, &forced);
+                ForcedCover::refresh(&mut cover, forced.iter());
                 let made = cover.as_ref().unwrap();
                 assert_eq!(made.near.is_some(), forced.len() <= m);
                 let ranges = |forced_cover| Ranges {
@@ -284,7 +290,7 @@ mod tests {
                         .iter()
                         .min_by_key(|&&(fx, fz)| (x - fx).abs().max((z - fz).abs()))
                         .unwrap();
-                    let nearest = [nearest].into_iter().collect::<FxHashSet<_>>();
+                    let nearest = [nearest].into_iter().collect::<ForcedSet>();
                     let scan = Ranges {
                         forced: &nearest,
                         ..ranges(None)
@@ -342,7 +348,7 @@ mod tests {
             for (kind, forced) in sets(&mut seed, n).into_iter().enumerate() {
                 let started = std::time::Instant::now();
                 let mut cover = None;
-                ForcedCover::refresh(&mut cover, &forced);
+                ForcedCover::refresh(&mut cover, forced.iter());
                 let made_in = started.elapsed();
                 let made = cover.as_ref().unwrap();
                 let ranges = |forced_cover| Ranges {

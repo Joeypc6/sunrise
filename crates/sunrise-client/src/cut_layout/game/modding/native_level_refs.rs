@@ -2937,6 +2937,25 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "client")]
+    #[test]
+    #[ignore = "daily"]
+    fn forceload_add_hands_out_tickets_in_command_order() {
+        with_chunk_streaming(|game| {
+            game.with_turn(|game, lp| {
+                game.ui.registries.permission = 4;
+                assert_eq!(
+                    query_result(game, lp, "forceload add -384 96 -353 127"),
+                    Some(4)
+                );
+                assert_eq!(
+                    lp.lv.streaming.forced.iter().copied().collect::<Vec<_>>(),
+                    [(-24, 6), (-24, 7), (-23, 6), (-23, 7)]
+                );
+            });
+        });
+    }
+
     /// Hears `chunk_load`, noting whether the chunk was resident when it heard it.
     #[cfg(feature = "client")]
     struct Loads;
@@ -3416,7 +3435,11 @@ mod tests {
                     assert_eq!(calls.healthy.load(Ordering::Relaxed), 1);
                     assert_eq!(
                         lp.lv.streaming.forced,
-                        sunrise_core::fast_hash::FxHashSet::from_iter([(7, 7), (8, 8), (10, 10)])
+                        sunrise_level::chunk_streamer::ForcedSet::from_iter([
+                            (7, 7),
+                            (8, 8),
+                            (10, 10)
+                        ])
                     );
 
                     let second = if first == Dim::Nether {
@@ -3444,7 +3467,11 @@ mod tests {
                     assert_eq!(calls.healthy.load(Ordering::Relaxed), 2);
                     assert_eq!(
                         lp.lv.streaming.forced,
-                        sunrise_core::fast_hash::FxHashSet::from_iter([(7, 7), (8, 8), (10, 10)])
+                        sunrise_level::chunk_streamer::ForcedSet::from_iter([
+                            (7, 7),
+                            (8, 8),
+                            (10, 10)
+                        ])
                     );
                 });
             });

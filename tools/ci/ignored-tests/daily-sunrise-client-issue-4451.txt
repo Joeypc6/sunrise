@@ -1570,6 +1570,7 @@ sunrise-client cut_layout::game::server_side::native_level_refs::tests::fluid_qu
 sunrise-client cut_layout::game::server_side::native_level_refs::tests::forced_chunk_changes_the_ticket_sources_and_the_saved_set lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_refs::tests::forced_chunks_of_a_parked_level_and_stale_handles lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_refs::tests::forced_chunks_set_clear_and_query_like_forceload lib daily resources
+sunrise-client cut_layout::game::server_side::native_level_refs::tests::forceload_add_hands_out_tickets_in_command_order lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_refs::tests::forceload_add_returns_with_each_new_column_loaded lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_refs::tests::forceload_query_lists_only_command_tickets lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_refs::tests::height_reads_server_levels_and_the_joined_client_level lib daily resources
