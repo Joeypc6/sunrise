@@ -405,6 +405,7 @@ pub(super) fn continue_base_tick(
                     m,
                     base,
                     synced,
+                    Some(w),
                     w.loop_context,
                     level,
                     w.mod_effects,

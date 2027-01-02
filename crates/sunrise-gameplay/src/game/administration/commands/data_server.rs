@@ -374,6 +374,21 @@ impl crate::game::ServerGame<'_> {
                     // LivingEntity.lastEquipmentItems is runtime state Entity.load
                     // keeps: the next tick swaps the archetype modifiers.
                     slot.extra.adopted_body = old.extra.adopted_body;
+                    // A loaded scale only dirties the attribute: the entity
+                    // keeps its box until the end of its tick.
+                    slot.extra.model_scale = old.extra.model_scale;
+                    slot.extra.scale_refresh = old.extra.scale_refresh;
+                    if let Some(Tag::List(attributes)) = tag.get("attributes") {
+                        if attributes.iter().any(|attribute| {
+                            matches!(attribute.get("id"), Some(Tag::String(id)) if id.to_string_lossy() == "minecraft:scale")
+                        }) {
+                            sunrise_sim::mobs::finalize::dirty_scale(slot);
+                        }
+                    } else {
+                        slot.attrs = old.attrs;
+                        slot.extra.attributes = old.extra.attributes;
+                        slot.extra.live = old.extra.live;
+                    }
                     let old_age = key
                         .and_then(|k| lp.common.lv.store.base(k))
                         .map_or(0, |b| b.tick_count);

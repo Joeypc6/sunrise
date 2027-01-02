@@ -2519,6 +2519,16 @@ impl crate::game::ServerGame<'_> {
                         &mut st.events,
                     )
                 }
+                Some(Pause::PushBoats { no_ai }) => {
+                    sunrise_sim::mobs::riders::resume_after_push_boats(
+                        &mut *rows,
+                        key,
+                        &w,
+                        &mut *level,
+                        no_ai,
+                        &mut st.events,
+                    )
+                }
                 Some(Pause::Stab { .. }) => sunrise_sim::mobs::riders::resume_after_stab(
                     &mut *rows,
                     key,
@@ -2918,6 +2928,9 @@ impl crate::game::ServerGame<'_> {
                 Pause::InsideEffects(inside) => {
                     let effects = std::mem::take(&mut inside.effects);
                     self.flush_mob_inside_live(lp, inside.mob, inside.join, effects);
+                }
+                Pause::PushBoats { .. } => {
+                    self.mob_pushes_boats(lp, key);
                 }
                 Pause::Stab { events: raised } => {
                     let stabs = st.events.split_off(st.events.len() - *raised);

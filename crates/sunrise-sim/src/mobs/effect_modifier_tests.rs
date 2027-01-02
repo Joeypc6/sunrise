@@ -1450,8 +1450,9 @@ fn an_undone_baby_modifier_brings_the_bonus_back() {
 }
 
 /// `onAttributeUpdated(SCALE)` -> `refreshDimensions`: a declared scale
-/// modifier sizes the mob's box and eye height as it is added, changed and
-/// removed, after a load too, and after an aborted removal.
+/// modifier sizes the mob's box and eye height as it is changed and removed,
+/// and after an aborted removal. A new effect's and a loaded one's only dirty
+/// the scale, which the end of the tick refreshes.
 #[test]
 fn a_declared_scale_modifier_sizes_the_mob() {
     let _scope = register_test_mod_effects();
@@ -1464,7 +1465,9 @@ fn a_declared_scale_modifier_sizes_the_mob() {
     };
     let plain = m.dims();
     m.add_effect(stun, -1, 0);
-    assert_eq!(m.extra.model_scale, 1.5);
+    assert_eq!(m.dims(), plain);
+    assert_eq!(m.extra.scale_refresh, finalize::ScaleRefresh::Dirty);
+    finalize::scale_changed(&mut m);
     assert_eq!(m.dims(), sized(&m, 1.5));
     assert_ne!(m.dims(), plain);
     m.add_effect(stun, -1, 2);
@@ -1479,8 +1482,10 @@ fn a_declared_scale_modifier_sizes_the_mob() {
         &Default::default(),
     );
     let types = HashMap::from([("minecraft:zombie".to_owned(), m.kind.clone())]);
-    let back = load_mob(&tag, &types, 2);
-    assert_eq!(back.extra.model_scale, 2.5);
+    let mut back = load_mob(&tag, &types, 2);
+    assert_eq!(back.dims(), plain);
+    assert_eq!(back.extra.scale_refresh, finalize::ScaleRefresh::Dirty);
+    finalize::scale_changed(&mut back);
     assert_eq!(back.dims(), sized(&back, 2.5));
     let effects = m.extra.effects.clone();
     let undo = m.effect_modifier_undo(std::iter::once(stun)).unwrap();

@@ -972,6 +972,28 @@ pub fn resume_after_inside_effects(
     )
 }
 
+pub fn resume_after_push_boats(
+    mobs: &mut impl MobRows,
+    key: EntityKey,
+    w: &MobWorld,
+    level: &mut super::DamageLevel<'_>,
+    no_ai: bool,
+    events: &mut Vec<super::MobEvent>,
+) -> super::ai::TickProgress {
+    tick_with(
+        mobs,
+        key,
+        w,
+        level,
+        events,
+        |m, base, synced, w, level, events| {
+            let progress =
+                super::ai::resume_after_push_boats(m, base, synced, w, level, events, no_ai);
+            settle(m, base, synced.read(), w, progress)
+        },
+    )
+}
+
 /// A resume asked for a row the owner has already removed from the level.
 fn is_gone(mobs: &impl MobRows, key: EntityKey) -> bool {
     mobs.row(key)
