@@ -4,7 +4,7 @@
 //! is replaced by keep and skipped by masked. `/fill ... destroy` reads the same fact, because
 //! `Level.destroyBlock` returns false for air and `LevelChunk.setBlockState` does nothing when
 //! the state is already there.
-use sunrise_core::position::ChunkPos;
+use sunrise_core::position::{BlockPos, ChunkPos};
 use sunrise_gameplay::game::game_tests::tests::server_game;
 
 #[test]
@@ -187,4 +187,67 @@ fn a_section_of_only_air_reads_as_plain_air_to_commands() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn set_block_and_clone_keep_stored_air_variants() {
+    let mut resources = None;
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
+    game.with_turn(|game, lp| {
+        game.build_registries();
+        game.set_allow_commands(true);
+        lp.common
+            .lv
+            .block_ticks
+            .add_empty_chunk(ChunkPos::new(0, 0))
+            .unwrap();
+        for command in ["forceload add 0 0", "tick freeze", "setblock 4 200 4 stone"] {
+            assert!(game.run_command(lp, command), "{command}");
+        }
+        let (air, cave_air) = {
+            let registry = &game.pack.assets.registry;
+            let id = |name: &str| registry.default_state(name).unwrap();
+            (id("minecraft:air"), id("minecraft:cave_air"))
+        };
+
+        let at = BlockPos::new(4, 200, 4);
+        assert!(game.with_level(lp, |b, level, ticks| {
+            b.set_block(level, ticks, at, cave_air, 3)
+        }));
+        assert_eq!(lp.common.lv.world.block(4, 200, 4), air);
+        assert_eq!(lp.common.lv.world.stored_block(4, 200, 4), cave_air);
+
+        for command in [
+            "setblock 4 200 4 stone",
+            "setblock 4 230 4 stone",
+            "setblock 5 230 4 cave_air",
+        ] {
+            assert!(game.run_command(lp, command), "{command}");
+        }
+        lp.common.lv.world.block_log = Some(Vec::new());
+        assert!(game.run_command(lp, "clone 5 230 4 5 230 4 4 200 4"));
+        let log = lp.common.lv.world.block_log.take().unwrap();
+        assert!(log.contains(&(4, 200, 4)), "{log:?}");
+        assert_eq!(lp.common.lv.world.block(4, 200, 4), air);
+        assert_eq!(lp.common.lv.world.stored_block(4, 200, 4), cave_air);
+
+        for command in [
+            "setblock 4 240 4 stone",
+            "setblock 5 240 4 cave_air",
+            "setblock 4 240 4 air",
+        ] {
+            assert!(game.run_command(lp, command), "{command}");
+        }
+        assert_eq!(lp.common.lv.world.stored_block(5, 240, 4), cave_air);
+        lp.common.lv.world.block_log = Some(Vec::new());
+        assert!(game.run_command(lp, "clone 5 240 4 5 240 4 5 260 4 replace move"));
+        let log = lp.common.lv.world.block_log.take().unwrap();
+        for pos in [(5, 240, 4), (5, 260, 4)] {
+            assert!(log.contains(&pos), "{pos:?}: {log:?}");
+        }
+        assert_eq!(lp.common.lv.world.stored_block(5, 240, 4), air);
+    });
+}
+
+use sunrise_gameplay_common::game::GameGameExt1 as _;
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

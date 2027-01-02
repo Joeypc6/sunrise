@@ -225,6 +225,7 @@ sunrise-client-gameplay game::client_side::command_blocks::tests::the_edit_scree
 sunrise-client cut_layout::game::client_side::command_minecarts::tests::scoped_cart_commands_keep_tick_and_self_removal_rules lib daily resources
 sunrise-client cut_layout::game::server_side::commands::air_filter_tests::a_section_of_only_air_reads_as_plain_air_to_commands lib daily resources
 sunrise-client cut_layout::game::server_side::commands::air_filter_tests::cave_air_and_void_air_are_air_to_the_command_filters lib daily resources
+sunrise-client cut_layout::game::server_side::commands::air_filter_tests::set_block_and_clone_keep_stored_air_variants lib daily resources
 sunrise-client cut_layout::game::server_side::commands::clone_writes_tests::a_clone_into_the_nether_counts_by_the_nether_build_height lib daily resources
 sunrise-client cut_layout::game::server_side::commands::clone_writes_tests::a_clone_preserves_container_lock_and_custom_name_across_modes lib daily resources
 sunrise-client cut_layout::game::server_side::commands::clone_writes_tests::a_clone_refuses_a_box_that_spans_an_unloaded_column lib daily resources

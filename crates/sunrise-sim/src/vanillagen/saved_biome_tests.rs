@@ -55,3 +55,54 @@ fn restored_proto_keeps_saved_biomes_when_saved_again_and_finished() {
         "missing:proto_biome"
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn restored_proto_keeps_stored_air_variants_in_an_air_only_section() {
+    let root = crate::prepared_test_root::prepared_root(&[]);
+    let assets = crate::assets::Assets::load(&root).expect("assets");
+    let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
+        root.clone(),
+    ))
+    .expect("biomes");
+    let item_data = crate::test_resources::item_data(
+        &root,
+        sunrise_world::native_load_context::DataLoadOrigin::ServerDataLoad,
+    )
+    .expect("item data");
+    let terrain = VanillaTerrain::new(
+        TerrainResources {
+            data: None,
+            dir: &root.join("worldgen"),
+            registry: assets.registry,
+            biomes: &biomes,
+            item_data: &item_data,
+        },
+        12345,
+    )
+    .expect("terrain");
+    let mut worker = terrain.worker();
+    let mut proto = terrain.proto(&mut worker, 0, 0).unwrap();
+    let mut saved = terrain.saved_proto(&proto).expect("generated proto");
+    let y = saved.column.max_y() - 8;
+    let airs = ["minecraft:cave_air", "minecraft:void_air"]
+        .map(|name| assets.registry.default_state(name).unwrap().0);
+    for (x, state) in (1..).zip(airs) {
+        saved.column.set(x, y, 1, state);
+    }
+    let snapshot = saved.column.clone();
+    terrain.restore_proto(&mut proto, saved);
+    let Some(VanillaProto::Ready(restored)) = proto.downcast_ref::<VanillaProto>() else {
+        panic!("vanilla proto");
+    };
+    for (x, state) in (1..).zip(airs) {
+        assert_eq!(restored.block(x, y, 1).0, state);
+    }
+    let beside = terrain
+        .proto_beside_final(&mut worker, &snapshot)
+        .expect("proto beside final");
+    let writes = terrain.final_writes(&snapshot, &beside);
+    for x in 1..=2 {
+        assert!(writes.iter().all(|(pos, _)| *pos != [x, y, 1]));
+    }
+}

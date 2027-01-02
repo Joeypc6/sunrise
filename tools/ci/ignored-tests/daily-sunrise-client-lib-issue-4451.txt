@@ -162,3 +162,4 @@ sunrise-sim save::loot_tests::generated_structure_chest_stays_pending_after_save
 sunrise-sim save::tests::a_chunk_from_before_1_17_loads_the_entities_it_keeps lib daily resources
 sunrise-sim save::tests::loaded_chunk_uses_saved_monument_from_its_referenced_start_chunk lib daily resources
 sunrise-sim vanillagen::saved_biome_tests::restored_proto_keeps_saved_biomes_when_saved_again_and_finished lib daily resources
+sunrise-sim vanillagen::saved_biome_tests::restored_proto_keeps_stored_air_variants_in_an_air_only_section lib daily resources

@@ -1142,10 +1142,21 @@ impl World {
     /// `set_watching` that answers the state it replaced.
     pub fn replace_watching(
         &mut self,
+        pos: [i32; 3],
+        state: BlockStateId,
+        notify: bool,
+        sculk_watched: &[bool],
+    ) -> crate::Result<BlockStateId> {
+        self.replace_cell(pos, state, notify, sculk_watched, false)
+    }
+    /// `over_block` stores air into a section of only air, as a write over a block does.
+    fn replace_cell(
+        &mut self,
         [x, y, z]: [i32; 3],
         state: BlockStateId,
         notify: bool,
         sculk_watched: &[bool],
+        over_block: bool,
     ) -> crate::Result<BlockStateId> {
         let Some(chunk) = self.chunks.get_mut(&(x >> 4, z >> 4)) else {
             return Err("write outside resident chunks".into());
@@ -1153,7 +1164,7 @@ impl World {
         if chunk.section_index(y).is_none() {
             return Err("write outside world height".into());
         }
-        if chunk.ignores_write(y, state.0) {
+        if !over_block && chunk.ignores_write(y, state.0) {
             return Ok(state);
         }
         let previous = Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
@@ -1183,7 +1194,7 @@ impl World {
         state: BlockStateId,
         sculk_watched: &[bool],
     ) -> crate::Result<BlockStateId> {
-        let previous = self.replace_watching(pos, state, false, sculk_watched)?;
+        let previous = self.replace_cell(pos, state, false, sculk_watched, true)?;
         if previous != state || state == through {
             return Ok(previous);
         }
