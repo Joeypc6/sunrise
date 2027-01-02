@@ -1298,3 +1298,25 @@ impl super::GameLevel<'_> {
         super::minecarts::Minecart::container_signal(slots, self.items)
     }
 }
+
+#[cfg(test)]
+mod owned_nbt_tests {
+    use super::*;
+
+    #[test]
+    fn collected_components_stay_out_of_the_saved_compound_copy_custom_data_reads() {
+        let saved = Compound::from_iter([("CustomName".into(), Tag::String("Box".into()))]);
+        let collected =
+            Compound::from_iter([("minecraft:custom_name".into(), Tag::String("Box".into()))]);
+        for components in [collected, Compound::new()] {
+            let nbt = OwnedNbt::of_block(&BlockSource {
+                nbt: Tag::Compound(saved.clone()),
+                components: components.clone(),
+                shared: SharedComponents::new(),
+            })
+            .unwrap();
+            assert_eq!(nbt.compound(), &saved);
+            assert_eq!(nbt.components(), Some(&components));
+        }
+    }
+}
