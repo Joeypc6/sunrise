@@ -1308,7 +1308,7 @@ impl crate::game::ServerGame<'_> {
         let len_sqr = roughly.iter().map(|v| v * v).sum::<f64>();
         // Vec3.normalize: a vector shorter than 1e-5 has no direction.
         let len = len_sqr.sqrt();
-        let unit = if len < 1.0e-5 {
+        let unit = if len < f64::from(1.0e-5_f32) {
             [0.0; 3]
         } else {
             roughly.map(|v| v / len)
@@ -1561,16 +1561,24 @@ impl crate::game::ServerGame<'_> {
         self.add_item_entity(lp, stack, position, None, pickup_delay)
     }
 
-    /// The dispenser constructs default motion before replacing it with the throw.
+    /// `new ItemEntity(level, x, y, z, stack)` followed by `setDeltaMovement(velocity)`.
     pub(in crate::game) fn spawn_item_thrown(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         stack: ItemStack,
         position: [f64; 3],
         velocity: [f64; 3],
+        pickup_delay: i32,
     ) {
         let random = sunrise_gameplay_common::game::spill_common::prepare_item_random(None);
-        self.add_item_entity_prepared(lp, stack, position, Some(velocity), 0, Some(random));
+        self.add_item_entity_prepared(
+            lp,
+            stack,
+            position,
+            Some(velocity),
+            pickup_delay,
+            Some(random),
+        );
     }
 
     pub fn add_item_entity(
@@ -1660,6 +1668,7 @@ impl crate::game::ServerGame<'_> {
                 },
                 piece.pos,
                 piece.motion,
+                0,
             );
         }
     }
@@ -1734,7 +1743,7 @@ impl crate::game::ServerGame<'_> {
         let uuid = thrown_from_hand.then(|| self.acting_player_uuid(lp));
         // Only `drop(.., false)` tosses ask `item_toss`: a death's scatter (`randomly`) does not.
         let id = if randomly {
-            self.spawn_item(lp, thrown, at, v, 40);
+            self.spawn_item_thrown(lp, thrown, at, v, 40);
             self.server.next_entity
         } else {
             self.toss_item(lp, thrown, at, v, uuid)?
@@ -1742,6 +1751,113 @@ impl crate::game::ServerGame<'_> {
         let item = entity_key(lp, id).and_then(|key| lp.common.lv.bodies.items.get_mut(key))?;
         item.thrower = uuid;
         Some(id)
+    }
+
+    /// `Player.drop(stack, false)`: drop an item that did not fit in the acting player's inventory.
+    pub(in crate::game::server_side) fn drop_from_player(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        stack: ItemStack,
+    ) {
+        let Some(eye) = self.common.eye_position(&lp.common) else {
+            return;
+        };
+        // LivingEntity.drop swings the main hand on every drop.
+        self.swing_hand(lp, Hand::Main, SwingAnimation::DEFAULT);
+        self.throw_from_eyes(lp, stack, eye, false, false);
+    }
+
+    /// `Player.drop(stack, false)` for a player record not currently installed in `lp`.
+    pub(in crate::game::server_side) fn drop_from_player_record(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        player: sunrise_sim::lan::PlayerKey,
+        stack: ItemStack,
+    ) {
+        let Some((eye, v)) = self.server.players.get_mut(player).and_then(|record| {
+            let p = record.common.player.as_mut()?;
+            let eye = [
+                p.position.x,
+                p.position.y + f64::from(p.dimensions.eye_height),
+                p.position.z,
+            ];
+            let v = sunrise_sim::entities::drop_motion(
+                &mut p.random,
+                record.common.yaw,
+                record.common.pitch,
+                false,
+            );
+            Some((eye, v))
+        }) else {
+            return;
+        };
+        let at = [eye[0], eye[1] - f64::from(0.3_f32), eye[2]];
+        self.toss_item(lp, stack, at, v, None);
+    }
+
+    /// `BehaviorUtils.throwItem`: toss a stack from a mob toward `target`.
+    pub(in crate::game::server_side) fn throw_mob_item(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        stack: ItemStack,
+        target: [f64; 3],
+        velocity: (f32, f32, f32),
+        y_offset: f32,
+    ) {
+        let Some((id, pos, eye)) = lp
+            .common
+            .lv
+            .bodies
+            .mobs
+            .get(key)
+            .zip(lp.common.lv.store.base(key))
+            .map(|(m, base)| (base.id.get(), base.position(), m.eye_y(base)))
+        else {
+            return;
+        };
+        let from = [pos.x, eye - f64::from(y_offset), pos.z];
+        let d = [target[0] - pos.x, target[1] - pos.y, target[2] - pos.z];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let v = if len < f64::from(1.0e-5_f32) {
+            [0.0; 3]
+        } else {
+            [
+                d[0] / len * f64::from(velocity.0),
+                d[1] / len * f64::from(velocity.1),
+                d[2] / len * f64::from(velocity.2),
+            ]
+        };
+        self.spawn_item_thrown(lp, stack, from, v, 10);
+        let uuid = self.mob_uuid(lp, id);
+        if let Some(item) = self.just_spawned_item(lp) {
+            item.thrower = Some(uuid);
+        }
+    }
+
+    /// `Mob.shearItem`: spawn sheared equipment at the mob's average `PASSENGER` attachment.
+    pub(in crate::game::server_side) fn mob_shear_drop(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        stack: ItemStack,
+    ) {
+        let Some(at) = lp
+            .common
+            .lv
+            .bodies
+            .mobs
+            .get(key)
+            .zip(lp.common.lv.store.base(key))
+            .map(|(m, base)| {
+                let pos = base.position();
+                let off = sunrise_sim::mobs::riders::average_passenger_attachment(m, base);
+                [pos.x + off[0], pos.y + off[1], pos.z + off[2]]
+            })
+        else {
+            return;
+        };
+        self.spawn_item_own(lp, stack, at, 10);
     }
 
     /// `LivingEntity.createItemStackToDrop` draws the spread from the player's own random.

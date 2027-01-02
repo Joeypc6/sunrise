@@ -1785,12 +1785,8 @@ impl B {
                 if close {
                     if now - *started > 20 {
                         cx.events.push(MobEvent::ThrowGift {
+                            mob: cx.base.id.get(),
                             table: super::villager::gift_table(m, cx.w.mob_maps),
-                            from: [
-                                cx.base.position().x,
-                                m.eye_y(cx.base) - 0.3,
-                                cx.base.position().z,
-                            ],
                             to: [p.position.x, p.position.y, p.position.z],
                         });
                         *given = true;

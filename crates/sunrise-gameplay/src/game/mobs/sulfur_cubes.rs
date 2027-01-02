@@ -30,7 +30,7 @@ impl ServerGame<'_> {
             return;
         };
         let at = [pos.x, pos.y + f64::from(m.height()), pos.z];
-        self.spawn_item(lp, item, at, [0.0, 0.2, 0.0], 10);
+        self.spawn_item_own(lp, item, at, 10);
     }
     /// `SulfurCube.mobInteract`. Returns whether the click was used.
     pub fn interact_sulfur_cube(

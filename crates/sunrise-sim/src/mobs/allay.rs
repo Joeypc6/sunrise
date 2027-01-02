@@ -382,19 +382,10 @@ pub(super) fn deliver(
         ],
         stack: stack.clone(),
     });
-    // BehaviorUtils.throwItem: normalize from the feet; the offset and throw scales are Java floats.
-    let at = base.position();
-    let motion = Vec3::new(target.x - at.x, target.y + 1.0 - at.y, target.z - at.z).normalize();
-    events.push(MobEvent::ThrowItem {
+    events.push(MobEvent::AllayThrowItem {
         mob: base.id.get(),
         stack,
-        at: [at.x, m.eye_y(base) - f64::from(0.2_f32), at.z],
-        motion: [
-            motion.x * f64::from(0.2_f32),
-            motion.y * f64::from(0.3_f32),
-            motion.z * f64::from(0.2_f32),
-        ],
-        pickup_delay: 10,
+        target: [target.x, target.y + 1.0, target.z],
     });
     events.extend(delivered);
     if w.game_time % 7 == 0
