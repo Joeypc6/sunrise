@@ -406,6 +406,7 @@ struct Prepared {
     /// range, else its stored padding sections (`Chunk::pad_below`, `pad_above`).
     outside: [Option<Arc<Section>>; 2],
     stored: Option<StoredLight>,
+    arrays: [SectionMask; 2],
     first_section: usize,
     around: SectionMask,
     sky: bool,
@@ -419,6 +420,7 @@ impl Prepared {
             &self.outside,
             self.around,
             self.stored,
+            self.arrays,
             self.first_section,
             self.sky,
         );
@@ -1147,6 +1149,7 @@ impl ChunkEncoder {
             sections: chunk.sections[layout.sections.clone()].to_vec(),
             outside: self.outside(layout, chunk),
             stored: chunk.stored_light(),
+            arrays: chunk.materialized_light(),
             first_section: layout.sections.start,
             around,
             sky: layout.sky,
@@ -1228,25 +1231,40 @@ impl ChunkEncoder {
     /// tracked layer presence, send each stored layer independently. A section
     /// whose last block was removed is sent too: a client not tracking the
     /// block would otherwise keep its old light.
-    pub fn light_update(&self, shape: LevelShape, chunk: &Chunk, changed: SectionMask) -> Vec<u8> {
+    pub fn light_update(
+        &self,
+        shape: LevelShape,
+        chunk: &Chunk,
+        supported: SectionMask,
+        changed: [SectionMask; 2],
+    ) -> Vec<u8> {
         let layout = Layout::of(shape);
         let first = layout.sections.start;
         let outside = self.outside(&layout, chunk);
         let stored = chunk.stored_light();
+        let arrays = chunk.materialized_light();
         let mut lights = PacketLight::default();
         let n = layout.sections.len();
-        for b in (0..n + 2).filter(|&b| changed.contains(first + b)) {
+        let sections = changed[0] | changed[1];
+        for b in (0..n + 2).filter(|&b| sections.contains(first + b)) {
             let section = match b {
                 0 => outside[0].as_ref(),
                 _ if b == n + 1 => outside[1].as_ref(),
                 _ => Some(&chunk.sections[first + b - 1]),
             };
             let Some(section) = section else { continue };
-            let present = stored.map_or([true; 2], |m| m.presence(first + b));
-            let arrays = stored
-                .and_then(|m| m.saved_arrays(first + b))
-                .unwrap_or([false; 2]);
-            lights.push(b, &section.light, present, arrays, layout.sky);
+            let present = stored.map_or([supported.contains(first + b); 2], |m| {
+                m.presence(first + b)
+            });
+            let present =
+                std::array::from_fn(|layer| present[layer] && changed[layer].contains(first + b));
+            lights.push(
+                b,
+                &section.light,
+                present,
+                arrays.map(|mask| mask.contains(first + b)),
+                layout.sky,
+            );
         }
         sunrise_protocol::packets::play::Clientbound::LightUpdate(
             sunrise_protocol::packets::play::LightUpdate {
@@ -1388,6 +1406,7 @@ impl ChunkEncoder {
             &self.outside(layout, chunk),
             around,
             chunk.stored_light(),
+            chunk.materialized_light(),
             layout.sections.start,
             layout.sky,
         )
@@ -1611,7 +1630,16 @@ pub fn pot_tag(chunk: &Chunk, pos: (i32, i32, i32)) -> Option<Tag> {
 /// layer is sent, or marked empty when all dark; the others are left out.
 #[cfg(test)]
 fn light_data(sections: &[Arc<Section>], around: SectionMask) -> LightData {
-    light_sections(sections, &[None, None], around, None, 0, true).into_data()
+    light_sections(
+        sections,
+        &[None, None],
+        around,
+        None,
+        [SectionMask::EMPTY; 2],
+        0,
+        true,
+    )
+    .into_data()
 }
 
 /// The four independent masks (sky, block, empty sky, empty block) and the
@@ -1707,6 +1735,7 @@ fn light_sections<'a>(
     outside: &'a [Option<Arc<Section>>; 2],
     around: SectionMask,
     stored: Option<StoredLight>,
+    arrays: [SectionMask; 2],
     first_section: usize,
     sky: bool,
 ) -> PacketLight<'a> {
@@ -1720,16 +1749,17 @@ fn light_sections<'a>(
         };
         let Some(section) = section else { continue };
         let i = first_section + b;
-        let (present, arrays) = stored.as_ref().map_or_else(
-            || {
-                (
-                    [(b.saturating_sub(2)..=b.min(n - 1)).any(|s| around.contains(s)); 2],
-                    [false; 2],
-                )
-            },
-            |m| (m.presence(i), m.saved_arrays(i).unwrap_or([false; 2])),
+        let present = stored.as_ref().map_or_else(
+            || [(b.saturating_sub(2)..=b.min(n - 1)).any(|s| around.contains(s)); 2],
+            |m| m.presence(i),
         );
-        lights.push(b, &section.light, present, arrays, sky);
+        lights.push(
+            b,
+            &section.light,
+            present,
+            arrays.map(|mask| mask.contains(i)),
+            sky,
+        );
     }
     lights
 }
@@ -2514,9 +2544,13 @@ pub(crate) mod tests {
         // Sky light 5 and block light 10 in section 2, others in section 5.
         Arc::make_mut(&mut chunk.sections[2]).light = Light::Full(Box::new([0x5A; 4096]));
         Arc::make_mut(&mut chunk.sections[5]).light = Light::Full(Box::new([0x21; 4096]));
-        let mut changed = SectionMask::EMPTY;
-        changed.insert(3);
-        let bytes = encoder.light_update(LevelShape::OVERWORLD, &chunk, changed);
+        let changed = SectionMask::single(3);
+        let bytes = encoder.light_update(
+            LevelShape::OVERWORLD,
+            &chunk,
+            SectionMask::from_iter([3, 6]),
+            [changed, SectionMask::single(6)],
+        );
         let mut r = sunrise_protocol::buf::Reader::new(&bytes);
         let id = r.varint().unwrap();
         let Ok(play::Clientbound::LightUpdate(update)) = play::Clientbound::decode(id, r.rest())
@@ -2524,7 +2558,7 @@ pub(crate) mod tests {
             panic!("not a light update");
         };
         let light = update.light;
-        // Light section 3 holds section 2, the only one sent.
+        // Sky and block light each carry the selected section.
         let bit = sunrise_protocol::buf::bit;
         let sent = |mask: &[u8]| {
             (0..SECTIONS + 2)
@@ -2532,9 +2566,9 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(sent(&light.sky_mask), [3]);
-        assert_eq!(sent(&light.block_mask), [3]);
+        assert_eq!(sent(&light.block_mask), [6]);
         assert_eq!(light.sky, [vec![0x55; 2048]]);
-        assert_eq!(light.block, [vec![0xAA; 2048]]);
+        assert_eq!(light.block, [vec![0x11; 2048]]);
     }
 
     /// A neighbour still a proto chunk counts for the light layers as it

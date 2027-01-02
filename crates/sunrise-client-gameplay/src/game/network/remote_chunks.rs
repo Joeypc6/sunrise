@@ -398,12 +398,12 @@ impl ClientGame<'_> {
             {
                 continue;
             }
-            if let Some(chunk) = lp.common.lv.world.chunks.resident_get_mut(&key) {
-                let changed = sunrise_level::light::update_light_layers(
-                    Arc::make_mut(chunk),
-                    &layers,
-                    r.chunk_format.has_skylight,
-                );
+            if let Some(changed) = self.client.streaming.apply_remote_light_layers(
+                &mut lp.common.lv.world,
+                key,
+                &layers,
+                r.chunk_format.has_skylight,
+            ) {
                 lp.common.lv.world.light_updated(x, z, &changed);
                 if rebuild {
                     self.ask_updated_light_emission(lp, key, &changed);
