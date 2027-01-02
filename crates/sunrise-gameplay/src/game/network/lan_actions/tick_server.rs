@@ -280,11 +280,13 @@ impl crate::game::ServerGame<'_> {
             state.death.dead || (state.body.health() <= 0.0 && state.death.death_canceled)
         };
         if dead {
-            // LivingEntity.baseTick's tickDeath is part of the body vanilla skips.
+            // LivingEntity.baseTick runs tickDeath and tickEffects, then
+            // LivingEntity.tick runs updatingUsingItem, even while dead.
             if body {
-                self.guest_tick_death(lp, gi);
-            }
-            if body {
+                self.guest_tick_death(lp, gi, conn);
+                self.as_player(lp, conn, |game, lp| game.tick_mob_effects(lp));
+                self.guest_use_tick(lp, conn, body);
+                self.dying_guest_ore_step(lp, conn);
                 self.guest_player_tick(
                     lp,
                     gi,

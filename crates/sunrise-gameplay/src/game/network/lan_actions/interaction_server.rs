@@ -90,7 +90,8 @@ impl crate::game::ServerGame<'_> {
         // Emit toss/join directly without opening a guest turn so listeners may remove guests.
         for stack in stacks {
             let v = sunrise_sim::entities::drop_motion(&mut r, yaw, pitch, false);
-            self.push_item_entity(lp, stack, eye, Some(v), 40, None);
+            let random = sunrise_gameplay_common::game::spill_common::prepare_item_random(None);
+            self.push_item_entity(lp, stack, eye, Some(v), 40, Some(random));
             let id = self.server.next_entity;
             if mod_api::__private::listened(mod_api::HookId::ItemToss)
                 && let Some(item) = self.native_item_handle(id)
@@ -662,6 +663,7 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         gi: usize,
+        conn: u32,
     ) {
         let mut players =
             ServerPlayers::new(&mut self.server.players, &mut lp.common.pl, &mut lp.pl);
@@ -671,20 +673,13 @@ impl crate::game::ServerGame<'_> {
                 if !guest.tick_death(&mut body) || body.death.death_time != 20 {
                     return None;
                 }
-                Some((
-                    guest.entity_id,
-                    body.body.view().position(),
-                    body.death.death_canceled,
-                    guest.player,
-                ))
+                Some((guest.entity_id, body.body.view().position()))
             })
         });
-        if let Some((entity, position, death_canceled, key)) = removed {
-            let _ = self.stop_player_riding(lp, key, true);
+        if let Some((entity, position)) = removed {
+            // LivingEntity.tickDeath: entity event 60, then remove(RemovalReason.KILLED).
             self.lan_entity_event(lp, entity, 60, position);
-            if !death_canceled {
-                self.guest_drop_carried(lp, gi);
-            }
+            let _ = self.prepare_old_player_removal(lp, conn, true);
         }
     }
     /// `ServerGamePacketListenerImpl.handleUseItem` for guest `conn` (at `gi`) using the item in

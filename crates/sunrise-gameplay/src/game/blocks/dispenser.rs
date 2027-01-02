@@ -1274,9 +1274,13 @@ impl crate::game::ServerGame<'_> {
             | "minecraft:lingering_potion" => {
                 let mut shot =
                     crate::game::server_side::potions_server::thrown_projectile(one, at, false);
-                let mut own = sunrise_sim::save::Constructed::fresh();
-                let mut velocity = Vec3::ZERO;
-                shot.shoot(&mut velocity, &mut own.random, dir, power, uncertainty);
+                let (velocity, own) =
+                    crate::game::server_side::native_projectile_launch::roll_fresh_projectile_shot(
+                        &mut shot,
+                        dir,
+                        power,
+                        uncertainty,
+                    );
                 self.add_fresh_projectile(lp, shot, velocity, own);
             }
             _ => {
@@ -1322,11 +1326,8 @@ impl crate::game::ServerGame<'_> {
                     }
                     _ => ProjectileKind::Snowball,
                 };
-                let mut shot = dispensed_projectile(kind, at, &one);
-                let mut own = sunrise_sim::save::Constructed::fresh();
-                let mut velocity = Vec3::ZERO;
-                shot.shoot(&mut velocity, &mut own.random, dir, power, uncertainty);
-                self.spawn_projectile(lp, shot, velocity, own, &one);
+                let shot = dispensed_projectile(kind, at, &one);
+                self.shoot_fresh_projectile(lp, shot, dir, power, uncertainty, &one);
             }
         }
     }

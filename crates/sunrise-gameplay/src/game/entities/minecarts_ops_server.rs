@@ -278,7 +278,7 @@ impl ServerGame<'_> {
                         count: piece.count,
                         ..stack.clone()
                     };
-                    self.spawn_item(lp, piece_stack, piece.pos, piece.motion, 0);
+                    self.spawn_item_thrown(lp, piece_stack, piece.pos, piece.motion, 0);
                 }
             }
         }

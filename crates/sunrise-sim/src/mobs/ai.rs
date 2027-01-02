@@ -798,6 +798,11 @@ pub enum Pause {
         request: ModEffectRequest,
         resume: DamageResume,
     },
+    /// The ground contact needs the live level before the inside-block walk.
+    RedstoneOreStep {
+        pos: sunrise_core::position::BlockPos,
+        resume: DamageResume,
+    },
     /// A landing's farmland decision, before its superclass hurt.
     Trample(sunrise_world::block_landing::FarmlandTrample),
     /// A vehicle must propagate the selected fall before this move continues.
@@ -909,7 +914,7 @@ enum DamageTail {
 
 #[derive(Debug)]
 enum AiStage {
-    BlockWalk,
+    BlockWalk { ore_step: Option<[i32; 3]> },
     ResumeBlockWalk(Box<MobBlockWalk>),
     Freeze,
     Push,
@@ -1189,6 +1194,7 @@ fn settle_hostless(
             resume_after_damage_at(m, base, synced, w, level, events, resume, None, start)
         }
         Pause::ModEffect { .. }
+        | Pause::RedstoneOreStep { .. }
         | Pause::Equipment { .. }
         | Pause::Trample(_)
         | Pause::FallToPassengers(_)
@@ -2028,7 +2034,7 @@ fn start_ai_tail(
     start: Option<OldLiving>,
 ) -> TickProgress {
     let no_ai = synced.no_ai();
-    let next = AiStage::BlockWalk;
+    let next = AiStage::BlockWalk { ore_step: None };
     if pause_damage && m.hurt_needs_owner() {
         return TickProgress::Paused(Pause::AfterDamage(DamageResume {
             join: base.key(),
@@ -2064,14 +2070,38 @@ fn continue_ai_tail(
     loop {
         next = match next {
             // `Entity.isAffectedByBlocks` is `!isRemoved() && !noPhysics`: a mob that converted earlier in this tick (`Mob.convertTo` discards it) has no `stepOn` and no block insides.
-            AiStage::BlockWalk if base.is_removed() || synced.pending_removal().is_some() => {
+            AiStage::BlockWalk { .. }
+                if base.is_removed() || synced.pending_removal().is_some() =>
+            {
                 AiStage::Freeze
             }
-            AiStage::BlockWalk => {
+            AiStage::BlockWalk { ore_step } => {
+                let ground = ore_step
+                    .or_else(|| block_walk::grounded_step_position(m, base, w))
+                    .map(|[x, y, z]| ([x, y, z], w.world.block(x, y, z)));
+                if pause_damage
+                    && ore_step.is_none()
+                    && !block_walk::steps_carefully(m)
+                    && let Some(([x, y, z], state)) = ground
+                    && w.movement.is_redstone_ore(state)
+                {
+                    return TickProgress::Paused(Pause::RedstoneOreStep {
+                        pos: sunrise_core::position::BlockPos::new(x, y, z),
+                        resume: DamageResume {
+                            join: base.key(),
+                            tail: DamageTail::Ai {
+                                next: AiStage::BlockWalk {
+                                    ore_step: Some([x, y, z]),
+                                },
+                                no_ai,
+                            },
+                        },
+                    });
+                }
                 if !no_ai || super::equine::controlled(m) {
                     m.apply_effects_from_blocks(base, w, events);
                 }
-                let mut walk = start_block_walk(m, base, synced, w, level, events, start);
+                let mut walk = start_block_walk(m, base, synced, w, level, events, start, ground);
                 if pause_damage && m.hurt_needs_owner()
                     || !walk.run(m, base, synced, w, level, events, pause_damage)
                 {

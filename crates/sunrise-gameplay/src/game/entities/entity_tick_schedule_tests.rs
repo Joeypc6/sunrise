@@ -1963,6 +1963,30 @@ fn install_bench_guests(
         .collect()
 }
 
+#[test]
+#[ignore = "daily"]
+fn grounded_dying_guest_steps_on_redstone_ore() {
+    with_parked_level(|game, lp| {
+        prepare_entity_ticking_neighborhood(game, lp, ChunkPos::new(0, 4));
+        let _receivers = install_bench_guests(game, lp, 1);
+        {
+            let mut body = guest_record(game, 0).body_parts();
+            body.body.set_health(0.0);
+            body.death.dead = true;
+        }
+        assert!(game.as_console(lp, |game, lp| {
+            game.run_command(lp, "setblock 2 99 70 redstone_ore[lit=false]")
+        }));
+        let lit = |game: &ServerGame<'_>, lp: &Turn| {
+            let state = lp.common.lv.world.block(2, 99, 70);
+            game.pack.assets.registry.state(state).unwrap().properties["lit"] == "true"
+        };
+        assert!(!lit(game, lp));
+        game.tick_guest_connections(lp, false).unwrap();
+        assert!(lit(game, lp));
+    });
+}
+
 fn seat_guest_on(
     game: &mut ServerGame<'_>,
     lp: &mut Turn,

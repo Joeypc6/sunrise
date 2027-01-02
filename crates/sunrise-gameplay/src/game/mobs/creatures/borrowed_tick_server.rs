@@ -949,6 +949,7 @@ fn refreshes_selection(pause: Option<&Pause>) -> bool {
         pause,
         Some(
             Pause::AfterDamage(_)
+                | Pause::RedstoneOreStep { .. }
                 | Pause::ModEffect { .. }
                 | Pause::RunningEffects { .. }
                 | Pause::Equipment { .. }
@@ -2474,17 +2475,19 @@ impl crate::game::ServerGame<'_> {
                         &mut st.movement,
                     )
                 }
-                Some(Pause::AfterDamage(damage) | Pause::ModEffect { resume: damage, .. }) => {
-                    sunrise_sim::mobs::riders::resume_after_damage(
-                        &mut *rows,
-                        key,
-                        &w,
-                        &mut *level,
-                        damage,
-                        &mut st.events,
-                        &mut st.movement,
-                    )
-                }
+                Some(
+                    Pause::AfterDamage(damage)
+                    | Pause::ModEffect { resume: damage, .. }
+                    | Pause::RedstoneOreStep { resume: damage, .. },
+                ) => sunrise_sim::mobs::riders::resume_after_damage(
+                    &mut *rows,
+                    key,
+                    &w,
+                    &mut *level,
+                    damage,
+                    &mut st.events,
+                    &mut st.movement,
+                ),
                 Some(Pause::Breeding { resume, .. }) => {
                     sunrise_sim::mobs::riders::resume_after_birth(
                         &mut *rows,
@@ -2892,6 +2895,7 @@ impl crate::game::ServerGame<'_> {
                         resume.answer_effect(*request, answer);
                     }
                 }
+                Pause::RedstoneOreStep { pos, .. } => self.step_on_redstone_ore(lp, *pos),
                 Pause::AfterDamage(_) => {
                     if lp.common.lv.bodies.mobs.get(key).is_some_and(|m| {
                         m.has_protected_hurt() || sunrise_sim::mobs::creaking::has_pending_hurt(m)

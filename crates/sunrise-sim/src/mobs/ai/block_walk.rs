@@ -42,7 +42,9 @@ pub(super) fn effects_from_blocks_since(
     events: &mut Vec<MobEvent>,
     start: Option<OldLiving>,
 ) {
-    let mut walk = start_block_walk(m, base, synced, w, level, events, start);
+    let ground_step =
+        grounded_step_position(m, base, w).map(|[x, y, z]| ([x, y, z], w.world.block(x, y, z)));
+    let mut walk = start_block_walk(m, base, synced, w, level, events, start, ground_step);
     walk.run(m, base, synced, w, level, events, false);
     flush_mob_inside_hostless(m, base, synced, w, level, events, walk.effects);
     walk.temperature.finish(m, base, synced.read(), w, events);
@@ -71,6 +73,17 @@ pub(super) fn flush_mob_inside_hostless(
     effects.apply_and_clear(&mut access);
 }
 
+pub(super) fn steps_carefully(mob: &Mob) -> bool {
+    matches!(mob.species(), Species::Cat | Species::Ocelot)
+        && mob.extra.pose == crate::mobs::sync::CROUCHING
+}
+
+/// `Entity.isAffectedByBlocks` allows dying mobs to step until they are removed.
+pub(super) fn grounded_step_position(m: &Mob, base: &EntityBase, w: &MobWorld) -> Option<[i32; 3]> {
+    (base.flags.contains(BaseFlags::ON_GROUND) && !base.flags.contains(BaseFlags::NO_PHYSICS))
+        .then(|| m.block_on_legacy(base, w))
+}
+
 pub(super) fn start_block_walk(
     m: &mut Mob,
     base: &mut EntityBase,
@@ -79,11 +92,12 @@ pub(super) fn start_block_walk(
     level: &mut DamageLevel<'_>,
     events: &mut Vec<MobEvent>,
     start: Option<OldLiving>,
+    ground_step: Option<([i32; 3], sunrise_world::registry::BlockStateId)>,
 ) -> MobBlockWalk {
     // Entity.applyEffectsFromBlocks fixes the tick's movements before stepOn: a hurt below that teleports an enderman or a shulker leaves the scan on the path it had. A stepOn teleport (snapTo) has rewritten the mob's live fields by the time the walk below reads them, so the walk reads these.
     let tick_to = base.position();
+    m.moves.begin_walk();
     let mut movements: SmallVec<[MovementRecord; 4]> = m.moves.records().iter().copied().collect();
-    m.moves.clear();
     // The recorded moves, closed to where the mob is; the pose the tick began at only when it recorded none.
     match movements.last() {
         None => movements.push(MovementRecord {
@@ -101,27 +115,24 @@ pub(super) fn start_block_walk(
         _ => {}
     }
     // Block.stepOn for the block under a mob on the ground (`getOnPosLegacy`): MagmaBlock.stepOn's hot floor, 1 damage (a mob never sneaks).
-    if base.flags.contains(BaseFlags::ON_GROUND) && synced.alive() {
-        // 0.2 below the feet, or the supporting block when the centre is over its edge.
-        let [x, y, z] = m.block_on_legacy(base, w);
-        let carefully = matches!(m.species(), Species::Cat | Species::Ocelot)
-            && m.extra.pose == crate::mobs::sync::CROUCHING;
-        let state = w.world.block(x, y, z);
+    if let Some(([x, y, z], state)) = ground_step {
+        let carefully = steps_carefully(m);
+        let name = w.registry.state(state).map(|block| block.name.as_str());
         if !carefully
-            && w.block_name(x, y, z) == "minecraft:slime_block"
+            && name == Some("minecraft:slime_block")
             && let Some(scale) = crate::entities::slime_step_on_scale(base.velocity.y)
         {
             base.velocity.x *= scale;
             base.velocity.z *= scale;
         }
-        if !carefully && w.block_name(x, y, z) == "minecraft:magma_block" {
+        if !carefully && name == Some("minecraft:magma_block") {
             m.damage(base, synced, level, 1.0, Damage::of(DamageKind::HotFloor));
             // Enderman.hurtServer finishes before stepOn returns; the scan below still uses the movements captured before that hurt.
             hurt_teleports(m, base, synced, w, events);
         }
         // TurtleEggBlock.stepOn: unless it steps carefully, an egg under it breaks one time in a hundred (`destroyEgg`), unless it is a turtle or a bat or mob griefing is off (`canDestroyEgg`); the roll is the level's and comes only after those checks.
         if !carefully
-            && w.block_name(x, y, z) == "minecraft:turtle_egg"
+            && name == Some("minecraft:turtle_egg")
             && !matches!(m.species(), Species::Turtle | Species::Bat)
             && w.can_grief(base.id.get())
             && level

@@ -10,7 +10,6 @@ use crate::game::loot_facts::{level_id_for_loan, loot_operands};
 use crate::game::server_side::level_loan::LevelLoanScope;
 use sunrise_command::CommandError;
 use sunrise_core::identifier::Identifier;
-use sunrise_core::random::RandomSource;
 use sunrise_game_data::text::Text;
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
@@ -286,13 +285,7 @@ impl crate::game::ServerGame<'_> {
                 .position_arg(lp, ctx, "targetPos")
                 .unwrap_or_else(|| self.source_position(lp));
             for d in &drops {
-                let r = lp.common.lv.world.random.get_mut();
-                let v = [
-                    r.next_double() * 0.2 - 0.1,
-                    0.2,
-                    r.next_double() * 0.2 - 0.1,
-                ];
-                self.spawn_item(lp, d.clone(), at, v, 10);
+                self.spawn_item_own(lp, d.clone(), at, 10);
                 used.push(d.clone());
             }
         } else if literals.iter().any(|l| l == "insert") {

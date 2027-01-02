@@ -908,6 +908,7 @@ impl crate::game::ServerGame<'_> {
         };
         a.live
             .retain_supplier(self.common.motion.attributes(), "minecraft:armor_stand");
+        a.load_scale(None, self.common.motion.attributes());
         // Entity.<init>: its own random's first draws, saved UUID or not.
         let (mut random, uuid) = with_constructor_random_and_uuid(uuid);
         // LivingEntity initial yaw draw.
@@ -920,7 +921,7 @@ impl crate::game::ServerGame<'_> {
             tag,
             &mut a.attachment_lifetime,
         );
-        self.admit_loaded_raw(
+        if let Some(key) = self.admit_loaded_raw(
             lp,
             raw,
             id,
@@ -931,7 +932,9 @@ impl crate::game::ServerGame<'_> {
             &[],
             |b| &mut b.armor_stands,
             a,
-        );
+        ) {
+            self.refresh_stand_bounds(lp, key);
+        }
     }
 
     /// The saved ender dragon.
@@ -1232,7 +1235,7 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// One record onto `vehicle`; one that cannot join the level now stays unchanged, riders included, as a retained branch its vehicle saves in record order.
+    /// One record onto `vehicle`; one that cannot join the level now stays unchanged, riders included, as a retained branch its vehicle saves in record order. A type its loaded mod does not have is skipped.
     pub(in crate::game::server_side) fn load_passenger(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -1265,7 +1268,12 @@ impl crate::game::ServerGame<'_> {
         } else if self.loads_as_passenger(&kind) {
             self.load_entity_passenger(lp, &kind, rider, Some(vehicle))
         } else {
-            Err(rider)
+            let at = entity_nbt::position(&rider).unwrap_or(Vec3::ZERO);
+            if self.general_quarantine_admits(lp, &rider, &kind, at) {
+                Err(rider)
+            } else {
+                Ok(None)
+            }
         };
         match loaded {
             Ok(id) => id
@@ -2273,15 +2281,6 @@ impl crate::game::ServerGame<'_> {
             .get(&anon_key(kind, p))
             .map(|(_, raw)| raw)
     }
-    /// `Entity.applyEffectsFromBlocks` on a fire-immune entity that is not
-    /// burning (`EndCrystal.tick`): the loaded `Fire` is reset to
-    /// `-getFireImmuneTicks()`, which is 0.
-    pub fn clear_crystal_fire(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
-        for (_, crystal) in lp.common.lv.bodies.crystals.iter_mut() {
-            crystal.fire = 0;
-        }
-    }
-
     pub fn crystal_nbt(
         &self,
         lp: &crate::game::server_side::ServerTurn,

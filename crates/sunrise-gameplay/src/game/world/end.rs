@@ -298,7 +298,6 @@ impl crate::game::ServerGame<'_> {
         self.common.end.gateway_cooldown = self.common.end.gateway_cooldown.saturating_sub(1);
         // The spikes' crystals join before they light a fire, so a mod that cancels one keeps its fire out.
         self.native_joins_flush(lp, false, 0);
-        self.clear_crystal_fire(lp);
         if self.dimension_type(lp).has_ender_dragon_fight {
             self.ensure_exit_portal(lp)?;
         }
@@ -1363,6 +1362,54 @@ pub(in crate::game) mod tests {
                 }
             });
         });
+    }
+
+    /// The walk takes a move past a portal's corner one axis at a time, in the order of the move that
+    /// was asked for, and a way no move recorded in one line.
+    #[test]
+    #[ignore = "daily"]
+    fn a_recorded_move_meets_a_portal_along_each_axis_in_turn() {
+        use crate::game::native_entity_refs::tests::with_resident_game;
+        use sunrise_world::entity_move::MovementRecord;
+
+        with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                let registry = &game.pack.assets.registry;
+                let portals = ["end_gateway", "end_portal", "nether_portal"].map(|name| {
+                    registry
+                        .default_state(&format!("minecraft:{name}"))
+                        .unwrap()
+                });
+                let past = (Vec3::new(3.5, 64.4, 5.1), Vec3::new(1.0, 0.0, 1.2));
+                let across = (Vec3::new(3.5, 64.4, 5.5), Vec3::new(2.0, 0.0, -2.0));
+                for portal in portals {
+                    lp.common.lv.world.set(4, 64, 4, portal).unwrap();
+                    for ((from, moved), asked, met) in [
+                        (past, None, 0),
+                        (past, Some(moved_far_in_x(past.1)), 1),
+                        (past, Some(past.1), 0),
+                        (across, None, 1),
+                        (across, Some(across.1), 0),
+                    ] {
+                        let moves = [MovementRecord {
+                            from,
+                            to: from.add_vector(moved),
+                            original: asked,
+                        }];
+                        let mut sections = Default::default();
+                        let found =
+                            game.swept_portals(lp, &moves, (0.25, 0.25), true, &mut sections);
+                        assert_eq!(found.len(), met, "{portal:?} {asked:?} {moved:?}");
+                    }
+                }
+            });
+        });
+    }
+
+    /// `moved` as a wall left it of a move that was mostly along x.
+    #[cfg(test)]
+    fn moved_far_in_x(moved: Vec3) -> Vec3 {
+        Vec3::new(moved.x + 1.0, moved.y, moved.z)
     }
 
     #[test]

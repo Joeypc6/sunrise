@@ -791,6 +791,9 @@ impl crate::game::ServerGame<'_> {
             t.fire_ticks = t.fire_ticks.min(0);
         }
         let stuck_tick = t.in_ground && !t.no_physics;
+        if !stuck_tick {
+            t.in_ground_time = 0;
+        }
         // AbstractArrow.tick checks this before moving; only its flight branch reaches Projectile.tick.
         if !stuck_tick && !t.left_owner {
             let swept = t
@@ -1353,6 +1356,12 @@ impl crate::game::ServerGame<'_> {
         owner: Option<Who>,
         (from, to): (Vec3, Vec3),
     ) -> sunrise_game_data::Result<Option<ThrownTrident>> {
+        if t.ground.on_ground {
+            self.body_step_on_redstone_ore(lp, to, &t.ground);
+            if !crate::game::entity_server::inside_live(lp, key) {
+                return Ok(None);
+            }
+        }
         let movement = sunrise_sim::entities::Movement {
             from,
             to,
@@ -1423,8 +1432,8 @@ impl crate::game::ServerGame<'_> {
                     rest
                 }
             };
-            if let Some(rest) = rest {
-                self.spawn_item(lp, rest, [by.feet.x, by.feet.y, by.feet.z], [0.0; 3], 0);
+            if rest.is_some() {
+                return false;
             }
         }
         // Player.take, for a creative thrower's trident too: the clients near

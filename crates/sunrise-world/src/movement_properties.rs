@@ -132,13 +132,35 @@ impl<'r> MovementProperties<'r> {
                 }
             })
             .collect();
-        Ok(BoundMovementProperties { states })
+        Ok(BoundMovementProperties {
+            states,
+            redstone_ore: Vec::new(),
+        })
     }
 }
 pub struct BoundMovementProperties {
     states: Vec<MovementBlock>,
+    redstone_ore: Vec<bool>,
 }
 impl BoundMovementProperties {
+    /// Bind step-on identities from the same class chains used by block interactions.
+    pub fn with_redstone_ore(mut self, is_ore: impl Fn(BlockStateId) -> bool) -> Self {
+        self.redstone_ore = self
+            .states
+            .iter()
+            .map(|block| is_ore(block.state))
+            .collect();
+        self
+    }
+
+    #[inline]
+    pub fn is_redstone_ore(&self, state: BlockStateId) -> bool {
+        self.redstone_ore
+            .get(state.0 as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
     pub fn get(&self, state: BlockStateId) -> io::Result<MovementBlock> {
         self.states
             .get(state.0 as usize)

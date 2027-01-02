@@ -885,6 +885,11 @@ impl crate::game::ServerGame<'_> {
             let Some((base, b)) = boat_row(lp, key) else {
                 return true;
             };
+            let (at, ground) = (base.position(), b.ground);
+            self.body_step_on_redstone_ore(lp, at, &ground);
+            let Some((base, b)) = boat_row(lp, key) else {
+                return true;
+            };
             let (before, was_freezing) = (base.fire_ticks, b.ticks_frozen > 0);
             let cells = self.awaiting_blocks_along(lp, movement, |p| b.bounds_at(p));
             let _ = self.press_blocks_inside(lp, cells);
@@ -955,13 +960,15 @@ impl crate::game::ServerGame<'_> {
         if !crate::game::entity_server::inside_live(lp, key) {
             return true;
         }
-        // The log's buffer goes back to the boat, emptied, for its next moves.
-        recorded.clear();
+        recorded.push(straight);
         self.journal_boat(lp, key);
-        if let Some(b) = lp.common.lv.bodies.boats.get_mut(key)
-            && b.recorded_moves.is_empty()
-        {
-            b.recorded_moves = recorded;
+        if let Some(b) = lp.common.lv.bodies.boats.get_mut(key) {
+            // The portal pass reads what these swept; the last tick's buffer goes back, emptied, for its next moves.
+            std::mem::swap(&mut b.walked_moves, &mut recorded);
+            recorded.clear();
+            if b.recorded_moves.is_empty() {
+                b.recorded_moves = recorded;
+            }
         }
         false
     }

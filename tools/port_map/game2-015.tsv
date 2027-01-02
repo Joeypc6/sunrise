@@ -33,7 +33,7 @@ ScaffoldingBlock.updateShape	port	crates/sunrise-world/src/level/shapes.rs::Sim:
 ScaffoldingBlock.tick	port	crates/sunrise-world/src/level/tick.rs::Sim::scaffolding_tick	distance and bottom recomputed each tick; a stack that reaches 7 falls, or drops when it was already 7, otherwise the state is set with an update
 ScaffoldingBlock.getCollisionShape	port	crates/sunrise-world/src/block_collision.rs::ScaffoldingCollision::shape
 ScaffoldingBlock.getFluidState	port	crates/sunrise-world/src/registry_fluid.rs::RegistryFluidWorld::fluid_state	waterlogged state from block data
-RedStoneOreBlock.interact	port	crates/sunrise-world/src/level/interact.rs::Behaviours::attack_block	gap: player: no red dust burst when the ore lights; the lit set is in attack_block and game/blocks/sculk.rs step_on_redstone_ore
+RedStoneOreBlock.interact	port	crates/sunrise-world/src/level/interact.rs::Behaviours::attack_block	gap: player: no red dust burst when the ore lights; the lit set is in attack_block and game/entities/entity.rs step_on_redstone_ore
 RedStoneOreBlock.randomTick	port	crates/sunrise-world/src/level/tick.rs::Sim::random_tick_block
 RedStoneOreBlock.spawnAfterBreak	inline	crates/sunrise-world/src/level/removal.rs::break_experience	ore experience (1 to 5) for the break is in break_experience
 RedStoneOreBlock.spawnParticles	port	crates/sunrise-client-gameplay/src/game/blocks/sculk.rs::Game::redstone_ore_particles	the dust burst of an ore that lights, from mining, stepping on it or a right click

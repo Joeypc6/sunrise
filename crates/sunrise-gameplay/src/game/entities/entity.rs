@@ -6,6 +6,7 @@ use sunrise_core::nbt::Tag;
 use sunrise_core::position::BlockPos;
 use sunrise_core::random::EntityRandom;
 use sunrise_core::random::RandomSource as _;
+use sunrise_gameplay_common::game::GameGameExt1 as _;
 use sunrise_gameplay_common::game::entity::{Entity, armor_stand_size};
 use sunrise_gameplay_common::game::entity_common::item_can_burn;
 use sunrise_gameplay_common::game::native_entity_refs_common::{
@@ -15,12 +16,13 @@ use sunrise_gameplay_common::game::resident_memory::{is_removal_pending, resolve
 use sunrise_gameplay_common::game::{
     FallingBlock, boats_common::Boat, fireworks::Rocket, minecarts::Minecart, tnt_common::PrimedTnt,
 };
-use sunrise_sim::entities::{ArmorStand, ExperienceOrb, ItemEntity};
+use sunrise_sim::entities::{ArmorStand, ExperienceOrb, ItemEntity, Movement};
 use sunrise_sim::projectiles::{Projectile, ProjectileKind};
 use sunrise_sim::store::base::{EntityBase, u128_to_uuid};
 use sunrise_sim::store::entity_store::SyncBits;
 use sunrise_sim::store::key::EntityKey;
 use sunrise_sim::thrown_trident::ThrownTrident;
+use sunrise_world::entity_move::MovementRecord;
 
 /// The store key of the live non-player entity `id` in the level in place.
 fn entity_key_of(
@@ -60,6 +62,25 @@ pub struct ProjectileMotion<'a> {
     pub pos: Vec3,
     pub vel: &'a mut Vec3,
     pub random: &'a mut EntityRandom,
+}
+
+/// The moves a portal sweep walks for one entity, in order.
+pub(in crate::game::server_side) type PortalMoves = smallvec::SmallVec<[MovementRecord; 2]>;
+
+fn movement_record(m: &Movement) -> MovementRecord {
+    MovementRecord {
+        from: m.from,
+        to: m.to,
+        original: m.wanted,
+    }
+}
+
+/// The moves a vehicle's passes swept, or the line from `from` to `to` when none ran.
+fn vehicle_portal_moves(walked: &[Movement], from: Vec3, to: Vec3) -> PortalMoves {
+    if walked.is_empty() {
+        return smallvec::smallvec![MovementRecord::straight(from, to)];
+    }
+    walked.iter().map(movement_record).collect()
 }
 
 /// What `Entity.thunderHit` does to a kind: it sets the entity on fire and
@@ -134,11 +155,22 @@ pub(in crate::game::server_side) trait ServerEntity: Entity {
     fn portal_from(&self) -> Option<Vec3> {
         None
     }
-    /// Whether this tick's movement can have entered a portal block: a stuck
-    /// arrow or a trident in the ground that did not move enters none, nor does
+    /// Whether this tick's movement can have entered a portal block: not that of
     /// an item with `noPhysics`.
     fn portal_sweeps(&self, _base: &EntityBase) -> bool {
         true
+    }
+    /// The moves whose blocks it met this tick, for one that went from `from` to `to`.
+    fn portal_moves(&self, from: Vec3, to: Vec3) -> PortalMoves {
+        smallvec::smallvec![MovementRecord::straight(from, to)]
+    }
+    /// Whether its last tick ran the base tick, whose portal step counts the cooldown down and travels: an arrow's ends before it in the ground.
+    fn base_ticked(&self) -> bool {
+        true
+    }
+    /// Whether its move also ran the portal step in a portal it met, as an arrow's does, before the one of its base tick.
+    fn portal_in_move(&self) -> bool {
+        false
     }
 }
 
@@ -2028,6 +2060,35 @@ impl crate::game::ServerGame<'_> {
         self.finish_body_restitution(lp, entity, feet, response)
     }
 
+    /// `RedStoneOreBlock.stepOn` uses the same interaction as mining. Read the
+    /// live support state so an earlier contact's neighbour updates are visible.
+    pub(in crate::game) fn step_on_redstone_ore(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: BlockPos,
+    ) {
+        let state = lp.common.lv.world.block(pos.x, pos.y, pos.z);
+        if self.common.res.motion().blocks.is_redstone_ore(state) {
+            let _ = self.attack_block(lp, [pos.x, pos.y, pos.z]);
+        }
+    }
+
+    /// Resolve the legacy on-position from the support retained by the move.
+    pub(in crate::game) fn body_step_on_redstone_ore(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        at: Vec3,
+        ground: &sunrise_world::ground_support::GroundState,
+    ) {
+        if ground.on_ground {
+            let contact = self
+                .common
+                .body_motion(&lp.common, &game_side!(lp; self))
+                .legacy_contact(at, ground);
+            self.step_on_redstone_ore(lp, contact.position);
+        }
+    }
+
     pub(in crate::game) fn server_body_step_on(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -2042,6 +2103,18 @@ impl crate::game::ServerGame<'_> {
         let Some(step) = motion.step_contact(entity, footprint, ground, velocity) else {
             return Vec::new();
         };
+        // Boats split the two inside walks from their motion. Each walk
+        // handles its own ore step before dispatching inside contacts.
+        if self
+            .common
+            .res
+            .motion()
+            .blocks
+            .is_redstone_ore(step.contact.state)
+            && !self.loads_as_boat(entity.1)
+        {
+            self.step_on_redstone_ore(lp, step.contact.position);
+        }
         if !step_listens(step.contact.state) {
             return Vec::new();
         }
@@ -3167,6 +3240,13 @@ impl ServerEntity for ItemEntity {
     fn type_key(&self) -> mod_api::EntityTypeKey {
         mod_api::__private::entity_types::ITEM
     }
+    fn portal_moves(&self, from: Vec3, to: Vec3) -> PortalMoves {
+        // One that rests meets the blocks of its last move again; one that never moved has none.
+        if from == to {
+            return self.last_move.iter().map(movement_record).collect();
+        }
+        smallvec::smallvec![self.ground.walked(from, to)]
+    }
     fn save_nbt(
         lp: &mut crate::game::server_side::ServerTurn,
         game: &mut crate::game::ServerGame<'_>,
@@ -3202,6 +3282,9 @@ impl ServerEntity for ExperienceOrb {
     fn type_key(&self) -> mod_api::EntityTypeKey {
         mod_api::__private::entity_types::EXPERIENCE_ORB
     }
+    fn portal_moves(&self, from: Vec3, to: Vec3) -> PortalMoves {
+        smallvec::smallvec![self.ground.walked(from, to)]
+    }
     fn save_nbt(
         lp: &mut crate::game::server_side::ServerTurn,
         game: &mut crate::game::ServerGame<'_>,
@@ -3233,6 +3316,9 @@ impl ServerEntity for Boat {
     #[inline(always)]
     fn type_key(&self) -> mod_api::EntityTypeKey {
         self.kind()
+    }
+    fn portal_moves(&self, from: Vec3, to: Vec3) -> PortalMoves {
+        vehicle_portal_moves(&self.walked_moves, from, to)
     }
     fn save_nbt(
         lp: &mut crate::game::server_side::ServerTurn,
@@ -3269,6 +3355,9 @@ impl ServerEntity for Minecart {
     fn type_key(&self) -> mod_api::EntityTypeKey {
         sunrise_gameplay_common::game::minecarts::cart_key(self.cart_type())
     }
+    fn portal_moves(&self, from: Vec3, to: Vec3) -> PortalMoves {
+        vehicle_portal_moves(&self.walked_moves, from, to)
+    }
     fn save_nbt(
         lp: &mut crate::game::server_side::ServerTurn,
         game: &mut crate::game::ServerGame<'_>,
@@ -3303,6 +3392,9 @@ impl ServerEntity for ArmorStand {
     #[inline(always)]
     fn type_key(&self) -> mod_api::EntityTypeKey {
         mod_api::__private::entity_types::ARMOR_STAND
+    }
+    fn portal_moves(&self, from: Vec3, to: Vec3) -> PortalMoves {
+        smallvec::smallvec![self.ground.walked(from, to)]
     }
     fn save_nbt(
         lp: &mut crate::game::server_side::ServerTurn,
@@ -3344,6 +3436,9 @@ impl ServerEntity for PrimedTnt {
     #[inline(always)]
     fn type_key(&self) -> mod_api::EntityTypeKey {
         mod_api::__private::entity_types::TNT
+    }
+    fn portal_moves(&self, from: Vec3, to: Vec3) -> PortalMoves {
+        smallvec::smallvec![self.ground.walked(from, to)]
     }
     fn save_nbt(
         lp: &mut crate::game::server_side::ServerTurn,
@@ -3479,8 +3574,13 @@ impl ServerEntity for Projectile {
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)
     }
-    fn portal_sweeps(&self, base: &EntityBase) -> bool {
-        !super::nether_portal::is_arrow(self) || !self.stuck || self.previous != base.position()
+    fn base_ticked(&self) -> bool {
+        self.arrow
+            .as_ref()
+            .is_none_or(|arrow| arrow.in_ground_time == 0)
+    }
+    fn portal_in_move(&self) -> bool {
+        self.arrow.as_ref().is_some_and(|arrow| !arrow.no_physics)
     }
 }
 
@@ -3488,6 +3588,9 @@ impl ServerEntity for Rocket {
     #[inline(always)]
     fn type_key(&self) -> mod_api::EntityTypeKey {
         mod_api::__private::entity_types::FIREWORK_ROCKET
+    }
+    fn portal_moves(&self, from: Vec3, to: Vec3) -> PortalMoves {
+        smallvec::smallvec![self.ground.walked(from, to)]
     }
     fn save_nbt(
         lp: &mut crate::game::server_side::ServerTurn,
@@ -3556,8 +3659,11 @@ impl ServerEntity for ThrownTrident {
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)
     }
-    fn portal_sweeps(&self, base: &EntityBase) -> bool {
-        !self.in_ground || self.previous != base.position()
+    fn base_ticked(&self) -> bool {
+        self.in_ground_time == 0
+    }
+    fn portal_in_move(&self) -> bool {
+        !self.no_physics
     }
 }
 

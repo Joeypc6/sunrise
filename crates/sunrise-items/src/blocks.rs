@@ -172,6 +172,10 @@ impl StateFacts {
     pub fn has_class(&self, name: &str) -> bool {
         self.classes.iter().any(|c| &**c == name)
     }
+    /// Whether the block inherits `RedStoneOreBlock`'s contact behavior.
+    pub fn is_redstone_ore(&self) -> bool {
+        self.has_class("RedStoneOreBlock")
+    }
     /// A pane-shaped block: one of the `IronBarsBlock` class, which glass panes, stained glass
     /// panes and iron bars share, and a mod block declared on that template belongs to. Whatever
     /// reads connected textures treats them alike.

@@ -255,24 +255,7 @@ impl ServerGame<'_> {
         target_pos: [f64; 3],
         stack: ItemStack,
     ) {
-        let Some((m, base)) = piglin_row(lp, key) else {
-            return;
-        };
-        let at = base.position();
-        let from = [at.x, m.eye_y(base) - 0.3, at.z];
-        let d = [
-            target_pos[0] - at.x,
-            target_pos[1] - at.y,
-            target_pos[2] - at.z,
-        ];
-        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
-        const VELOCITY: f64 = 0.30000001192092896;
-        let v = [
-            d[0] / len * VELOCITY,
-            d[1] / len * VELOCITY,
-            d[2] / len * VELOCITY,
-        ];
-        self.spawn_item(lp, stack, from, v, 10);
+        self.throw_mob_item(lp, key, stack, target_pos, (0.3, 0.3, 0.3), 0.3);
     }
     /// `PiglinAi.isWearingSafeArmor` for the acting player: a stack in an armour
     /// slot (feet, legs, chest, head, `EquipmentSlotGroup.ARMOR`'s order) in
