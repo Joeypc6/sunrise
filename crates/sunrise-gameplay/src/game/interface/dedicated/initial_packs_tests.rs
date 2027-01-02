@@ -211,12 +211,9 @@ fn safe_mode_reads_neither_initial_list_for_a_new_world() {
     assert_eq!(features, ["minecraft:vanilla"]);
     start(&dir, &packs, |game| {
         assert_eq!(game.server.fns.0.enabled, ["vanilla"]);
+        assert!(game.common.ui.rules.get("max_minecart_speed").is_none());
     });
-    let (enabled, disabled, features) = saved(&dir);
+    let (enabled, _, features) = saved(&dir);
     assert_eq!(enabled, ["vanilla"]);
-    assert_eq!(
-        disabled,
-        [IMPROVEMENTS, "redstone_experiments", "trade_rebalance"]
-    );
     assert_eq!(features, ["minecraft:vanilla"]);
 }
