@@ -274,6 +274,7 @@ enum Job<P = NoPayload> {
     ),
     Finish(Proto),
     Light(i32, i32, Box<Region>, u64, bool),
+    BulkLight(Box<bulk_light::BulkLightWork>, bool),
     /// Proto chunks checked out to be saved (`ChunkGenerator::save_protos`),
     /// off the main thread like vanilla's IOWorker.
     Save(Vec<ProtoSave>),
@@ -281,6 +282,13 @@ enum Job<P = NoPayload> {
     LightView(i32, i32, Proto),
     /// Companion job payload stored inline in the priority queue.
     Auxiliary(P),
+}
+
+impl<P> Job<P> {
+    /// Shutdown still saves the writes from an admitted resident light batch.
+    fn needed_for_save(&self) -> bool {
+        matches!(self, Self::Save(..) | Self::BulkLight(..))
+    }
 }
 /// What decoration wrote into the final chunks of its region.
 #[derive(Default)]
@@ -298,6 +306,11 @@ pub enum Done {
     /// decoration wrote into them.
     Decorated(i32, i32, Box<[Proto; 9]>, Vec<usize>, FinalWrites),
     Lit(i32, i32, Vec<crate::chunk::Light>, u64),
+    BulkLit(
+        u64,
+        Vec<(i32, i32, usize, crate::chunk::Light)>,
+        LightChanges,
+    ),
     Saved(Vec<((i32, i32), Proto)>),
     /// A proto chunk back from `Job::LightView`, with its view.
     LightView(i32, i32, Proto, Option<Chunk>),
@@ -643,6 +656,9 @@ pub struct ChunkState {
     /// `ChunkGenerator::decorates_beside_final`.
     saves_beside_final: bool,
     lighting: FxHashMap<(i32, i32), LightJob>, // LOOKUP
+    bulk_light: Option<bulk_light::BulkLight>,
+    /// Sky and block sections received after the current bulk snapshot.
+    bulk_packet_layers: FxHashMap<(i32, i32), [SectionMask; 2]>, // LOOKUP
     /// Chunks whose light is current.
     lit: FxHashSet<(i32, i32)>, // LOOKUP
     /// Proto chunks decoration wrote to since they were generated or saved.
@@ -1031,7 +1047,7 @@ impl<G: ChunkGenerator, A: AuxiliaryJobs> Source for Jobs<G, A> {
             .load(std::sync::atomic::Ordering::Relaxed)
         {
             for q in queue.iter() {
-                if matches!(q.job, Job::Save(..)) {
+                if q.job.needed_for_save() {
                     return Some(Rank::new(Class::Urgent, q.priority));
                 }
             }
@@ -1055,7 +1071,7 @@ impl<G: ChunkGenerator, A: AuxiliaryJobs> Source for Jobs<G, A> {
             .shared
             .aborted
             .load(std::sync::atomic::Ordering::Relaxed)
-            && !matches!(job.job, Job::Save(..))
+            && !job.job.needed_for_save()
         {
             return true;
         }
@@ -1064,7 +1080,7 @@ impl<G: ChunkGenerator, A: AuxiliaryJobs> Source for Jobs<G, A> {
                 Job::Generate(..) => 1,
                 Job::Decorate(..) => 2,
                 Job::Finish(..) => 3,
-                Job::Light(..) => 4,
+                Job::Light(..) | Job::BulkLight(..) => 4,
                 Job::Auxiliary(payload) => A::classify(payload).0,
                 Job::Save(..) | Job::LightView(..) => 6,
             };
@@ -1081,7 +1097,7 @@ impl<G: ChunkGenerator, A: AuxiliaryJobs> Source for Jobs<G, A> {
             Job::Generate(..) => "stream.generate",
             Job::Decorate(..) => "stream.decorate",
             Job::Finish(..) => "stream.finish",
-            Job::Light(..) => "stream.light",
+            Job::Light(..) | Job::BulkLight(..) => "stream.light",
             Job::Auxiliary(payload) => A::classify(payload).1,
             Job::Save(..) | Job::LightView(..) => "stream.other",
         });
@@ -1209,6 +1225,7 @@ impl<G: ChunkGenerator, A: AuxiliaryJobs> Jobs<G, A> {
             Job::Light(x, z, region, seq, sky) => {
                 Done::Lit(x, z, light_chunk(&borrow(&region), light, sky), seq)
             }
+            Job::BulkLight(work, sky) => work.run(light, sky),
             Job::Auxiliary(payload) => {
                 return self.aux.run(payload, aux).map(Mail::Auxiliary);
             }
@@ -1218,6 +1235,7 @@ impl<G: ChunkGenerator, A: AuxiliaryJobs> Jobs<G, A> {
 }
 
 mod bounded;
+mod bulk_light;
 pub use bounded::nearest_first;
 mod dynamic_emission;
 mod forced_cover;
@@ -1596,6 +1614,9 @@ impl ChunkState {
                 world.chunk_resends.insert((x, z), ChunkResend::Ready);
             }
         }
+        self.prune_light_log();
+    }
+    fn prune_light_log(&mut self) {
         // ORDER-FREE: min over a total order
         match self.lighting.values().filter_map(|job| job.snapshot).min() {
             Some(oldest) => self.light_log.retain(|(seq, _)| *seq > oldest),
@@ -1611,7 +1632,16 @@ impl ChunkState {
             .get(&key)
             .filter(|job| job.snapshot.is_some())
             .map(|job| job.seq);
-        let state = if queued || running.is_some() {
+        let has_edits = || {
+            world.light_edits.iter().any(|&((ex, _, ez), _, _)| {
+                (ex >> 4).abs_diff(key.0) <= 1 && (ez >> 4).abs_diff(key.1) <= 1
+            })
+        };
+        let state = if self.bulk_light.is_some() && has_edits() {
+            ChunkResend::WaitingEdits {
+                through: world.light_edits.len(),
+            }
+        } else if queued || running.is_some() {
             ChunkResend::WaitingLight {
                 from_seq: if queued {
                     self.sequence + 1
@@ -1619,9 +1649,7 @@ impl ChunkState {
                     running.unwrap_or_default()
                 },
             }
-        } else if world.light_edits.iter().any(|&((ex, _, ez), _, _)| {
-            (ex >> 4).abs_diff(key.0) <= 1 && (ez >> 4).abs_diff(key.1) <= 1
-        }) {
+        } else if has_edits() {
             ChunkResend::WaitingEdits {
                 through: world.light_edits.len(),
             }
@@ -1960,10 +1988,11 @@ impl ChunkState {
     /// Drain the ordered edit queue, completing resend markers at their recorded prefixes
     /// (`ThreadedLevelLightEngine.waitForPendingTasks`).
     fn relight_edits(&mut self, world: &mut World) {
-        if world.light_edits.is_empty() {
+        if world.light_edits.is_empty() || self.bulk_light.is_some() {
             return;
         }
         let edits = std::mem::take(&mut world.light_edits);
+        self.publish_edited_light_sections(world, &edits);
         let mut markers: Vec<_> = world
             .chunk_resends
             .iter()
@@ -1973,12 +2002,13 @@ impl ChunkState {
             })
             .collect();
         markers.sort_unstable();
+        let allow_bulk = markers.is_empty();
         let base_sequence = self.sequence;
         let mut required = FxHashSet::default(); // LOOKUP
         let mut start = 0;
         for (through, key) in markers {
             if start != through {
-                self.relight_edit_batch(world, &edits[start..through], |&key| {
+                self.relight_edit_batch(world, &edits[start..through], false, |&key| {
                     required.insert(key);
                 });
                 start = through;
@@ -1995,32 +2025,84 @@ impl ChunkState {
             );
         }
         if start != edits.len() {
-            self.relight_edit_batch(world, &edits[start..], |_| {});
+            self.relight_edit_batch(world, &edits[start..], allow_bulk, |_| {});
         }
     }
-    /// Apply a batch in place or, for a large group of edits, hand the columns that can
-    /// be lit whole to the workers.
+    /// Only writes that cross the air boundary can change a section's occupancy.
+    /// Check each such section once, before solving or saving light for the edit batch.
+    fn publish_edited_light_sections(&self, world: &mut World, edits: &[LightEdit]) {
+        let mut touched: FxHashMap<_, SectionMask> = FxHashMap::default(); // LOOKUP
+        let min_section = world.layout().min_y() >> 4;
+        for &((x, y, z), old, new) in edits {
+            if self.light_tables.is_air(old) == self.light_tables.is_air(new) {
+                continue;
+            }
+            let section = y >> 4;
+            if world.shape.has_section(section) {
+                touched
+                    .entry((x >> 4, z >> 4))
+                    .or_default()
+                    .insert((section - min_section) as usize);
+            }
+        }
+
+        let mut affected = FxHashMap::default(); // LOOKUP
+        // Apply additions before expirations: a pending removal keeps its old layer
+        // if another terrain section starts supporting it during this batch.
+        let mut removals = Vec::new();
+        // ORDER-FREE: adding support and unioning affected masks commute.
+        for (key, sections) in touched {
+            let Some(chunk) = world.chunks.resident_get(&key) else {
+                continue;
+            };
+            let before = chunk.light_occupied;
+            let mut occupied = before;
+            for s in sections.iter() {
+                if self.light_tables.section_occupied(&chunk.sections[s]) {
+                    occupied.insert(s);
+                } else {
+                    occupied.remove(s);
+                }
+            }
+            // An initially empty section with an air-status write was occupied
+            // during the batch, even if a later write made it empty again.
+            let during = before | sections;
+            if during != before {
+                world.update_edited_light_support(key, during, &mut affected);
+            }
+            if during != occupied {
+                removals.push((key, occupied));
+            }
+        }
+        for (key, occupied) in removals {
+            world.update_edited_light_support(key, occupied, &mut affected);
+        }
+        // ORDER-FREE: each column receives the union of its light-section notifications.
+        for (key, mask) in affected {
+            let sky = if world.shape.sky_light {
+                mask
+            } else {
+                SectionMask::EMPTY
+            };
+            world.mark_light_sections(key, [sky, mask]);
+        }
+    }
+
+    /// Track the writes from the same incremental pass, on the worker for
+    /// a large resident batch or directly for small and ordered resend edits.
     fn relight_edit_batch(
         &mut self,
         world: &mut World,
         edits: &[LightEdit],
-        mut requires_column: impl FnMut(&(i32, i32)),
+        allow_bulk: bool,
+        requires_column: impl FnMut(&(i32, i32)),
     ) {
         let mut positions: Vec<_> = edits
             .iter()
             .filter(|(_, old, new)| self.light_tables.differs(*old, *new))
             .map(|(p, _, _)| *p)
             .collect();
-        if positions.len() > INLINE_RELIGHT_MAX {
-            let (columns, inline) = whole_relight_columns(positions, |x, z| {
-                self.lit.contains(&(x, z)) && self.light_region_ready(world, x, z)
-            });
-            world
-                .dirty_light
-                .extend(columns.into_iter().inspect(&mut requires_column));
-            positions = inline;
-        }
-        if positions.is_empty() {
+        if positions.is_empty() || (allow_bulk && self.queue_bulk_light(world, &mut positions)) {
             return;
         }
         let mut changed = LightChanges::default();
@@ -2077,17 +2159,38 @@ impl ChunkState {
             world.chunks.get(&(x, z)).is_some_and(|c| !c.lit)
         })
     }
-    /// Sections whose meshes sample a changed light value (faces and corners
-    /// read light from neighbouring blocks). Every column whose stored light
-    /// changed is saved again (`ChunkHolder.sectionLightChanged` marks the
-    /// chunk unsaved): an edit's light reaches up to 15 blocks into columns
-    /// the edit itself did not mark, which may already have been saved.
+    /// Save and notify each resident column reached by stored light writes, then
+    /// dirty the meshes that also sample inherited light.
     fn mark_light_changes(world: &mut World, changed: &LightChanges) {
-        for (x, sy, z) in changed.sections() {
-            world.modified.insert((x, z));
-            if let Some(log) = &mut world.light_log {
-                log.entry((x, z)).or_default().insert(sy as usize + 1);
+        // ORDER-FREE: writes materialize layers independently of notification order.
+        for ((x, s, z), layers) in changed.written_layers() {
+            let b = (s + 1) as usize;
+            let key = (x, z);
+            let Some(chunk) = world.chunks.resident_get(&key) else {
+                continue;
+            };
+            let backed = chunk
+                .stored_light_layers(b)
+                .unwrap_or_else(|| [world.supported_light_sections(key).contains(b); 2]);
+            let chunk = world
+                .chunks
+                .resident_get_mut(&key)
+                .expect("resident light column");
+            for (kind, written) in layers.into_iter().enumerate() {
+                if written && backed[kind] && !chunk.light_arrays[kind].contains(b) {
+                    Arc::make_mut(chunk).light_arrays[kind].insert(b);
+                }
             }
+        }
+        let mut affected: FxHashMap<_, [SectionMask; 2]> = FxHashMap::default(); // LOOKUP
+        for layer in 0..2 {
+            changed.affected_light_sections(layer, |(x, sy, z)| {
+                affected.entry((x, z)).or_default()[layer].insert((sy + 1) as usize);
+            });
+        }
+        // ORDER-FREE: each column receives the union of its light-section notifications.
+        for (column, layers) in affected {
+            world.mark_light_sections(column, layers);
         }
         changed.dirty_sections(|section| {
             world.dirty_sections.insert(section);
@@ -2562,6 +2665,8 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             decorates: generator.decorates(),
             saves_beside_final: generator.decorates_beside_final(),
             lighting: Default::default(),
+            bulk_light: None,
+            bulk_packet_layers: Default::default(),
             lit: Default::default(),
             written: Default::default(),
             saves,
@@ -2842,7 +2947,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                 Mail::Chunk(done) => {
                     // Any result but light or a mesh can leave a proto or column
                     // decorated (or gone): the next commit finalizes and decorates.
-                    if !matches!(&done, Done::Lit(..)) {
+                    if !matches!(&done, Done::Lit(..) | Done::BulkLit(..)) {
                         self.state.decoration_changed = true;
                     }
                     match done {
@@ -2882,6 +2987,9 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                         Done::Lit(x, z, sections, seq) => {
                             self.state.receive_lit(world, x, z, sections, seq)
                         }
+                        Done::BulkLit(seq, updates, changed) => {
+                            self.state.receive_bulk_light(world, seq, updates, changed);
+                        }
                     }
                 }
                 Mail::Auxiliary(output) => {
@@ -2890,9 +2998,14 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             }
         }
         hz_laps.lap("st_results");
-        let far = if resume.sweep {
+        // Edits behind a running batch have yet to publish their light to
+        // the columns they can reach. Leave those saves to a later sweep.
+        let pending_light_edits = self.state.bulk_light.is_some() && !world.light_edits.is_empty();
+        let far = if resume.sweep && !pending_light_edits {
             plan_unloads(world, |x, z| {
-                !self.state.remote && self.state.ranges().unloaded(x, z, self.state.decorates)
+                !self.state.remote
+                    && self.state.ranges().unloaded(x, z, self.state.decorates)
+                    && !self.state.bulk_light_holds((x, z))
             })
         } else {
             HashSet::new()
@@ -3174,6 +3287,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
     }
     /// Schedule queued whole-column light jobs once all neighbours exist, nearest first.
     fn schedule_light(&mut self, world: &mut World) {
+        self.schedule_bulk_light();
         let room = (self.state.workers * 4).saturating_sub(self.state.lighting.len());
         if room == 0 {
             return;
@@ -3234,6 +3348,9 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                 }
                 Mail::Chunk(Done::Lit(x, z, sections, seq)) => {
                     self.state.receive_lit(world, x, z, sections, seq);
+                }
+                Mail::Chunk(Done::BulkLit(seq, updates, changed)) => {
+                    self.state.receive_bulk_light(world, seq, updates, changed);
                 }
                 other => self.deferred.push(other),
             }
@@ -3300,7 +3417,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
     pub fn is_aborted(&self) -> bool {
         self.shared.aborted.load(Ordering::Relaxed)
     }
-    /// Abort unvisited background chunk generation, decoration, lighting, and companion jobs on world exit.
+    /// Abort background generation on world exit, keeping work needed by the final save.
     pub fn abort_generation(&mut self) {
         self.shared
             .aborted
@@ -3308,7 +3425,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
         if let Ok(mut queue) = self.shared.queue.lock() {
             let mut saves = Vec::new();
             for item in std::mem::take(&mut *queue).into_vec() {
-                if matches!(item.job, Job::Save(..)) {
+                if item.job.needed_for_save() {
                     saves.push(item);
                 }
             }
@@ -3320,7 +3437,14 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
         self.state.decorating_finals.clear();
         self.state.finishing.clear();
         self.state.viewing.clear();
-        self.state.lighting.clear();
+        let bulk_sequence = self
+            .state
+            .bulk_light
+            .as_ref()
+            .map(bulk_light::BulkLight::sequence);
+        self.state
+            .lighting
+            .retain(|_, job| bulk_sequence == Some(job.seq));
         self.state.light_log.clear();
         self.jobs.notify_all();
     }
@@ -3347,6 +3471,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
     fn save_waiting(&self) -> bool {
         let aborted = self.is_aborted();
         (self.state.saving > 0)
+            || self.state.bulk_light.is_some()
             || (!aborted
                 && (self.state.decorating > 0
                     || !self.state.finishing.is_empty()
@@ -3355,7 +3480,9 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
     fn apply_save_mail(&mut self, world: &mut World, mail: Mail<A::Output>) -> SaveMail<A::Output> {
         match mail {
             // `abort_generation` already cleared the counts and sets these results would settle.
-            Mail::Chunk(done) if self.is_aborted() && !matches!(done, Done::Saved(_)) => {
+            Mail::Chunk(done)
+                if self.is_aborted() && !matches!(done, Done::Saved(_) | Done::BulkLit(..)) =>
+            {
                 SaveMail::Applied
             }
             Mail::Chunk(Done::Decorated(x, z, region, finals, writes)) => {
@@ -3376,6 +3503,11 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             }
             Mail::Chunk(Done::LightView(x, z, proto, view)) => {
                 self.state.receive_light_view(x, z, proto, view);
+                SaveMail::Applied
+            }
+            Mail::Chunk(Done::BulkLit(seq, updates, changed)) => {
+                self.state.receive_bulk_light(world, seq, updates, changed);
+                self.schedule_bulk_light();
                 SaveMail::Applied
             }
             other => SaveMail::Defer(other),
@@ -3420,6 +3552,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             let written: Vec<(i32, i32)> = self.state.written.drain().collect();
             return SaveStep::Protos(self.state.checkout_protos(written));
         }
+        self.schedule_bulk_light();
         if let Some(chunk) = self.drain_deferred_for_save(world, Self::save_waiting) {
             return SaveStep::Full(chunk);
         }
@@ -3466,6 +3599,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
         world: &mut World,
         deadline: std::time::Instant,
     ) -> SaveStep {
+        self.schedule_bulk_light();
         self.prepare_poll_save_with_clock(world, deadline, std::time::Instant::now)
     }
     fn prepare_poll_save_with_clock(
@@ -4325,38 +4459,7 @@ fn same_values(
     x == y
 }
 
-/// The most changed blocks one frame relights itself (`ChunkState::relight_edits`): a 16^3
-/// section's worth. Past it, the columns are lit again whole on the workers.
-const INLINE_RELIGHT_MAX: usize = 4096;
-
 type LightEdit = ((i32, i32, i32), u32, u32);
-/// Splits edits at `positions` into the columns to light again whole and the
-/// edits to relight in place. An edited column is lit whole with its
-/// neighbours (light reaches 15 blocks, never past the next column) when all
-/// nine are `ready` to be lit whole; otherwise its edits stay in place.
-fn whole_relight_columns(
-    positions: Vec<(i32, i32, i32)>,
-    ready: impl Fn(i32, i32) -> bool,
-) -> (FxHashSet<(i32, i32)>, Vec<(i32, i32, i32)>) {
-    let around =
-        |(x, z): (i32, i32)| (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| (x + dx, z + dz)));
-    // LOOKUP
-    let touched: FxHashSet<(i32, i32)> = positions
-        .iter()
-        .map(|&(x, _, z)| (x >> 4, z >> 4))
-        .collect();
-    // LOOKUP
-    let whole: FxHashSet<(i32, i32)> = touched
-        .into_iter()
-        .filter(|&column| around(column).all(|(x, z)| ready(x, z)))
-        .collect();
-    let columns = whole.iter().flat_map(|&column| around(column)).collect();
-    let inline = positions
-        .into_iter()
-        .filter(|&(x, _, z)| !whole.contains(&(x >> 4, z >> 4)))
-        .collect();
-    (columns, inline)
-}
 
 /// Take save ownership before dispatch, so no generation job can mutate the view.
 static NEXT_PROTO_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -5158,29 +5261,146 @@ mod tests {
         world.light_edits.push(((8, 64, 8), 0, 0));
         assert_eq!(world.chunk_resends.get(&(0, 0)), Some(&ChunkResend::Ready));
     }
-    /// Edits in two neighbouring columns light those and the ten around
-    /// them again; a column next to one that can't be lit whole keeps its
-    /// edits in the frame.
     #[test]
-    fn whole_relights_cover_the_edited_columns_and_their_neighbours() {
-        // Blocks in columns (0, 0) and (1, 0).
-        let positions = vec![(3, 70, 4), (15, 64, 15), (16, 80, 0), (31, 64, 9)];
-        let (columns, inline) = whole_relight_columns(positions.clone(), |_, _| true);
-        let mut columns: Vec<_> = columns.into_iter().collect();
-        columns.sort();
-        let expected: Vec<(i32, i32)> = (-1..=2)
-            .flat_map(|x| (-1..=1).map(move |z| (x, z)))
-            .collect();
-        assert_eq!(columns, expected);
-        assert!(inline.is_empty());
-        // (2, 1) is next to (1, 0) only: (0, 0) is still lit whole.
-        let (columns, inline) = whole_relight_columns(positions, |x, z| (x, z) != (2, 1));
-        assert_eq!(inline, vec![(16, 80, 0), (31, 64, 9)]);
-        assert_eq!(columns.len(), 9);
-        assert!(columns.contains(&(-1, -1)) && columns.contains(&(1, 1)));
-        // Negative coordinates floor to their column.
-        let (west, _) = whole_relight_columns(vec![(-1, 64, -17)], |_, _| true);
-        assert!(west.contains(&(-2, -3)) && west.contains(&(0, -1)) && west.len() == 9);
+    fn bulk_relight_reports_restored_sky_light_under_a_roof() {
+        use crate::light::tests::{AIR, STONE, TORCH, world};
+
+        let (mut level, mut streaming) = inert_streamer();
+        for (key, chunk) in world(|chunk| {
+            for z in 0..16 {
+                for x in 0..16 {
+                    chunk.set(x, 40, z, STONE);
+                }
+            }
+        }) {
+            streaming.state.lit.insert(key);
+            level.chunks.insert(key, chunk);
+        }
+        level.light_log = Some(Default::default());
+        streaming.state.radius = 8;
+
+        let chunk = Arc::make_mut(level.chunks.get_mut(&(0, 0)).unwrap());
+        let at = (8, 31, 8);
+        let sky = chunk.light(at.0, at.1, at.2) >> 4;
+        assert!((1..15).contains(&sky));
+
+        let mut edits = Vec::with_capacity(4097);
+        for y in 16..32 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    chunk.set(x, y, z, TORCH);
+                    edits.push(((x, y, z), AIR, TORCH));
+                }
+            }
+        }
+        chunk.set(8, 32, 8, TORCH);
+        edits.push(((8, 32, 8), AIR, TORCH));
+
+        streaming
+            .state
+            .relight_edit_batch(&mut level, &edits, true, |_| {});
+        let later = (8, 42, 8);
+        Arc::make_mut(level.chunks.get_mut(&(0, 0)).unwrap()).set(later.0, later.1, later.2, TORCH);
+        level.light_edits.push((later, AIR, TORCH));
+        streaming.state.relight_edits(&mut level);
+        assert_eq!(level.light_edits.len(), 1);
+        assert!(streaming.state.bulk_light_holds((0, 0)));
+        assert_eq!(
+            level.chunks[&(0, 0)].light(later.0, later.1, later.2) & 15,
+            0
+        );
+
+        let Some(bulk_light::BulkLight::Queued(work)) = streaming.state.bulk_light.take() else {
+            panic!("expected a worker light batch");
+        };
+        let Done::BulkLit(seq, updates, changed) = work.run(&streaming.state.light_tables, true)
+        else {
+            unreachable!()
+        };
+        streaming.state.bulk_light = Some(bulk_light::BulkLight::Running(seq));
+        streaming.abort_generation();
+        assert!(streaming.save_waiting());
+        assert!(streaming.state.bulk_light_holds((0, 0)));
+        assert!(matches!(
+            streaming.apply_save_mail(
+                &mut level,
+                Mail::Chunk(Done::BulkLit(seq, updates, changed))
+            ),
+            SaveMail::Applied
+        ));
+        assert!(!streaming.save_waiting());
+        assert_eq!(level.chunks[&(0, 0)].light(at.0, at.1, at.2) >> 4, sky);
+        let [sky, block] = level.light_log.as_ref().unwrap()[&(0, 0)];
+        let section = ((at.1 - level.layout().min_y()) >> 4) as usize + 1;
+        assert!(sky.contains(section));
+        assert!(block.contains(section));
+        assert!(!streaming.state.bulk_light_holds((0, 0)));
+        assert!(level.light_edits.is_empty());
+        assert_eq!(
+            level.chunks[&(0, 0)].light(later.0, later.1, later.2) & 15,
+            14
+        );
+    }
+
+    #[test]
+    fn remote_light_packet_wins_over_pending_bulk_relight() {
+        use crate::light::tests::{STONE, TORCH, world};
+
+        let (mut level, mut streaming) = inert_streamer();
+        streaming.state.remote = true;
+        for (key, chunk) in world(|_| {}) {
+            streaming.state.lit.insert(key);
+            level.chunks.insert(key, chunk);
+        }
+
+        let mut positions = Vec::with_capacity(4097);
+        let chunk = Arc::make_mut(level.chunks.get_mut(&(0, 0)).unwrap());
+        for y in 16..32 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    chunk.set(x, y, z, TORCH);
+                    positions.push((x, y, z));
+                }
+            }
+        }
+        chunk.set(8, 31, 8, STONE);
+        chunk.set(8, 32, 8, TORCH);
+        positions.push((8, 32, 8));
+        assert!(streaming.state.queue_bulk_light(&level, &mut positions));
+        let queued = streaming.state.bulk_light.take().unwrap();
+        let seq = queued.sequence();
+        let bulk_light::BulkLight::Queued(work) = queued else {
+            panic!("expected the connected client to queue a bulk relight");
+        };
+        streaming.state.bulk_light = Some(bulk_light::BulkLight::Running(seq));
+
+        let section = ((31 - level.layout().min_y()) >> 4) as usize + 1;
+        let mut layers = vec![(None, None); level.layout().sections() + 2];
+        layers[section].1 = Some(vec![0x77; 2048]);
+        streaming
+            .apply_remote_light_layers(&mut level, (0, 0), &layers, true)
+            .expect("resident column");
+        layers[section].1 = None;
+        layers[section + 1].0 = Some(vec![0x33; 2048]);
+        streaming
+            .apply_remote_light_layers(&mut level, (0, 0), &layers, true)
+            .expect("resident column");
+        assert_eq!(level.chunks[&(0, 0)].light(15, 31, 8) & 15, 7);
+        assert_eq!(level.chunks[&(0, 0)].light(8, 31, 8) >> 4, 15);
+        assert_eq!(level.chunks[&(0, 0)].light(8, 32, 8), 0x30);
+        assert_eq!(level.chunks[&(1, 0)].light(0, 31, 8) & 15, 0);
+
+        let Done::BulkLit(seq, updates, changed) = work.run(&streaming.state.light_tables, true)
+        else {
+            unreachable!()
+        };
+        streaming
+            .state
+            .receive_bulk_light(&mut level, seq, updates, changed);
+        assert_eq!(level.chunks[&(0, 0)].light(15, 31, 8) & 15, 7);
+        assert_eq!(level.chunks[&(0, 0)].light(8, 31, 8) >> 4, 0);
+        assert_eq!(level.chunks[&(0, 0)].light(8, 32, 8), 0x3e);
+        assert_eq!(level.chunks[&(1, 0)].light(0, 31, 8) & 15, 13);
     }
 
     #[test]
@@ -6090,9 +6310,10 @@ mod tests {
         use crate::light::tests::{AIR, TORCH, tables, world};
         let tables = tables();
         let mut w = World::new(sunrise_world::registry::BlockStateId(0), 0);
-        for (key, chunk) in world(|c| {
+        for (key, mut chunk) in world(|c| {
             c.set(14, 0, 8, TORCH);
         }) {
+            tables.publish_section_status(Arc::make_mut(&mut chunk), w.shape);
             w.chunks.insert(key, chunk);
         }
         assert!(w.modified.is_empty());
@@ -6110,6 +6331,8 @@ mod tests {
         ChunkState::mark_light_changes(&mut w, &changed);
         assert!(w.modified.contains(&(1, 0)));
         assert!(w.modified.contains(&(0, 0)));
+        let section = ((-w.layout().min_y()) >> 4) as usize + 1;
+        assert!(w.chunks[&(1, 0)].materialized_light()[1].contains(section));
         // The torch never reached x -1: that column's light is unchanged.
         assert!(!w.modified.contains(&(-1, 0)));
     }
@@ -6322,6 +6545,8 @@ mod tests {
             decorates: true,
             saves_beside_final: false,
             lighting: Default::default(),
+            bulk_light: None,
+            bulk_packet_layers: Default::default(),
             lit: Default::default(),
             written: Default::default(),
             saves,

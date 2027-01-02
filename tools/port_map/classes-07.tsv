@@ -147,6 +147,9 @@ DynamicGraphMinFixedPoint.removeIf	skip:java		queue bookkeeping
 DynamicGraphMinFixedPoint.runUpdates	port	crates/sunrise-level/src/light.rs::relight_layer	runs the decrease and increase passes
 LayerLightSectionStorage	skip:other		per-section light data bookkeeping; Sunrise keeps light in chunk sections (light.rs apply_lighting, light_chunk)
 LayerLightSectionStorage.SectionState	skip:other		section state flags of the light storage; no Sunrise equivalent needed
+LayerLightSectionStorage.initializeSection	inline	crates/sunrise-level/src/light_border.rs::World::update_edited_light_support	notify newly supported sections and their neighbours
+LayerLightSectionStorage.markSectionAndNeighborsAsAffected	inline	crates/sunrise-level/src/light_border.rs::World::update_edited_light_support	expand notifications one section around newly supported storage
+LayerLightSectionStorage.setStoredLevel	inline	crates/sunrise-level/src/light.rs::LightChanges::affected_light_sections	resolve the affected light sections for the stored value writes of each layer
 LeveledPriorityQueue	skip:java		priority queue of light levels; relight_layer runs two FIFO passes
 SkyLightEngine.addSourcesAbove	inline	crates/sunrise-level/src/light.rs::relight_region	column sources loop
 SkyLightEngine.checkNode	inline	crates/sunrise-level/src/light.rs::relight_layer	neighbour checks in the sky passes

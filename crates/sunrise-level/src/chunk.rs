@@ -877,7 +877,11 @@ pub struct Chunk {
     /// Packet/save DataLayer presence, indexed from the lower pad. Computed light is dense
     /// inside the column and has no computed pads yet.
     pub(crate) light_layers: Option<StoredLight>,
+    /// Layers materialized by a live light write, even if their values return to zero.
+    pub(crate) light_arrays: [crate::section_mask::SectionMask; 2],
     pub(crate) light_sky: bool,
+    /// Non-air terrain sections last published to the light engine.
+    pub(crate) light_occupied: crate::section_mask::SectionMask,
     /// Padded light sections kept by this column's published non-air sections.
     pub light_support: crate::section_mask::SectionMask,
     /// `Heightmap.Types.WORLD_SURFACE` per column (`z << 4 | x`): one above
@@ -960,7 +964,9 @@ impl Chunk {
             pad_below: None,
             pad_above: None,
             light_layers: None,
+            light_arrays: Default::default(),
             light_sky: true,
+            light_occupied: crate::section_mask::SectionMask::EMPTY,
             light_support: crate::section_mask::SectionMask::EMPTY,
             surface: Heights::default(),
             motion_blocking: Heights::default(),
@@ -1349,6 +1355,7 @@ impl Chunk {
     /// Publish that terrain section `s` is non-air: it supports the three light sections
     /// touching it, in this column and its eight neighbours.
     pub fn add_light_support(&mut self, s: usize) {
+        self.light_occupied.insert(s);
         for b in s..=s + 2 {
             self.light_support.insert(b);
         }
@@ -1363,6 +1370,16 @@ impl Chunk {
     /// Stored layers of a save or packet. Computed columns have no sparse DataLayer map.
     pub fn stored_light(&self) -> Option<StoredLight> {
         self.light_layers
+    }
+
+    /// DataLayers with byte arrays, including arrays whose light has returned to zero.
+    pub fn materialized_light(&self) -> [crate::section_mask::SectionMask; 2] {
+        let [sky, block] = self.light_arrays;
+        let [saved_sky, saved_block] = self
+            .light_layers
+            .and_then(|stored| stored.saved_arrays)
+            .unwrap_or_default();
+        [sky | saved_sky, block | saved_block]
     }
 
     pub(crate) fn light_section(&self, b: usize) -> Option<&Arc<Section>> {
