@@ -7,6 +7,7 @@ use crate::game::commands::extra::two_places;
 use crate::game::server_side::acting_state::mob_key_of;
 use std::time::Instant;
 use sunrise_game_data::text::{Style, Text};
+use sunrise_gameplay_common::game::native_living_body::NativeLivingBodyGameExt6 as _;
 use sunrise_level::profile_lookup::{NameOrId, Resolve, ResolvedProfile};
 use sunrise_protocol::packets::{
     Empty,
@@ -639,13 +640,16 @@ impl crate::game::ServerGame<'_> {
                     )
                 });
         }
-        let catalog = self.common.motion.attributes().clone();
-        let Some(key) = catalog.id("minecraft:waypoint_transmit_range") else {
-            return 0.0;
-        };
-        match self.server.cmds.0.attributes.get_mut(&t) {
-            Some(map) => map.value(key).unwrap_or(0.0),
-            None => 0.0,
+        match t {
+            Target::Stand(_) => self
+                .native_target_attribute(
+                    lp,
+                    t,
+                    "minecraft:waypoint_transmit_range",
+                    sunrise_world::attribute_map::ValueKind::Computed,
+                )
+                .unwrap_or(0.0),
+            _ => 0.0,
         }
     }
     pub fn waypoint_icon(&self, lp: &crate::game::server_side::ServerTurn, t: Target) -> Icon {

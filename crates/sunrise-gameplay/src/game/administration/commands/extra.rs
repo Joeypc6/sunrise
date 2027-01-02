@@ -123,9 +123,6 @@ pub struct CommandExtras {
     pub waypoints: Option<Vec<Target>>,
     /// Entities whose waypoint transmit range changed since they last ticked.
     pub waypoint_dirty: Vec<Target>,
-    /// Attribute maps of living entities whose attributes Sunrise does not
-    /// model (an armor stand's, a mob's beyond its own store's, `finalize::Attr`).
-    pub attributes: HashMap<Target, sunrise_world::attributes::entity::EntityAttributes>,
     /// The `CommandResultCallback` results of the outermost source, when a
     /// harness records them.
     pub results: Option<Vec<(bool, i32)>>,

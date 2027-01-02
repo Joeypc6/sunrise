@@ -1470,7 +1470,16 @@ impl crate::game::ServerGame<'_> {
                 // entity.item.pickup at the player's feet.
                 if let Some(rest) = self.add_stack_to_inventory(lp, s) {
                     if let Some(eye) = self.common.eye_position(&lp.common) {
-                        self.spawn_item(lp, rest, eye, [0.0; 3], 0);
+                        let uuid = self.acting_player_uuid(lp);
+                        if let Some(id) = self.throw_from_eyes(lp, rest, eye, false, false)
+                            && let Some(key) = mod_api::EntityId::new(id)
+                                .and_then(|id| lp.common.lv.store.by_id(id))
+                                .and_then(|entry| entry.entity_key())
+                            && let Some(item) = lp.common.lv.bodies.items.get_mut(key)
+                        {
+                            item.pickup_delay = 0;
+                            item.target = Some(uuid);
+                        }
                     }
                 } else if let Some((at, pitch)) = lp.common.pl.player.as_mut().map(|p| {
                     let at = [p.position.x, p.position.y, p.position.z];
