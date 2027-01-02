@@ -1857,14 +1857,22 @@ fn force_feature_packs(packs: &[DataPack], enabled_features: &[String], enabled:
         .flat_map(DataPack::features)
         .chain(std::iter::once("minecraft:vanilla".to_owned()))
         .collect();
+    let mut missing: FxHashSet<&String> = enabled_features
+        .iter()
+        .filter(|f| !provided.contains(*f))
+        .collect();
     for p in packs {
+        if missing.is_empty() {
+            break;
+        }
         if p.is_feature()
-            && p.features()
-                .iter()
-                .any(|f| enabled_features.contains(f) && !provided.contains(f))
+            && p.features().iter().any(|f| missing.contains(f))
             && features_enabled(p, enabled_features)
             && !enabled.contains(&p.id)
         {
+            for flag in p.features() {
+                missing.remove(&flag);
+            }
             enabled.push(p.id.clone());
         }
     }
@@ -3992,6 +4000,21 @@ mod tests {
             fs::remove_dir_all(&dir).unwrap();
             fs::remove_file(scratch.path().join(format!("{name}_z.zip"))).unwrap();
         }
+    }
+
+    #[test]
+    fn one_missing_flag_forces_only_the_first_feature_pack_by_id() {
+        let scratch = tempfile::tempdir().unwrap();
+        let resources = scratch.path().join("resources");
+        for name in ["b_minecarts", "a_minecarts"] {
+            let dir = resources.join("data/minecraft/datapacks").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let meta = r#"{"pack":{"description":"fixture"},"features":{"enabled":["minecraft:minecart_improvements"]}}"#;
+            std::fs::write(dir.join("pack.mcmeta"), meta).unwrap();
+        }
+        let packs = discover_with_features(&scratch.path().join("world"), &resources).unwrap();
+        let flags = ["minecraft:minecart_improvements".to_owned()];
+        assert_eq!(safe_mode_selection(&packs, &flags), ["a_minecarts"]);
     }
 
     /// `MinecraftServer.configurePackRepository` over a new world's `DataPackConfig`.

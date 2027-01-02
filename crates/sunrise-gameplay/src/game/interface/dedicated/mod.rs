@@ -693,6 +693,7 @@ impl crate::game::ServerGame<'_> {
         level_name: &str,
         props: &ServerProperties,
         new_world: bool,
+        safe_mode: bool,
     ) -> Result<WorldRequest> {
         use sunrise_gameplay_common::game::pack_discovery;
         let mut request = WorldRequest::new(
@@ -703,7 +704,12 @@ impl crate::game::ServerGame<'_> {
             None,
             Arc::new(sunrise_gameplay_common::game::api_values::game_rule_registry()),
         )?;
-        if new_world {
+        request.safe_mode = safe_mode;
+        if new_world && safe_mode {
+            // `--safeMode` reads neither list, so the new world gets vanilla alone.
+            request.initial_packs =
+                Some(sunrise_level::datapack::WorldPacks::initial(&[], &[], &[]));
+        } else if new_world {
             let packs = pack_discovery::data_repository(
                 dir,
                 &self.common.options.resources,
@@ -1105,8 +1111,7 @@ impl crate::game::ServerGame<'_> {
                 "Safe mode active, only vanilla datapack will be loaded",
             );
         }
-        let mut request = self.world_request(&world_dir, &level_name, &props, new_world)?;
-        request.safe_mode = safe_mode;
+        let request = self.world_request(&world_dir, &level_name, &props, new_world, safe_mode)?;
         let prepared = self.prepare_world_and_rules(request)?;
         self.with_turn(|g, lp| {
             g.native_server_about_to_start(lp, true);

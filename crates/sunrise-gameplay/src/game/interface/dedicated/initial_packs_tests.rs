@@ -14,12 +14,13 @@ const OTHER_FEATURE_PACKS: [&str; 2] = ["redstone_experiments", "trade_rebalance
 
 /// Opens and saves the world at `dir` as a dedicated start with these properties does.
 fn start(dir: &Path, properties: &[(&str, &str)], check: impl FnOnce(&ServerGame<'_>)) {
-    start_with(dir, properties, |game, _| check(game));
+    start_with(dir, properties, false, |game, _| check(game));
 }
 
 fn start_with(
     dir: &Path,
     properties: &[(&str, &str)],
+    safe_mode: bool,
     check: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn),
 ) {
     let mut file = Properties::default();
@@ -32,7 +33,9 @@ fn start_with(
     with_game_role(root, ExecutionRole::DedicatedServer, |game| {
         game.with_turn(|game, lp| {
             let new_world = game.prepare_world_metadata(lp, dir, &props, true).unwrap();
-            let request = game.world_request(dir, "world", &props, new_world).unwrap();
+            let request = game
+                .world_request(dir, "world", &props, new_world, safe_mode)
+                .unwrap();
             game.load_world(lp, request).unwrap();
             check(game, lp);
             game.save_game_with(lp, true).unwrap();
@@ -147,7 +150,7 @@ fn dirt_loot(packs: &str) -> (Vec<String>, Vec<String>) {
     .unwrap();
     let file = [("initial-enabled-packs", packs)];
     let mut result = (Vec::new(), Vec::new());
-    start_with(&dir, &file, |game, lp| {
+    start_with(&dir, &file, false, |game, lp| {
         game.set_allow_commands(true);
         lp.common.lv.world.chunks.insert(
             (0, 0),
@@ -181,4 +184,39 @@ fn a_pack_listed_before_vanilla_stays_below_it_at_runtime() {
     let (enabled, drops) = dirt_loot("file/custom,vanilla");
     assert_eq!(enabled, ["file/custom", "vanilla"]);
     assert_eq!(drops, ["minecraft:dirt"]);
+}
+
+#[test]
+#[ignore = "daily"]
+fn safe_mode_reads_neither_initial_list_for_a_new_world() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("world");
+    std::fs::create_dir_all(&dir).unwrap();
+    let packs = [("initial-enabled-packs", "vanilla,minecart_improvements")];
+    start_with(&dir, &packs, true, |game, _| {
+        assert_eq!(game.server.fns.0.enabled, ["vanilla"]);
+        assert_eq!(
+            game.common.level.enabled_features.to_vec(),
+            ["minecraft:vanilla"]
+        );
+        let settings = std::fs::read(dir.join("datapacks.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&settings).unwrap(),
+            serde_json::json!({"enabled": ["vanilla"], "disabled": []})
+        );
+    });
+    let (enabled, disabled, features) = saved(&dir);
+    assert_eq!(enabled, ["vanilla"]);
+    assert!(disabled.is_empty(), "{disabled:?}");
+    assert_eq!(features, ["minecraft:vanilla"]);
+    start(&dir, &packs, |game| {
+        assert_eq!(game.server.fns.0.enabled, ["vanilla"]);
+    });
+    let (enabled, disabled, features) = saved(&dir);
+    assert_eq!(enabled, ["vanilla"]);
+    assert_eq!(
+        disabled,
+        [IMPROVEMENTS, "redstone_experiments", "trade_rebalance"]
+    );
+    assert_eq!(features, ["minecraft:vanilla"]);
 }
