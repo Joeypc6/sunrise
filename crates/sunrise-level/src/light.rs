@@ -1858,6 +1858,11 @@ impl LightChanges {
         );
     }
 
+    pub(crate) fn retain_columns(&mut self, resident: impl Fn(i32, i32) -> bool) {
+        // ORDER-FREE: retaining the section classes from still resident columns.
+        self.sections.retain(|&(x, _, z), _| resident(x, z));
+    }
+
     /// Writes in the owning section itself, before expanding to neighboring notifications.
     pub(crate) fn written_layers(&self) -> impl Iterator<Item = (Pos, [bool; 2])> + '_ {
         self.sections
