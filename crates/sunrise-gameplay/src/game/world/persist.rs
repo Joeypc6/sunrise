@@ -1235,7 +1235,7 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// One record onto `vehicle`; one that cannot join the level now stays unchanged, riders included, as a retained branch its vehicle saves in record order.
+    /// One record onto `vehicle`; one that cannot join the level now stays unchanged, riders included, as a retained branch its vehicle saves in record order. A type its loaded mod does not have is skipped.
     pub(in crate::game::server_side) fn load_passenger(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -1268,7 +1268,12 @@ impl crate::game::ServerGame<'_> {
         } else if self.loads_as_passenger(&kind) {
             self.load_entity_passenger(lp, &kind, rider, Some(vehicle))
         } else {
-            Err(rider)
+            let at = entity_nbt::position(&rider).unwrap_or(Vec3::ZERO);
+            if self.general_quarantine_admits(lp, &rider, &kind, at) {
+                Err(rider)
+            } else {
+                Ok(None)
+            }
         };
         match loaded {
             Ok(id) => id

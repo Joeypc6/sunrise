@@ -9458,6 +9458,14 @@ impl crate::game::ServerGame<'_> {
         if !affected {
             return Ok(Some(p));
         }
+        if p.ground.on_ground {
+            // Embedded arrows use a separate in-ground flag. The base ground
+            // flag selects the support step for every projectile in this walk.
+            self.body_step_on_redstone_ore(lp, to, &p.ground);
+            if !crate::game::entity_server::inside_live(lp, key) {
+                return Ok(None);
+            }
+        }
         let movement = sunrise_sim::entities::Movement {
             from,
             to,

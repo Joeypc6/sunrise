@@ -253,11 +253,13 @@ impl MotionResources {
             fluids: FluidResources::new(assets, facts)?,
             player_supplier,
             player_movement_speed,
-            blocks: properties.bind(&MovementTags {
-                fences: tag("minecraft:fences"),
-                walls: tag("minecraft:walls"),
-                suppresses_bounce: tag("minecraft:suppresses_bounce"),
-            })?,
+            blocks: properties
+                .bind(&MovementTags {
+                    fences: tag("minecraft:fences"),
+                    walls: tag("minecraft:walls"),
+                    suppresses_bounce: tag("minecraft:suppresses_bounce"),
+                })?
+                .with_redstone_ore(|state| facts.get(state).is_redstone_ore()),
             climbable: tag("minecraft:climbable"),
             causes_suffocation: tag("minecraft:causes_suffocation"),
             soul_speed_blocks: tag("minecraft:soul_speed_blocks"),
@@ -1755,6 +1757,7 @@ pub fn block_support_at(
 /// An interrupted server block walk, holding no borrow of the acting body or its level.
 pub struct PlayerBlockWalk {
     pass: BlockPass,
+    ore_step: Option<BlockPos>,
     movements: Vec<sunrise_world::entity_move::MovementRecord>,
     sweep: crate::block_contact::MovementSweep,
     // LOOKUP
@@ -1763,6 +1766,11 @@ pub struct PlayerBlockWalk {
 }
 
 impl PlayerBlockWalk {
+    /// Finish the ore's step on the live server before resuming the walk.
+    pub fn take_ore_step(&mut self) -> Option<BlockPos> {
+        self.ore_step.take()
+    }
+
     fn run(&mut self, world: &mut MotionWorld<'_, '_, '_>, pause: bool) -> Result<bool> {
         // Skip early ServerStuck and replayed client ticks, which revisit already-dispatched contacts.
         let fluid_part = crate::block_contact::HOOKS.get().and_then(|hooks| {
@@ -3391,14 +3399,14 @@ mod tests {
                 resources,
                 health: &resources.health,
             }
-            .server_travel()
+            .server_travel_pose()
             .unwrap()
         };
         // A knockback on the ground (vanilla's server sends 0.21840 0.27516
         // after a zombie's hit): ground friction, then gravity and drag.
         player.ground.on_ground = true;
         player.velocity = Vec3::new(-0.4, 0.3608, 0.0);
-        travel(&mut player);
+        let _ = travel(&mut player);
         assert!(
             (player.velocity.x + 0.2184).abs() < 1e-6,
             "{:?}",
@@ -3411,6 +3419,21 @@ mod tests {
         );
         assert_eq!(player.position, at);
         assert!(player.ground.on_ground);
+        // `server_travel_pose` reports the post-travel position/bounds before
+        // `absSnapTo` restores `player.position` (where `pushEntities` runs).
+        player.velocity = Vec3::new(0.0, 0.0, -0.0125);
+        let (pose, bb) = travel(&mut player);
+        assert!((pose.z - (at.z - 0.0125)).abs() < 1e-6, "{pose:?}");
+        assert!(
+            (bb.min_position().z - (at.z - 0.0125 - 0.3)).abs() < 1e-6,
+            "{bb:?}"
+        );
+        assert_eq!(player.position, at);
+        assert!(
+            (player.velocity.z + 0.0125 * 0.546).abs() < 1e-6,
+            "{:?}",
+            player.velocity
+        );
         // Falling onto the ground hurts no one on the server's copy, and leaves
         // the fall to the client's moves.
         let health = player.health.health();

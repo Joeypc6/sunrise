@@ -189,7 +189,11 @@ impl crate::game::ServerGame<'_> {
             let slot = catalog.slot(&kind);
             let mob_type = game.res.mob_types().get(&kind);
             // An unavailable mod's raw record is opaque and stays intact for quarantine.
-            if slot.is_none() && quarantined_kind(&kind) && mob_type.is_none() {
+            if slot.is_none()
+                && quarantined_kind(&kind)
+                && mob_type.is_none()
+                && !game.loads_as_passenger(&kind)
+            {
                 return true;
             }
             if let Some(slot) = slot

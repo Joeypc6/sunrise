@@ -5,6 +5,7 @@ use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCo
 use sunrise_sim::{
     lan::{guest::GuestMove, hub::CommittedMove},
     landing::PlayerLandingPause,
+    motion::PlayerBlockWalk,
 };
 
 impl crate::game::ServerGame<'_> {
@@ -586,6 +587,25 @@ impl crate::game::ServerGame<'_> {
         self.guest_motion_events(lp, conn, at, events);
         ticked.is_some()
     }
+    /// A grounded player on the death screen still reaches the ore's
+    /// `Block.stepOn` until they respawn.
+    pub(in crate::game::server_side) fn dying_guest_ore_step(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        conn: u32,
+    ) {
+        let Some(guest) = self.command_guest_read(lp, conn) else {
+            return;
+        };
+        if guest.spectator() || guest.body.presence.sneaking {
+            return;
+        }
+        if let Some(motion) = guest.body.body.motion() {
+            let (position, ground) = (motion.position, motion.ground);
+            self.body_step_on_redstone_ore(lp, position, &ground);
+        }
+    }
+
     /// `LivingEntity.aiStep` for a guest, with the block contacts along the
     /// accepted moves and its travel, then what `Player.tick` and
     /// `ServerPlayer.doTick` do after it.
@@ -689,6 +709,22 @@ impl crate::game::ServerGame<'_> {
             let inside_effects = loop {
                 let progress = w.server_block_damage_until_hit(start, &mut contact);
                 settle_guest_hit!(lp; game, side, w, id);
+                if let Some(pos) = contact.as_mut().and_then(PlayerBlockWalk::take_ore_step) {
+                    let _ = w;
+                    let _ = side;
+                    game.step_on_redstone_ore(lp, pos);
+                    let Some(player) = lp
+                        .common
+                        .pl
+                        .player
+                        .as_mut()
+                        .filter(|p| p.entity_id as u32 == id)
+                    else {
+                        return (Vec::new(), None);
+                    };
+                    side = server_game_side!(lp; game);
+                    w = motion_world!(lp; game, side, player);
+                }
                 match progress {
                     Ok(Some(effects)) => break effects,
                     Ok(None) => continue,
@@ -771,9 +807,26 @@ impl crate::game::ServerGame<'_> {
             };
             events.append(&mut player.events);
             player.carry_client_movement(tick_movement);
+            let fallback = (player.position, player.bounds());
             let side = server_game_side!(lp; game);
-            let _ = motion_world!(lp; game, side, player).server_travel();
+            let (travelled_pos, travelled_bb) = motion_world!(lp; game, side, player)
+                .server_travel_pose()
+                .unwrap_or(fallback);
             game.finish_guest_damage(lp);
+            // `LivingEntity.aiStep` runs `pushEntities` before `Player.aiStep`
+            // touches entities; `ServerPlayer.pushEntities` itself gates on
+            // `tickRateManager().runsNormally()`.
+            if body
+                && !riding
+                && lp
+                    .common
+                    .pl
+                    .player
+                    .as_ref()
+                    .is_some_and(|p| !p.health.dead_or_dying())
+            {
+                game.push_carts_from_guest(lp, travelled_pos, travelled_bb);
+            }
             // Player.aiStep's entity contacts run with the player's body,
             // even when the level and its mobs are frozen. Flush their damage
             // events and marked velocity through the existing guest path.

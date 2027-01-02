@@ -38,6 +38,21 @@ pub trait ProjectilesServerHost {
         power: f32,
         inaccuracy: f32,
     ) -> Option<ProjectileRef>;
+    /// Side: server. `Projectile.spawnProjectileUsingShoot` without an owner:
+    /// spawns a thrown item projectile at `position`, shoots it along
+    /// `direction` with `power` and `inaccuracy` (three `triangle(0.0,
+    /// 0.0172275 * inaccuracy)` draws from the projectile's own random right
+    /// after its UUID), joins it through `entity_join_level`, and runs
+    /// `stack`'s `projectile_spawned` enchantment effects.
+    fn spawn_projectile_using_shoot(
+        &mut self,
+        entity_type: &Identifier,
+        stack: &ItemStack,
+        position: [f64; 3],
+        direction: [f64; 3],
+        power: f32,
+        inaccuracy: f32,
+    ) -> Option<ProjectileRef>;
     /// Side: server.
     /// Narrows an entity to a projectile: one in the projectile list, a trident
     /// a player threw or a firework rocket. None for another kind, a stale

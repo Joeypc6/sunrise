@@ -769,3 +769,124 @@ fn whatever_lands_on_a_big_dripleaf_tilts_it() {
         });
     }
 }
+
+/// StepOn runs in the body's own tick. The first lit ticks come from
+/// isolated Java 26.3 replays with the same positions and saved ground flags.
+#[test]
+#[ignore = "daily"]
+fn grounded_bodies_light_their_supporting_redstone_ore() {
+    const ITEM: &str = r#"{Item:{id:"minecraft:coal",count:1}}"#;
+    const GROUNDED: &str = "{OnGround:1b,NoGravity:1b,Motion:[0.2d,0d,0d]}";
+    const STILL_MOB: &str = r#"{attributes:[{id:"minecraft:movement_speed",base:0.0d}]}"#;
+    let rows = [
+        ("pig", 0.55, 0.25, STILL_MOB, Some(4)),
+        ("pig", 1.3, 0.25, STILL_MOB, None),
+        ("cow", 0.0, 0.25, STILL_MOB, Some(4)),
+        ("armor_stand", 0.0, 0.25, "{}", Some(4)),
+        ("oak_boat", 0.0, 0.25, "{}", Some(4)),
+        ("minecart", 0.0, 0.25, "{}", Some(4)),
+        ("experience_orb", 0.0, 0.25, "{Value:1s}", Some(4)),
+        ("tnt", 0.0, 0.25, "{fuse:100s}", Some(4)),
+        ("item", 0.55, 0.25, ITEM, Some(4)),
+        ("item", 1.3, 0.25, ITEM, None),
+        ("arrow", 0.0, 0.65, "{Motion:[0d,-1d,0d]}", None),
+        ("arrow", 0.0, 0.0, GROUNDED, Some(1)),
+        ("trident", 0.0, 0.0, GROUNDED, Some(1)),
+        ("snowball", 0.0, 0.0, GROUNDED, Some(1)),
+        ("egg", 0.0, 0.0, GROUNDED, Some(1)),
+        ("llama_spit", 0.0, 0.0, GROUNDED, None),
+        ("fireball", 0.0, 0.0, GROUNDED, Some(1)),
+    ];
+    let position = |row: usize| (1 + 3 * (row % 5) as i32, 1 + 3 * (row / 5) as i32);
+    with_level(
+        Dim::Overworld,
+        &["fill 0 199 0 15 199 15 stone"],
+        |game, lp| {
+            let mut first_lit_tick = rows.map(|_| None);
+            for (row, (kind, offset, height, nbt, _)) in rows.iter().enumerate() {
+                let (x, z) = position(row);
+                let ore = if row == 2 {
+                    "deepslate_redstone_ore"
+                } else {
+                    "redstone_ore"
+                };
+                run(game, lp, &format!("setblock {x} 200 {z} {ore}[lit=false]"));
+                game.summon_with_nbt(
+                    lp,
+                    &format!("minecraft:{kind}"),
+                    [
+                        f64::from(x) + 0.5 + offset,
+                        201.0 + height,
+                        f64::from(z) + 0.5,
+                    ],
+                    nbt,
+                )
+                .unwrap()
+                .expect("summoned body");
+            }
+            for n in 1..=8 {
+                tick(game, lp);
+                for (row, lit_tick) in first_lit_tick.iter_mut().enumerate() {
+                    let (x, z) = position(row);
+                    let state = lp.common.lv.world.block(x, 200, z);
+                    let def = game.pack.assets.registry.state(state).unwrap();
+                    if def.properties["lit"] == "true" {
+                        lit_tick.get_or_insert(n);
+                    }
+                }
+            }
+            for (row, (kind, offset, _, _, expected)) in rows.iter().enumerate() {
+                assert_eq!(first_lit_tick[row], *expected, "{kind} at offset {offset}");
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn dying_mobs_step_on_redstone_ore_before_removal() {
+    with_level(
+        Dim::Overworld,
+        &[
+            "gamerule spawn_mobs false",
+            "gamerule mob_drops false",
+            "gamerule random_tick_speed 0",
+            "fill 1 200 1 8 200 8 stone",
+            "setblock 4 200 4 redstone_ore[lit=false]",
+            "summon pig 4.5 201.8 4.5",
+        ],
+        |game, lp| {
+            run(
+                game,
+                lp,
+                "damage @e[type=pig,limit=1] 1000 minecraft:generic",
+            );
+            let lit = |game: &ServerGame<'_>, lp: &ServerTurn, x| {
+                let state = lp.common.lv.world.block(x, 200, 4);
+                game.pack.assets.registry.state(state).unwrap().properties["lit"] == "true"
+            };
+            assert!(!lit(game, lp, 4));
+            for _ in 0..5 {
+                tick(game, lp);
+                assert!(!lit(game, lp, 4));
+            }
+            tick(game, lp);
+            assert!(lit(game, lp, 4));
+
+            run(game, lp, "summon pig 7.5 201.0 4.5");
+            for _ in 0..4 {
+                tick(game, lp);
+            }
+            run(
+                game,
+                lp,
+                "execute positioned 7.5 201.0 4.5 run damage @e[type=pig,distance=..1,limit=1] 1000 minecraft:generic",
+            );
+            tick(game, lp);
+            run(game, lp, "setblock 7 200 4 redstone_ore[lit=false]");
+            assert!(!lit(game, lp, 7));
+            tick(game, lp);
+            assert!(lit(game, lp, 7));
+        },
+    );
+}

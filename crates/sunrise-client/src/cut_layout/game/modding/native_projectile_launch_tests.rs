@@ -265,4 +265,148 @@ fn owner_launch_reports_explicit_guest_to_join_listeners() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn ownerless_shoot_rolls_spread_from_projectile_random_after_uuid() {
+    if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+        "cut_layout::game::server_side::native_projectile_launch_tests::ownerless_shoot_rolls_spread_from_projectile_random_after_uuid",
+        "SUNRISE_TEST_SEEDS",
+        &["1"],
+    ) {
+        return;
+    }
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            let mut level_before = lp.common.lv.world.random.get().clone();
+            let stack = ItemStack::new("minecraft:snowball", 16);
+            let entity_type = Identifier::parse("minecraft:snowball").unwrap();
+            sunrise_level::random_source::set_thread_uniquifier(2709830126447559882).unwrap();
+            let shot = game
+                .spawn_projectile_using_shoot(
+                    lp,
+                    &entity_type,
+                    &stack,
+                    [1.5, 65.25, -2.5],
+                    [0.0, 0.0, 2.0],
+                    1.5,
+                    1.0,
+                )
+                .unwrap();
+            assert_eq!(game.projectile_owner(lp, shot), None);
+            let (base, projectile) = projectile_of(lp, shot.entity().id());
+            assert_eq!(base.position(), Vec3::new(1.5, 65.25, -2.5));
+            assert_eq!(projectile.item.as_ref().unwrap().count, 1);
+            assert_eq!(stack.count, 16);
+            assert_eq!(base.velocity.x, 0.010319836392532597);
+            assert_eq!(base.velocity.y, 0.003413050813034186);
+            assert_eq!(base.velocity.z, 1.493012354329919);
+            let key = lp
+                .common
+                .lv
+                .store
+                .by_id(shot.entity().id())
+                .unwrap()
+                .entity_key()
+                .unwrap();
+            let mut random = lp
+                .common
+                .lv
+                .store
+                .cold(key)
+                .unwrap()
+                .random
+                .as_ref()
+                .unwrap()
+                .clone();
+            assert_eq!(random.next_double(), 0.9468595742485053);
+            assert_eq!(
+                lp.common.lv.world.random.get_mut().next_long(),
+                level_before.next_long()
+            );
+            // Same uniquifier: mod call and dispenser produce bit-exact same UUID and velocity.
+            let at = Vec3::new(2.2, 65.5, 0.5);
+            let dir = [1.0, 0.0, 0.0];
+            sunrise_level::random_source::set_thread_uniquifier(2709830126447559883).unwrap();
+            let mod_shot = game
+                .spawn_projectile_using_shoot(
+                    lp,
+                    &entity_type,
+                    &stack,
+                    [at.x, at.y, at.z],
+                    dir,
+                    1.1,
+                    6.0,
+                )
+                .unwrap();
+            let (mod_base, _) = projectile_of(lp, mod_shot.entity().id());
+            let (mod_uuid, mod_vel) = (mod_base.uuid, mod_base.velocity);
+            assert_eq!(game.entity_kill(lp, mod_shot.entity()), Ok(true));
+            let before_dispense = lp.common.lv.bodies.projectiles.iter().len();
+            sunrise_level::random_source::set_thread_uniquifier(2709830126447559883).unwrap();
+            game.shoot_projectile_item(lp, at, dir, &stack, 1.1, 6.0);
+            assert_eq!(
+                lp.common.lv.bodies.projectiles.iter().len(),
+                before_dispense + 1
+            );
+            let (disp_id, disp_uuid, disp_vel) = lp
+                .common
+                .lv
+                .bodies
+                .projectiles
+                .iter()
+                .filter_map(|(k, _)| lp.common.lv.store.base(k))
+                .max_by_key(|b| b.id.get())
+                .map(|b| (b.id.get(), b.uuid, b.velocity))
+                .unwrap();
+            assert_eq!(disp_uuid, mod_uuid);
+            assert_eq!(disp_vel, mod_vel);
+            let disp_ref = game.entity(lp, disp_id).unwrap();
+            assert_eq!(game.entity_kill(lp, disp_ref), Ok(true));
+            // Control: changing inaccuracy slightly must change the velocity.
+            sunrise_level::random_source::set_thread_uniquifier(2709830126447559883).unwrap();
+            let ctrl_shot = game
+                .spawn_projectile_using_shoot(
+                    lp,
+                    &entity_type,
+                    &stack,
+                    [at.x, at.y, at.z],
+                    dir,
+                    1.1,
+                    6.01,
+                )
+                .unwrap();
+            let (ctrl_base, _) = projectile_of(lp, ctrl_shot.entity().id());
+            assert_eq!(ctrl_base.uuid, mod_uuid);
+            assert_ne!(ctrl_base.velocity, mod_vel);
+            let count = lp.common.lv.bodies.projectiles.iter().len();
+            assert!(
+                game.spawn_projectile_using_shoot(
+                    lp,
+                    &entity_type,
+                    &stack,
+                    [1.5, 65.25, -2.5],
+                    [0.0, f64::NAN, 1.0],
+                    1.5,
+                    1.0,
+                )
+                .is_none()
+            );
+            let unknown = Identifier::parse("minecraft:zombie").unwrap();
+            assert!(
+                game.spawn_projectile_using_shoot(
+                    lp,
+                    &unknown,
+                    &stack,
+                    [1.5, 65.25, -2.5],
+                    [0.0, 0.0, 1.0],
+                    1.5,
+                    1.0,
+                )
+                .is_none()
+            );
+            assert_eq!(lp.common.lv.bodies.projectiles.iter().len(), count);
+        });
+    });
+}
+
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;

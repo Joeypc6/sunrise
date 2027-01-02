@@ -4432,6 +4432,7 @@ server = [
     "ProjectilesServerHost::projectile",
     "ProjectilesServerHost::spawn_fishing_hook",
     "ProjectilesServerHost::spawn_projectile_from_rotation",
+    "ProjectilesServerHost::spawn_projectile_using_shoot",
     "RaidsBackend::raid_bar_progress",
     "RaidsBackend::raid_center",
     "RaidsBackend::raid_groups_spawned",
