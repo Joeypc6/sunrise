@@ -3573,6 +3573,7 @@ impl crate::game::ServerGame<'_> {
                 interacting_tool: None,
                 location: location_world::LocationRefs {
                     dimension: level_dim.id(),
+                    sky_darken: darken,
                     end: &lp.common.lv.end,
                     tags: advancements_common::TagSources {
                         pack_tags: self.server.world_tables.0.as_ref().map(|t| &*t.pack_tags),

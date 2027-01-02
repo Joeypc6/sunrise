@@ -9,6 +9,7 @@ use super::stacked_on_other::Pickup;
 use super::trading::{MerchantLoot, mob_key, mob_ref};
 use crate::game::loot_facts::RollCapture;
 use crate::game::loot_rolls::Subject;
+use sunrise_gameplay_common::game::weather::WeatherGameExt as _;
 use sunrise_gameplay_common::game::{
     commands_common::{CommandsCommonGameExt2 as _, entity_uuid_of},
     lan_actions::guest_within_entity_range,
@@ -461,6 +462,7 @@ impl crate::game::ServerGame<'_> {
             common: &self.common,
             tables: self.server.world_tables.0.as_ref(),
             lp,
+            sky_darken: self.sky_darken(lp),
             merchant,
             capture,
             origin: session.origin,

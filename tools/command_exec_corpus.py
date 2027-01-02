@@ -94,6 +94,11 @@ def predicate_selector_fixtures(group_names):
         fixtures['command_weather:always'] = always
         fixtures['command_weather:never'] = {'type': 'minecraft:inverted', 'term': always}
 
+    if 'named light predicates' in group_names:
+        fixtures['command_light:at_least_nine'] = {
+            'type': 'minecraft:location_check',
+            'predicate': {'light': {'light': {'min': 9}}},
+        }
     if 'inline execute predicates' in group_names:
         fixtures.update({f'h286_inline:{name}': value
                          for name, value, _ in inline_predicate_constants()})
@@ -280,6 +285,29 @@ def allay_pocket_inventory():
             else:
                 ops.append(cmd(f'/execute unless data entity {target} equipment.mainhand', expect_result=1))
     return ops
+
+
+def named_light_predicates():
+    at = '/execute positioned 8 200 8'
+    below_nine = f'{at} unless predicate command_light:at_least_nine'
+    at_least_nine = f'{at} if predicate command_light:at_least_nine'
+    steps = [cmd('/tick step 12', expect_result=1), {'op': 'tick', 'n': 12}]
+    return [
+        *setup('/tick freeze', '/gamerule advance_time false', '/weather clear',
+               '/forceload add 0 0', '/time set midnight'),
+        {'op': 'settle'},
+        cmd('/execute if loaded 8 200 8', expect_result=1),
+        *setup('/fill 8 200 8 9 220 8 air'),
+        *steps,
+        cmd(below_nine, expect_result=1),
+        *setup('/time set noon'),
+        *steps,
+        cmd(at_least_nine, expect_result=1),
+        *setup('/time set midnight', '/setblock 9 200 8 glowstone'),
+        *steps,
+        cmd(at_least_nine, expect_result=1),
+        *setup('/setblock 9 200 8 air', '/time set 1000', '/forceload remove 0 0', '/tick unfreeze'),
+    ]
 
 
 def named_weather_predicates():
@@ -9868,6 +9896,7 @@ def groups():
         ('bell server glow', bell_server_glow()),
         ('advancement reward functions', advancement_reward_functions()),
         ('named weather predicates', named_weather_predicates()),
+        ('named light predicates', named_light_predicates()),
         ('named smoke predicates', named_smoke_predicates()),
         ('mining_efficiency_9021', mining_efficiency_9021()),
         ('structured item slots', structured_item_slots()),

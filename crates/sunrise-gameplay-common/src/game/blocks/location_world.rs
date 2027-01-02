@@ -22,6 +22,7 @@ use sunrise_world::{block_collision::BlockCollisionRegistry, registry::BlockRegi
 #[derive(Clone, Copy)]
 pub struct LocationRefs<'w> {
     pub dimension: &'static str,
+    pub sky_darken: i32,
     pub end: &'w EndLevelState,
     pub tags: TagSources<'w>,
 }
@@ -65,6 +66,16 @@ impl sunrise_sim::beehive::SmokeLevel for LevelLocation<'_> {
             at[2],
         )
     }
+}
+
+/// `LightPredicate.matches` reads the stronger of local block light and dimmed sky light.
+pub fn predicate_brightness(
+    world: &sunrise_level::world::World,
+    [x, y, z]: [i32; 3],
+    sky_darken: i32,
+) -> i32 {
+    let packed = world.light(x, y, z);
+    (i32::from(packed >> 4) - sky_darken).max(i32::from(packed & 15))
 }
 
 impl World for LevelLocation<'_> {
@@ -128,8 +139,7 @@ impl World for LevelLocation<'_> {
         self.world.shape.sky_light && self.world.light(p[0], p[1], p[2]) >> 4 == 15
     }
     fn light(&self, p: [i32; 3]) -> i32 {
-        let l = self.world.light(p[0], p[1], p[2]);
-        i32::from((l >> 4).max(l & 15))
+        predicate_brightness(self.world, p, self.refs.sky_darken)
     }
     fn smokey(&self, p: [i32; 3]) -> bool {
         sunrise_sim::beehive::smokey(self, p)

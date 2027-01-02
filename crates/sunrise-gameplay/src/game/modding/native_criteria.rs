@@ -12,6 +12,7 @@ use mod_api::{
 use serde_json::Value;
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay_common::game::commands_common::Target;
+use sunrise_gameplay_common::game::weather::WeatherGameExt as _;
 use sunrise_items::items::Items;
 use sunrise_items::random_sequences::RandomSequences;
 use sunrise_level::world::loan::RandomLoan;
@@ -235,7 +236,14 @@ fn match_criteria(
         None => &tables.items,
     };
     let mut unreached = RandomSequences::default();
-    let mut operands = loot_operands_with(&game.common, tables, items, &mut unreached, lp);
+    let mut operands = loot_operands_with(
+        &game.common,
+        tables,
+        items,
+        &mut unreached,
+        lp,
+        game.sky_darken(lp),
+    );
     let Some(subject) = game.loot_subject(lp, Target::Player) else {
         return Matched::refused(TriggerCriterionError::PlayerUnavailable);
     };
