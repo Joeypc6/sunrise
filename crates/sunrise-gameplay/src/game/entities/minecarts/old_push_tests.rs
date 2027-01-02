@@ -499,3 +499,34 @@ fn an_empty_moving_cart_pushes_guests() {
         });
     });
 }
+
+/// `Entity.positionRider` only updates position, so a riding boat keeps gravity and push velocity.
+#[test]
+#[ignore = "daily"]
+fn a_riding_boat_keeps_gravity_and_push_velocity() {
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            lay_track(game, lp);
+            let cart = summon_cart(
+                game,
+                lp,
+                0.5,
+                r#"{Motion:[0d,0d,0.2d],Passengers:[{id:"minecraft:oak_boat"}]}"#,
+            );
+            let boat = riders(lp, cart)[0];
+            game.tick_entities_walk(lp, true).unwrap();
+            assert_eq!(riders(lp, cart), [boat]);
+            assert_eq!(cart_velocity(lp, boat).y, -0.04);
+
+            // A golem is too wide to board, so it pushes the riding boat instead.
+            let _golem = summon(game, lp, "iron_golem", 1.5, "");
+            game.tick_entities_walk(lp, true).unwrap();
+            let v = cart_velocity(lp, boat);
+            assert_eq!(v.y, -0.04);
+            assert!(
+                v.z < 0.0,
+                "riding boat should keep push velocity, got {v:?}"
+            );
+        });
+    });
+}
