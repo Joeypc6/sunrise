@@ -5,6 +5,7 @@ use crate::fast_hash::{FxHashMap, FxHashSet};
 use crate::light::{LightChanges, LightTables, LightWorld, relight};
 use crate::world::{ChunkResend, World};
 use std::sync::Arc;
+use sunrise_protocol::chunk::SectionLight;
 
 type Column = (i32, i32);
 type Position = (i32, i32, i32);
@@ -102,7 +103,7 @@ impl ChunkState {
         world: &World,
         positions: &mut Vec<Position>,
     ) -> bool {
-        if positions.len() <= INLINE_RELIGHT_MAX || self.remote {
+        if positions.len() <= INLINE_RELIGHT_MAX {
             return false;
         }
         // LOOKUP: edits may share a column; collect each halo only once.
@@ -197,6 +198,29 @@ impl ChunkState {
 }
 
 impl<A: super::AuxiliaryJobs> ChunkStreamer<A> {
+    /// Apply a server light packet to a resident column. A pending bulk result
+    /// for that column was computed before the packet and must not replace it.
+    pub fn apply_remote_light_layers(
+        &mut self,
+        world: &mut World,
+        key: (i32, i32),
+        layers: &[SectionLight],
+        sky: bool,
+    ) -> Option<Vec<usize>> {
+        let chunk = world.chunks.resident_get_mut(&key)?;
+        if let Some(batch) = &self.state.bulk_light
+            && let Some(job) = self.state.lighting.get_mut(&key)
+            && job.seq == batch.sequence()
+        {
+            job.snapshot = None;
+        }
+        Some(crate::light::update_light_layers(
+            Arc::make_mut(chunk),
+            layers,
+            sky,
+        ))
+    }
+
     pub(super) fn schedule_bulk_light(&mut self) {
         match self.state.bulk_light.take() {
             Some(BulkLight::Queued(work)) => {

@@ -5340,6 +5340,57 @@ mod tests {
     }
 
     #[test]
+    fn remote_light_packet_wins_over_pending_bulk_relight() {
+        use crate::light::tests::{TORCH, world};
+
+        let (mut level, mut streaming) = inert_streamer();
+        streaming.state.remote = true;
+        for (key, chunk) in world(|_| {}) {
+            streaming.state.lit.insert(key);
+            level.chunks.insert(key, chunk);
+        }
+
+        let mut positions = Vec::with_capacity(4097);
+        let chunk = Arc::make_mut(level.chunks.get_mut(&(0, 0)).unwrap());
+        for y in 16..32 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    chunk.set(x, y, z, TORCH);
+                    positions.push((x, y, z));
+                }
+            }
+        }
+        chunk.set(8, 32, 8, TORCH);
+        positions.push((8, 32, 8));
+        assert!(streaming.state.queue_bulk_light(&level, &mut positions));
+        let queued = streaming.state.bulk_light.take().unwrap();
+        let seq = queued.sequence();
+        let bulk_light::BulkLight::Queued(work) = queued else {
+            panic!("expected the connected client to queue a bulk relight");
+        };
+        streaming.state.bulk_light = Some(bulk_light::BulkLight::Running(seq));
+
+        let section = ((31 - level.layout().min_y()) >> 4) as usize + 1;
+        let mut layers = vec![(None, None); level.layout().sections() + 2];
+        layers[section].1 = Some(vec![0x77; 2048]);
+        streaming
+            .apply_remote_light_layers(&mut level, (0, 0), &layers, true)
+            .expect("resident column");
+        assert_eq!(level.chunks[&(0, 0)].light(15, 31, 8) & 15, 7);
+        assert_eq!(level.chunks[&(1, 0)].light(0, 31, 8) & 15, 0);
+
+        let Done::BulkLit(seq, updates, changed) = work.run(&streaming.state.light_tables, true)
+        else {
+            unreachable!()
+        };
+        streaming
+            .state
+            .receive_bulk_light(&mut level, seq, updates, changed);
+        assert_eq!(level.chunks[&(0, 0)].light(15, 31, 8) & 15, 7);
+        assert_eq!(level.chunks[&(1, 0)].light(0, 31, 8) & 15, 13);
+    }
+
+    #[test]
     fn queued_jobs_follow_the_centre() {
         let forced = FxHashSet::default();
         let ranges = |center| Ranges {
