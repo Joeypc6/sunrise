@@ -297,9 +297,9 @@ fn ownerless_shoot_rolls_spread_from_projectile_random_after_uuid() {
             assert_eq!(base.position(), Vec3::new(1.5, 65.25, -2.5));
             assert_eq!(projectile.item.as_ref().unwrap().count, 1);
             assert_eq!(stack.count, 16);
-            assert!((base.velocity.x - 0.010319836392532597).abs() < 1e-12);
-            assert!((base.velocity.y - 0.003413050813034186).abs() < 1e-12);
-            assert!((base.velocity.z - 1.493012354329919).abs() < 1e-12);
+            assert_eq!(base.velocity.x, 0.010319836392532597);
+            assert_eq!(base.velocity.y, 0.003413050813034186);
+            assert_eq!(base.velocity.z, 1.493012354329919);
             let key = lp
                 .common
                 .lv
@@ -323,6 +323,61 @@ fn ownerless_shoot_rolls_spread_from_projectile_random_after_uuid() {
                 lp.common.lv.world.random.get_mut().next_long(),
                 level_before.next_long()
             );
+            // Same uniquifier: mod call and dispenser produce bit-exact same UUID and velocity.
+            let at = Vec3::new(2.2, 65.5, 0.5);
+            let dir = [1.0, 0.0, 0.0];
+            sunrise_level::random_source::set_thread_uniquifier(2709830126447559883).unwrap();
+            let mod_shot = game
+                .spawn_projectile_using_shoot(
+                    lp,
+                    &entity_type,
+                    &stack,
+                    [at.x, at.y, at.z],
+                    dir,
+                    1.1,
+                    6.0,
+                )
+                .unwrap();
+            let (mod_base, _) = projectile_of(lp, mod_shot.entity().id());
+            let (mod_uuid, mod_vel) = (mod_base.uuid, mod_base.velocity);
+            assert_eq!(game.entity_kill(lp, mod_shot.entity()), Ok(true));
+            let before_dispense = lp.common.lv.bodies.projectiles.iter().len();
+            sunrise_level::random_source::set_thread_uniquifier(2709830126447559883).unwrap();
+            game.shoot_projectile_item(lp, at, dir, &stack, 1.1, 6.0);
+            assert_eq!(
+                lp.common.lv.bodies.projectiles.iter().len(),
+                before_dispense + 1
+            );
+            let (disp_id, disp_uuid, disp_vel) = lp
+                .common
+                .lv
+                .bodies
+                .projectiles
+                .iter()
+                .filter_map(|(k, _)| lp.common.lv.store.base(k))
+                .max_by_key(|b| b.id.get())
+                .map(|b| (b.id.get(), b.uuid, b.velocity))
+                .unwrap();
+            assert_eq!(disp_uuid, mod_uuid);
+            assert_eq!(disp_vel, mod_vel);
+            let disp_ref = game.entity(lp, disp_id).unwrap();
+            assert_eq!(game.entity_kill(lp, disp_ref), Ok(true));
+            // Control: changing inaccuracy slightly must change the velocity.
+            sunrise_level::random_source::set_thread_uniquifier(2709830126447559883).unwrap();
+            let ctrl_shot = game
+                .spawn_projectile_using_shoot(
+                    lp,
+                    &entity_type,
+                    &stack,
+                    [at.x, at.y, at.z],
+                    dir,
+                    1.1,
+                    6.01,
+                )
+                .unwrap();
+            let (ctrl_base, _) = projectile_of(lp, ctrl_shot.entity().id());
+            assert_eq!(ctrl_base.uuid, mod_uuid);
+            assert_ne!(ctrl_base.velocity, mod_vel);
             let count = lp.common.lv.bodies.projectiles.iter().len();
             assert!(
                 game.spawn_projectile_using_shoot(

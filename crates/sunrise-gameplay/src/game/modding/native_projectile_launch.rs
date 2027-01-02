@@ -105,15 +105,26 @@ impl crate::game::ServerGame<'_> {
         let kind = thrown_projectile_kind(&entity_type.to_string(), &carried)?;
         let mut shot =
             Projectile::new(kind, Vec3::new(position[0], position[1], position[2]), None);
-        let mut velocity = Vec3::ZERO;
-        let mut own = sunrise_sim::save::Constructed::fresh();
-        shot.shoot(&mut velocity, &mut own.random, direction, power, inaccuracy);
         if shot.kind.is_throwable_item() {
             shot.set_thrown_item(Some(carried.clone()));
         }
         shot.item = Some(carried);
-        let id = self.spawn_projectile(lp, shot, velocity, own, stack)?;
+        let id = self.shoot_fresh_projectile(lp, shot, direction, power, inaccuracy, stack)?;
         self.projectile(lp, self.entity(lp, id)?)
+    }
+
+    /// `Projectile.spawnProjectileUsingShoot`: roll spread from the projectile's own random and spawn it.
+    pub(in crate::game::server_side) fn shoot_fresh_projectile(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        mut shot: Projectile,
+        direction: [f64; 3],
+        power: f32,
+        inaccuracy: f32,
+        stack: &ItemStack,
+    ) -> Option<u32> {
+        let (velocity, own) = roll_fresh_projectile_shot(&mut shot, direction, power, inaccuracy);
+        self.spawn_projectile(lp, shot, velocity, own, stack)
     }
 
     /// `Projectile.spawnProjectile` for a shot whose owner is `owner`. A player
@@ -137,6 +148,19 @@ impl crate::game::ServerGame<'_> {
             _ => self.spawn_projectile(lp, shot, velocity, own, stack),
         }
     }
+}
+
+/// Construct a fresh projectile RNG + UUID and roll `Projectile.shoot` spread from it.
+pub(in crate::game::server_side) fn roll_fresh_projectile_shot(
+    shot: &mut Projectile,
+    direction: [f64; 3],
+    power: f32,
+    inaccuracy: f32,
+) -> (Vec3, sunrise_sim::save::Constructed) {
+    let mut own = sunrise_sim::save::Constructed::fresh();
+    let mut velocity = Vec3::ZERO;
+    shot.shoot(&mut velocity, &mut own.random, direction, power, inaccuracy);
+    (velocity, own)
 }
 
 /// The thrown item projectile `entity_type` names, carrying `carried`:
