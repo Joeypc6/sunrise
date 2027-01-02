@@ -163,6 +163,7 @@ impl ChunkState {
             return;
         }
         self.bulk_light = None;
+        let packet_layers = std::mem::take(&mut self.bulk_packet_layers);
         let mut resident = FxHashSet::default(); // LOOKUP
         // ORDER-FREE: all columns in the finished batch retire together.
         self.lighting.retain(|&key, job| {
@@ -174,13 +175,46 @@ impl ChunkState {
             }
             false
         });
-        changed.retain_columns(|x, z| resident.contains(&(x, z)));
+        changed.retain_layers(|(x, section, z)| {
+            let key = (x, z);
+            resident.contains(&key).then(|| {
+                packet_layers.get(&key).map_or([true; 2], |layers| {
+                    layers.map(|mask| !mask.contains((section + 1) as usize))
+                })
+            })
+        });
         for (x, z, section, light) in updates {
-            if resident.contains(&(x, z)) {
-                world
-                    .chunks
-                    .set_section_light(x, section, z, light, &mut changed);
+            let key = (x, z);
+            if !resident.contains(&key) {
+                continue;
             }
+            let light = if packet_layers.contains_key(&key) {
+                let written = changed.written_layers_at((x, section as i32, z));
+                let mask = match written {
+                    [false, false] => continue,
+                    [true, true] => 0xff,
+                    [true, false] => 0xf0,
+                    [false, true] => 0x0f,
+                };
+                if mask == 0xff {
+                    light
+                } else {
+                    let Some(chunk) = world.chunks.resident_get(&key) else {
+                        continue;
+                    };
+                    let previous = &chunk.sections[section].light;
+                    let mut combined = light.to_array();
+                    for (index, cell) in combined.iter_mut().enumerate() {
+                        *cell = (*cell & mask) | (previous.get(index) & !mask);
+                    }
+                    Light::packed(combined)
+                }
+            } else {
+                light
+            };
+            world
+                .chunks
+                .set_section_light(x, section, z, light, &mut changed);
         }
         Self::mark_light_changes(world, &changed);
         let missing = Self::light_jobs_beside_unlit(world, &changed);
@@ -198,8 +232,8 @@ impl ChunkState {
 }
 
 impl<A: super::AuxiliaryJobs> ChunkStreamer<A> {
-    /// Apply a server light packet to a resident column. A pending bulk result
-    /// for that column was computed before the packet and must not replace it.
+    /// Apply a server light packet to a resident column. Any pending bulk
+    /// result may still publish the light layers the packet did not supply.
     pub fn apply_remote_light_layers(
         &mut self,
         world: &mut World,
@@ -209,10 +243,21 @@ impl<A: super::AuxiliaryJobs> ChunkStreamer<A> {
     ) -> Option<Vec<usize>> {
         let chunk = world.chunks.resident_get_mut(&key)?;
         if let Some(batch) = &self.state.bulk_light
-            && let Some(job) = self.state.lighting.get_mut(&key)
+            && let Some(job) = self.state.lighting.get(&key)
             && job.seq == batch.sequence()
+            && job.snapshot.is_some()
         {
-            job.snapshot = None;
+            let received = self.state.bulk_packet_layers.entry(key).or_default();
+            for (section, (sky_layer, block_layer)) in
+                layers.iter().take(chunk.sections.len() + 2).enumerate()
+            {
+                if sky && sky_layer.is_some() {
+                    received[0].insert(section);
+                }
+                if block_layer.is_some() {
+                    received[1].insert(section);
+                }
+            }
         }
         Some(crate::light::update_light_layers(
             Arc::make_mut(chunk),

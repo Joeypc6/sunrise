@@ -1858,9 +1858,25 @@ impl LightChanges {
         );
     }
 
-    pub(crate) fn retain_columns(&mut self, resident: impl Fn(i32, i32) -> bool) {
-        // ORDER-FREE: retaining the section classes from still resident columns.
-        self.sections.retain(|&(x, _, z), _| resident(x, z));
+    pub(crate) fn retain_layers(&mut self, keep: impl Fn(Pos) -> Option<[bool; 2]>) {
+        // ORDER-FREE: retain classes for the layers the relight can still publish.
+        self.sections.retain(|&position, changed| {
+            let Some(layers) = keep(position) else {
+                return false;
+            };
+            for (classes, keep) in changed.layers.iter_mut().zip(layers) {
+                if !keep {
+                    *classes = 0;
+                }
+            }
+            changed.layers != [0; 2] || changed.mesh_only != 0
+        });
+    }
+
+    pub(crate) fn written_layers_at(&self, position: Pos) -> [bool; 2] {
+        self.sections
+            .get(&position)
+            .map_or([false; 2], |changed| changed.layers.map(|mask| mask != 0))
     }
 
     /// Writes in the owning section itself, before expanding to neighboring notifications.

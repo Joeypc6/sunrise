@@ -657,6 +657,8 @@ pub struct ChunkState {
     saves_beside_final: bool,
     lighting: FxHashMap<(i32, i32), LightJob>, // LOOKUP
     bulk_light: Option<bulk_light::BulkLight>,
+    /// Sky and block sections received after the current bulk snapshot.
+    bulk_packet_layers: FxHashMap<(i32, i32), [SectionMask; 2]>, // LOOKUP
     /// Chunks whose light is current.
     lit: FxHashSet<(i32, i32)>, // LOOKUP
     /// Proto chunks decoration wrote to since they were generated or saved.
@@ -2664,6 +2666,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             saves_beside_final: generator.decorates_beside_final(),
             lighting: Default::default(),
             bulk_light: None,
+            bulk_packet_layers: Default::default(),
             lit: Default::default(),
             written: Default::default(),
             saves,
@@ -5341,7 +5344,7 @@ mod tests {
 
     #[test]
     fn remote_light_packet_wins_over_pending_bulk_relight() {
-        use crate::light::tests::{TORCH, world};
+        use crate::light::tests::{STONE, TORCH, world};
 
         let (mut level, mut streaming) = inert_streamer();
         streaming.state.remote = true;
@@ -5360,6 +5363,7 @@ mod tests {
                 }
             }
         }
+        chunk.set(8, 31, 8, STONE);
         chunk.set(8, 32, 8, TORCH);
         positions.push((8, 32, 8));
         assert!(streaming.state.queue_bulk_light(&level, &mut positions));
@@ -5376,7 +5380,14 @@ mod tests {
         streaming
             .apply_remote_light_layers(&mut level, (0, 0), &layers, true)
             .expect("resident column");
+        layers[section].1 = None;
+        layers[section + 1].0 = Some(vec![0x33; 2048]);
+        streaming
+            .apply_remote_light_layers(&mut level, (0, 0), &layers, true)
+            .expect("resident column");
         assert_eq!(level.chunks[&(0, 0)].light(15, 31, 8) & 15, 7);
+        assert_eq!(level.chunks[&(0, 0)].light(8, 31, 8) >> 4, 15);
+        assert_eq!(level.chunks[&(0, 0)].light(8, 32, 8), 0x30);
         assert_eq!(level.chunks[&(1, 0)].light(0, 31, 8) & 15, 0);
 
         let Done::BulkLit(seq, updates, changed) = work.run(&streaming.state.light_tables, true)
@@ -5387,6 +5398,8 @@ mod tests {
             .state
             .receive_bulk_light(&mut level, seq, updates, changed);
         assert_eq!(level.chunks[&(0, 0)].light(15, 31, 8) & 15, 7);
+        assert_eq!(level.chunks[&(0, 0)].light(8, 31, 8) >> 4, 0);
+        assert_eq!(level.chunks[&(0, 0)].light(8, 32, 8), 0x3e);
         assert_eq!(level.chunks[&(1, 0)].light(0, 31, 8) & 15, 13);
     }
 
@@ -6533,6 +6546,7 @@ mod tests {
             saves_beside_final: false,
             lighting: Default::default(),
             bulk_light: None,
+            bulk_packet_layers: Default::default(),
             lit: Default::default(),
             written: Default::default(),
             saves,
