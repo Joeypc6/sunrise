@@ -7242,7 +7242,6 @@ impl crate::game::ServerGame<'_> {
             return Ok(());
         }
         self.restore_mob_leash(lp, key);
-        self.mob_pushes_boats(lp, key);
         self.mob_turn(lp, key)?;
         Ok(())
     }

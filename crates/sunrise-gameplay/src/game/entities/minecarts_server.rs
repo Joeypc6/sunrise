@@ -2449,7 +2449,7 @@ impl crate::game::ServerGame<'_> {
         let v = base.velocity;
         self.put_body_velocity(lp, cart, Vec3::new(v.x - xa, v.y, v.z - za));
     }
-    /// `AbstractMinecart.push(mob)` from each mob in a cart's box, a dying one too: the cart gets the push and a live mob that carries no one a quarter of it back.
+    /// `AbstractMinecart.push(mob)` from each mob in a cart's box, a dying one too: the cart gets the push and every movable mob (all except a frozen creaking) a quarter of it back.
     fn push_carts_from_mobs(&mut self, lp: &mut ServerTurn, scratch: &mut CartPushScratch) {
         let mut pushers = std::mem::take(&mut scratch.mob_pushers);
         pushers.clear();
@@ -2510,14 +2510,17 @@ impl crate::game::ServerGame<'_> {
         let Some((xa, za)) = cart_push_from(feet, cart_base.position()) else {
             return;
         };
-        let carries = store.riding().has_passengers(mob_at);
+        let moves = lp.common.lv.bodies.mobs.get(mob).is_some_and(|m| {
+            m.species() != sunrise_sim::mobs::Species::Creaking
+                || sunrise_sim::mobs::creaking::can_move(m)
+        });
         let (cart_velocity, mob_velocity) = (cart_base.velocity, mob_base.velocity);
         self.put_body_velocity(
             lp,
             cart,
             Vec3::new(cart_velocity.x - xa, cart_velocity.y, cart_velocity.z - za),
         );
-        if !carries {
+        if moves {
             self.put_body_velocity(
                 lp,
                 mob,

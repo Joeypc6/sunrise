@@ -6,4 +6,5 @@ sunrise-gameplay game::server_side::boat_passengers::mob_push_tests::a_dying_mob
 sunrise-gameplay game::server_side::boat_passengers::mob_push_tests::a_dying_mob_pushes_a_cart_on_nineteen_ticks lib daily resources
 sunrise-gameplay game::server_side::boat_passengers::mob_push_tests::a_mob_that_ticks_before_a_boat_pushes_it_before_it_boards lib daily resources
 sunrise-gameplay game::server_side::boat_passengers::mob_push_tests::a_mob_too_wide_for_a_boat_pushes_it_in_its_own_turn lib daily resources
+sunrise-gameplay game::server_side::boat_passengers::mob_push_tests::a_moving_mob_pushes_a_boat_from_its_moved_position lib daily resources
 sunrise-gameplay game::server_side::boat_passengers::mob_push_tests::bats_vexes_and_teams_without_collisions_push_no_boat lib daily resources

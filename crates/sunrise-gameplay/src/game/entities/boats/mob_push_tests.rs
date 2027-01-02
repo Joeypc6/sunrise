@@ -84,7 +84,7 @@ fn a_dying_mob_keeps_pushing_a_cart() {
     });
 }
 
-/// The dying pig itself takes no push back and boards nothing, neither a still cart nor one that would pick up a live pig.
+/// A dying pig still gets quarter recoil from pushing a still cart, but a moving cart neither pushes nor picks it up.
 #[test]
 #[ignore = "daily"]
 fn a_dying_mob_is_not_pushed_or_picked_up_by_a_cart() {
@@ -92,16 +92,16 @@ fn a_dying_mob_is_not_pushed_or_picked_up_by_a_cart() {
         let pig = summon(game, lp, "pig", 1.6, "NoAI:1b");
         let cart = summon(game, lp, "minecart", 1.1, "");
         kill_pigs(game, lp);
-        for motion_after in [
-            -0.04800000071525574,
-            -0.09408000140190123,
-            -0.1383168020610809,
-            -0.1807841306938934,
-            -0.17355276546613765,
+        for (motion_after, pig_motion) in [
+            (-0.04800000071525574, 0.012500000186264515),
+            (-0.09408000140190123, 0.02500000037252903),
+            (-0.1383168020610809, 0.037500000558793545),
+            (-0.1807841306938934, 0.05000000074505806),
+            (-0.17355276546613765, 0.05000000074505806),
         ] {
             tick(game, lp);
             assert_eq!(motion(lp, cart), motion_after);
-            assert_eq!(along(lp, pig), [1.6, 0.0]);
+            assert_eq!(along(lp, pig), [1.6, pig_motion]);
         }
     });
     for dying in [true, false] {
@@ -270,4 +270,42 @@ fn bats_vexes_and_teams_without_collisions_push_no_boat() {
     for (kind, calm) in [("zombie", true), ("bat", false), ("vex", false)] {
         assert_eq!(push(kind, calm), 0.0, "{kind}");
     }
+}
+
+/// A moving golem pushes a boat after travel, so recoil does not alter the same tick's move.
+#[test]
+#[ignore = "daily"]
+fn a_moving_mob_pushes_a_boat_from_its_moved_position() {
+    on_track(|game, lp| {
+        for z in -1..=3 {
+            set_block(game, lp, [0, 200, z], "minecraft:air");
+        }
+        let golem_id = game
+            .summon_with_nbt(
+                lp,
+                "minecraft:iron_golem",
+                [0.5, 200.0, 0.5],
+                "{Motion:[0.0d,0.0d,-0.2d]}",
+            )
+            .unwrap()
+            .unwrap()
+            .entity_id()
+            .unwrap();
+        let golem = vehicle_key(lp, golem_id).unwrap();
+        let boat_id = game
+            .summon_with_nbt(
+                lp,
+                "minecraft:oak_boat",
+                [0.5, 200.0625, 1.55],
+                "{NoGravity:1b}",
+            )
+            .unwrap()
+            .unwrap()
+            .entity_id()
+            .unwrap();
+        let boat = vehicle_key(lp, boat_id).unwrap();
+        tick(game, lp);
+        assert_eq!(along(lp, golem), [0.3, -0.2820000067353249]);
+        assert_eq!(motion(lp, boat), 0.0950000002235174);
+    });
 }
