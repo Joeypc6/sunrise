@@ -1611,6 +1611,7 @@ impl crate::game::ServerGame<'_> {
         }) {
             return;
         }
+        let border = self.border_bounds_of(lp, lp.common.lv.dim());
         let collision = self.common.collision;
         let tags = &self.common.res.items().entity_type_tags;
         let moved = {
@@ -1623,20 +1624,28 @@ impl crate::game::ServerGame<'_> {
             sunrise_sim::mobs::finalize::flush_resized_scale_with(
                 mob,
                 base,
+                &border,
                 Some(tags),
-                |x, y, z, context, subject| {
+                |at, context, subject| {
                     let mut scene = sunrise_sim::collisions::SceneCollisions {
                         world,
                         binding: collision,
                         subject: Some(subject),
                     };
-                    let at = BlockPos::new(x, y, z);
-                    let offset =
-                        sunrise_core::geometry::Vec3::new(f64::from(x), f64::from(y), f64::from(z));
+                    let offset = sunrise_core::geometry::Vec3::new(
+                        f64::from(at.x),
+                        f64::from(at.y),
+                        f64::from(at.z),
+                    );
                     collision
-                        .collision_shape_with_context(&mut scene, world.block(x, y, z), at, context)
-                        .map(|shape| shape.boxes().iter().map(|b| b.move_by(offset)).collect())
-                        .unwrap_or_default()
+                        .collision_shape_with_context(
+                            &mut scene,
+                            world.block(at.x, at.y, at.z),
+                            at,
+                            context,
+                        )
+                        .ok()
+                        .map(|shape| shape.moved(offset))
                 },
             )
         };

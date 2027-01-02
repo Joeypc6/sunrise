@@ -801,19 +801,18 @@ pub fn flush_resized_scale(m: &mut Mob, base: &mut EntityBase, w: &MobWorld) {
 pub fn flush_resized_scale_with(
     m: &mut Mob,
     base: &EntityBase,
+    border: &sunrise_world::level::portal_travel::BorderBounds,
     tags: Option<&crate::items::EntityTypeTags>,
-    boxes: impl Fn(
-        i32,
-        i32,
-        i32,
+    shape: impl Fn(
+        sunrise_core::position::BlockPos,
         &sunrise_world::collision_context::CollisionContext<'_>,
         crate::collisions::PowderSnowSubject<'_>,
-    ) -> Vec<Aabb>,
+    ) -> Option<sunrise_core::geometry::VoxelShape>,
 ) -> Option<sunrise_core::geometry::Vec3> {
     if let ScaleRefresh::Resized { width, height } = m.extra.scale_refresh {
         m.extra.scale_refresh = ScaleRefresh::Clean;
         scale_changed(m);
-        return m.fudge_position_with(base, tags, boxes, width, height);
+        return m.fudge_position_with(base, border, tags, shape, width, height);
     }
     None
 }
