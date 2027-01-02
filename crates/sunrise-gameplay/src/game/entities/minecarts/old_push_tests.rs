@@ -531,19 +531,33 @@ fn a_riding_boat_keeps_gravity_and_push_velocity() {
     });
 }
 
-/// `LivingEntity.rideTick` resets the fall after the tick, so a riding mob never builds one up.
+/// `LivingEntity.rideTick` resets the fall after the tick, here the one falling lava adds.
 #[test]
 #[ignore = "daily"]
 fn a_riding_mob_ends_its_ride_tick_with_no_fall() {
     with_resident_game(|game| {
         game.with_turn(|game, lp| {
             lay_track(game, lp);
-            let cart = summon_cart(game, lp, 0.5, r#"{Passengers:[{id:"minecraft:zombie"}]}"#);
-            let zombie = riders(lp, cart)[0];
+            let nbt = r#"{Passengers:[{id:"minecraft:zombified_piglin"}]}"#;
+            let cart = summon_cart(game, lp, 0.5, nbt);
+            let rider = riders(lp, cart)[0];
+            let lava = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:lava")
+                .unwrap();
+            let falling = sunrise_world::registry::BlockStateId(lava.0 + 8);
+            let registry = &game.pack.assets.registry;
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            for y in 201..203 {
+                lp.common.lv.world.set(0, y, 0, falling).unwrap();
+                lp.common.lv.world.set(1, y, 0, stone).unwrap();
+            }
             for tick in 1..=3 {
                 game.tick_entities_walk(lp, true).unwrap();
-                assert_eq!(riders(lp, cart), [zombie]);
-                let fall = lp.common.lv.store.base(zombie).unwrap().fall_distance;
+                assert_eq!(riders(lp, cart), [rider]);
+                let fall = lp.common.lv.store.base(rider).unwrap().fall_distance;
                 assert_eq!(fall, 0.0, "tick {tick}");
             }
         });
