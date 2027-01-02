@@ -531,12 +531,18 @@ impl crate::game::ServerGame<'_> {
     /// Each of the 25 families' own tick, run inside a turn after `baseTick`.
     fn tick_entity_body(&mut self, lp: Lp<'_>, key: EntityKey, family: Family) -> Result<()> {
         let from = (lp.common.lv.store.base(key)).map(|base| base.position());
+        let crystal_at = (family == Family::Crystal)
+            .then(|| Self::crystal_block(lp, key))
+            .flatten();
         let result = self.run_entity_body(lp, key, family);
         let result = match from {
             Some(from) => result.and(self.tilt_dripleaves_under(lp, key, family, from, false)),
             None => result,
         };
         self.meet_portals_in_turn(lp, key);
+        if let Some(left) = crystal_at {
+            self.light_crystal(lp, key, left);
+        }
         let item_update_heard = family == Family::Item
             && mod_api::__private::has_part_hook(mod_api::HookId::OnEntityItemUpdate);
         self.server
