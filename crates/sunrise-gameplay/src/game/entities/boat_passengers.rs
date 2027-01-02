@@ -7,6 +7,7 @@ use sunrise_gameplay_common::game::{
     boats_common::{boat_pushes, push_impulse},
     commands_common::{CommandsCommonGameExt2, Target},
     passengers_common::{boat_seat_facing, turn_mob_in_boat},
+    scoreboard_common::CommonGameExt1 as _,
 };
 use sunrise_sim::{
     lan::player_record::PlayerBody,
@@ -532,7 +533,9 @@ impl crate::game::ServerGame<'_> {
                         target,
                         player_id,
                         pb.intersects(area) && pushable_by(None, team, true),
-                        pb.intersects(bb) && pushable_by(team, None, true),
+                        matches!(target, Target::Player)
+                            && pb.intersects(bb)
+                            && pushable_by(team, None, true),
                     )
                 })
                 .collect();
@@ -713,6 +716,40 @@ impl crate::game::ServerGame<'_> {
             self.change_velocity(lp, mob, |vel| vel.add_vector(v));
             self.edit_server(lp)
                 .request_sync(mob, sunrise_sim::store::entity_store::SyncBits::NEEDS);
+        }
+    }
+
+    /// `LivingEntity.pushEntities` -> `AbstractBoat.push(player)` for the acting guest at its post-travel pose.
+    pub(in crate::game::server_side) fn push_boats_from_guest(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        feet: Vec3,
+        bb: Aabb,
+    ) {
+        if !self.common.clock.runs_normally() || lp.common.lv.bodies.boats.is_empty() {
+            return;
+        }
+        for boat in keys_near(lp, bb, Family::Boat) {
+            let Some((id, pos, boat_bb, _, _)) = boat_facts(lp, boat) else {
+                continue;
+            };
+            let boat_team = self.team_with_owner(lp, id, || None);
+            if !boat_bb.intersects(bb)
+                || !boat_pushes(boat_bb, bb, false)
+                || !pushable_by(self.player_team(lp), boat_team, true)
+            {
+                continue;
+            }
+            let Some(v) = push_impulse(pos, feet) else {
+                continue;
+            };
+            if !self.has_seated_passengers(lp, id) {
+                self.change_velocity(lp, boat, |vel| vel.subtract(v));
+            }
+            if let Some(p) = lp.common.pl.player.as_mut() {
+                p.velocity = p.velocity.add_vector(v);
+                p.request_sync(sunrise_sim::store::entity_store::SyncBits::NEEDS);
+            }
         }
     }
 
