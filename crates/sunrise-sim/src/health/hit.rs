@@ -668,6 +668,31 @@ impl<'a> DamageLevel<'a> {
         })
     }
 
+    pub(crate) fn combat_source_name(
+        &self,
+        source: HurtSource<'_>,
+    ) -> Option<crate::mobs::combat::SourceName> {
+        let wire = if source.causing != 0 {
+            source.causing
+        } else {
+            source.direct
+        };
+        let id = mod_api::EntityId::from_wire(wire)?;
+        if let Some(saved) = self
+            .attack
+            .removed_direct
+            .as_ref()
+            .filter(|saved| saved.entity.id == wire)
+        {
+            return Some(saved.clone());
+        }
+        let store = self.source_store?;
+        let key = store.by_id(id)?.entity_key()?;
+        let mut saved = crate::mobs::combat::SourceName::capture_in(store, key)?;
+        saved.falling_block = self.attack.falling_block_state;
+        Some(saved)
+    }
+
     fn assemble(
         held: HeldLevel<'a>,
         game_time: i64,

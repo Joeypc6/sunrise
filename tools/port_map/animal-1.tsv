@@ -29,12 +29,13 @@ Allay.getLeashOffset	port	crates/sunrise-sim/src/mobs/leash.rs::Holder::leash_of
 Allay.handleEntityEvent	port	crates/sunrise-level/src/particle_options.rs::entity_event_burst	event 18, three hearts
 Allay.spawnHeartParticle	port	crates/sunrise-level/src/particle_options.rs::around_self	one heart's random placement
 Allay.VibrationUser.canReceiveVibration	port	crates/sunrise-sim/src/mobs/allay.rs::can_receive_vibration	no AI; the liked block only, within 1024 blocks in its dimension
-AllayAi.initCoreActivity	inline	crates/sunrise-sim/src/mobs/allay.rs::register	panic goal; the cooldown countdowns are plain ints
-AllayAi.initIdleActivity	inline	crates/sunrise-sim/src/mobs/allay.rs::register	fetch, deliver, stay close, stroll and look as goals instead of a brain
+AllayAi.initCoreActivity	port	crates/sunrise-sim/src/mobs/animal_brain/allay_schedule.rs::allay_package
+AllayAi.initIdleActivity	port	crates/sunrise-sim/src/mobs/animal_brain/allay_schedule.rs::allay_package
 AllayAi.hearNoteblock	port	crates/sunrise-sim/src/mobs/allay.rs::hear_noteblock	the note_block_play vibration: remembers the block and waits 600 ticks; a block it already likes restarts the wait
-AllayAi.getItemDepositPosition	port	crates/sunrise-sim/src/mobs/allay.rs::deposit
-AllayAi.shouldDepositItemsAtLikedNoteblock	inline	crates/sunrise-sim/src/mobs/allay.rs::deposit	cooldown test only; the note block's existence and distance are not rechecked
-AllayAi.getLikedPlayerPositionTracker	port	crates/sunrise-gameplay/src/allays.rs::ServerGame::allay_liked_player
+AllayAi.getItemDepositPosition	port	crates/sunrise-sim/src/mobs/allay.rs::deposit_target
+AllayAi.shouldDepositItemsAtLikedNoteblock	port	crates/sunrise-sim/src/mobs/allay.rs::noteblock_deposit
+AllayAi.getLikedPlayerPositionTracker	inline	crates/sunrise-sim/src/mobs/allay.rs::deposit_target
+AllayAi.getLikedPlayer	inline	crates/sunrise-sim/src/mobs/allay.rs::liked_player
 Armadillo.shouldSwitchToScaredState	inline	crates/sunrise-sim/src/mobs/armadillo.rs::ball_up_tick	rolling past its animation length
 Armadillo.onSyncedDataUpdated	port	crates/sunrise-sim/src/mobs/armadillo.rs::set_state	resets in_state_ticks on a state change
 Armadillo.addAdditionalSaveData	inline	crates/sunrise-sim/src/entity_nbt/mob_write.rs::mob_to_nbt	state is written as its ArmadilloState name, always, beside scute_time

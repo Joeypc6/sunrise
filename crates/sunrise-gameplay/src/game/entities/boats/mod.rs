@@ -955,13 +955,15 @@ impl crate::game::ServerGame<'_> {
         if !crate::game::entity_server::inside_live(lp, key) {
             return true;
         }
-        // The log's buffer goes back to the boat, emptied, for its next moves.
-        recorded.clear();
+        recorded.push(straight);
         self.journal_boat(lp, key);
-        if let Some(b) = lp.common.lv.bodies.boats.get_mut(key)
-            && b.recorded_moves.is_empty()
-        {
-            b.recorded_moves = recorded;
+        if let Some(b) = lp.common.lv.bodies.boats.get_mut(key) {
+            // The portal pass reads what these swept; the last tick's buffer goes back, emptied, for its next moves.
+            std::mem::swap(&mut b.walked_moves, &mut recorded);
+            recorded.clear();
+            if b.recorded_moves.is_empty() {
+                b.recorded_moves = recorded;
+            }
         }
         false
     }
@@ -1882,6 +1884,57 @@ pub(in crate::game) mod tests {
             (0..64)
                 .any(|_| { snowflake_velocity(Vec3::new(0.0, 0.0, -0.1), &mut stream).is_some() })
         );
+    }
+
+    /// `AbstractBoat.floatBoat`: recover the surface when the falling boat's hull is already under it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_fast_falling_boat_returns_to_the_water_surface() {
+        use crate::game::native_entity_refs::tests::with_game;
+
+        with_game(|game| {
+            game.with_turn(|game, lp| {
+                lp.common.lv.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+                );
+                let registry = game.pack.assets.registry;
+                let water = registry.default_state("minecraft:water").unwrap();
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                for x in 4..=14 {
+                    for z in 4..=14 {
+                        lp.common.lv.world.set(x, 188, z, stone).unwrap();
+                        for y in 189..=204 {
+                            lp.common.lv.world.set(x, y, z, water).unwrap();
+                        }
+                    }
+                }
+                let at = Vec3::new(9.5, 355.0, 9.5);
+                let boat = oak(at);
+                let id = commit_next_entity_id(&mut game.server.next_entity);
+                let base = EntityBase::new(
+                    mod_api::EntityId::new(id).unwrap(),
+                    boat.kind(),
+                    [0, 0, 0, id as i32],
+                    at,
+                    DEFAULT_MAX_AIR,
+                );
+                let key = game.admit_new_boat(lp, base, ColdBase::new(), boat);
+                for _ in 0..90 {
+                    game.tick_boat_body(lp, key).unwrap();
+                }
+                let body = lp.common.lv.store.base(key).unwrap();
+                // Java 26.3 after 90 ticks above a 16-block-deep source-water tank.
+                assert_eq!(
+                    body.position().y.to_bits(),
+                    204.448_373_361_294_76_f64.to_bits()
+                );
+                assert_eq!(
+                    body.velocity.y.to_bits(),
+                    0.013_121_196_581_196_263_f64.to_bits()
+                );
+            });
+        });
     }
 
     #[test]

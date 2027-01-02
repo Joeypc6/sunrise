@@ -1200,10 +1200,10 @@ pub fn write_mob(
                     )]),
                 ));
             }
-            if m.extra.ints[2] > 0 {
+            if let Some(ticks) = m.extra.allay.as_ref().and_then(|st| st.noteblock_cooldown) {
                 memories.push((
                     "minecraft:liked_noteblock_cooldown_ticks",
-                    Tag::compound([("value", Tag::Int(m.extra.ints[2]))]),
+                    Tag::compound([("value", Tag::Int(ticks))]),
                 ));
             }
             // ITEM_PICKUP_COOLDOWN_TICKS (`Codec.INT`), which a throw sets to 60,

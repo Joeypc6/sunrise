@@ -636,8 +636,10 @@ fn mob_from_nbt_at(
                 .and_then(|b| b.get(key))
                 .and_then(|l| l.get("value"))
         };
-        m.extra.ints[2] =
-            number(memory("minecraft:liked_noteblock_cooldown_ticks")).unwrap_or(0) as i32;
+        if let Some(state) = m.extra.allay.as_mut() {
+            state.noteblock_cooldown = number(memory("minecraft:liked_noteblock_cooldown_ticks"))
+                .map(|ticks| ticks as i32);
+        }
         let pickup = number(memory("minecraft:item_pickup_cooldown_ticks")).map(|t| t as i32);
         crate::mobs::allay::set_pickup_cooldown(&mut m, pickup);
         if let Some(st) = m.extra.allay.as_mut()

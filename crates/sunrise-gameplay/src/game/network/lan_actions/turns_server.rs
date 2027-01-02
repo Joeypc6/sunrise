@@ -4,7 +4,7 @@ use crate::game::server_side::acting_state::ServerPendingGuestUi;
 use crate::game::server_side::levels::{LevelToken, NotEntered};
 use crate::game::server_side::players::{ExitTicket, Home, PlayerKey};
 use crate::game::server_side::players::{
-    Member, ServerPlayersRef, turn_all, turn_body_parts, turn_body_view, turn_mode_view,
+    Member, turn_all, turn_body_parts, turn_body_view, turn_mode_view,
 };
 #[cfg(test)]
 use crate::game::server_side::server_lifecycle::interrupted_turn_tests::{
@@ -1705,7 +1705,7 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         lp: &ServerTurn,
         conn: u32,
-        source: sunrise_world::damage_source::DamageTypeId,
+        source: sunrise_sim::health::DamageEventSource<sunrise_world::damage_source::DamageTypeId>,
     ) {
         let Some(host) = self.server.lan.as_mut() else {
             return;
@@ -1713,19 +1713,14 @@ impl crate::game::ServerGame<'_> {
         let Some(g) = host.hub.guest(conn) else {
             return;
         };
-        let players = ServerPlayersRef::new(&self.server.players, &lp.common.pl, &lp.pl);
-        let Some(read) = GuestRead::of(g, &players) else {
-            return;
-        };
-        let (id, at) = (read.entity_id, read.position());
         let kind = self
             .common
             .health_resources
             .damage
-            .definition(source)
+            .definition(source.kind)
             .map_or("minecraft:generic", |d| d.name.as_str());
         host.hub
-            .damage_event(lp.lv.hub_level(), id, kind, None, None, at, &players);
+            .damage_event(lp.lv.hub_level(), g.entity_id, source.with_kind(kind));
     }
 
     /// `LivingEntity.playHurtSound` for a guest: the server's `Entity.playSound`

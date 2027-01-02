@@ -5,7 +5,6 @@
 use super::level_sounds_common::LevelSound;
 use crate::game::server_side::creatures_server::borrowed_tick::mob_read;
 use mod_api::SoundSource;
-use sunrise_gameplay::allays::{AllayLevel, AllayPlayer};
 use {
     sunrise_items::items::ItemStack, sunrise_sim::first_person_sim::Hand,
     sunrise_sim::mobs::Species, sunrise_sim::mobs::allay, sunrise_sim::store::key::EntityKey,
@@ -105,96 +104,16 @@ impl crate::game::ServerGame<'_> {
                 m.swing();
             }
             if let Some(stack) = carried {
-                self.spawn_item(lp, stack, at, [0.0, 0.2, 0.0], 40);
+                self.throw_mob_item(lp, key, stack, at, (0.3, 0.3, 0.3), 0.3);
             }
-            if let Some(rest) = self.add_stack_to_inventory(lp, ItemStack { count: 1, ..held })
-                && let Some(eye) = self.common.eye_position(&lp.common)
-            {
-                self.spawn_item(lp, rest, eye, [0.0; 3], 0);
-            }
+            self.give_or_drop_stack(lp, ItemStack { count: 1, ..held });
             return true;
         }
         false
     }
 }
 
-impl AllayLevel for crate::game::server_side::ServerAt<'_, '_> {
-    fn level_player_uuid(&self) -> Option<[i32; 4]> {
-        self.g.common.level.player_uuid
-    }
-    fn host_player(&self) -> Option<AllayPlayer> {
-        self.g.player_view(&*self.lp).map(|p| AllayPlayer {
-            position: p.position,
-            eye: p.eye,
-            spectator: p.spectator,
-        })
-    }
-    fn guest_player(&self, uuid: [i32; 4]) -> Option<AllayPlayer> {
-        self.g
-            .lan_present(&*self.lp)
-            .into_iter()
-            .find(|p| p.uuid == uuid && !p.spectator)
-            .map(|p| AllayPlayer {
-                position: sunrise_core::geometry::Vec3::new(
-                    p.position[0],
-                    p.position[1],
-                    p.position[2],
-                ),
-                eye: p.eye,
-                spectator: false,
-            })
-    }
-    fn dimension_id(&self) -> &'static str {
-        self.lp.common.lv.dim().id()
-    }
-    fn play_mob_bound_sound(
-        &mut self,
-        key: EntityKey,
-        event: &str,
-        source: usize,
-        volume: f32,
-        pitch: f32,
-        except_actor: bool,
-    ) {
-        crate::game::ServerGame::play_mob_bound_sound(
-            self.g,
-            &mut *self.lp,
-            key,
-            event,
-            source,
-            volume,
-            pitch,
-            except_actor,
-        );
-    }
-    fn trigger_block(&mut self, uuid: [i32; 4], name: &str, pos: [i32; 3], stack: &ItemStack) {
-        self.g.for_each_player(&mut *self.lp, |g, lp| {
-            if g.acting_uuid(&*lp) == uuid && !g.spectator(&lp.common) {
-                g.trigger_block(lp, name, pos, stack);
-            }
-        });
-    }
-    fn spawn_item(
-        &mut self,
-        stack: ItemStack,
-        position: [f64; 3],
-        velocity: [f64; 3],
-        pickup_delay: i32,
-    ) {
-        crate::game::ServerGame::spawn_item(
-            self.g,
-            &mut *self.lp,
-            stack,
-            position,
-            velocity,
-            pickup_delay,
-        );
-    }
-}
-
 use sunrise_gameplay_common::game::tables::GameItems as _;
-
-use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::item_use_stacks::ItemUseStacksGameExt1 as _;
 
