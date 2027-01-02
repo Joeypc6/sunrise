@@ -2852,7 +2852,14 @@ pub mod tests {
                 let at = Vec3::new(8.5, 64.0, 8.5);
                 let bounds =
                     sunrise_core::geometry::Aabb::new(at, at.add_vector(Vec3::new(0.9, 0.9, 0.9)));
-                game.effects_on_death(lp, &["oozing"], bounds, true, None, None);
+                game.effects_on_death(
+                    lp,
+                    &["oozing"],
+                    bounds,
+                    true,
+                    None,
+                    None::<&mut sunrise_core::random::LegacyRandom>,
+                );
                 let mut seen = Vec::new();
                 for (key, mob) in lp.common.lv.bodies.mobs.iter() {
                     let base = lp.common.lv.store.base(key).unwrap();

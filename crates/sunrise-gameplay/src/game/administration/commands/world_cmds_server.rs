@@ -825,20 +825,12 @@ impl crate::game::ServerGame<'_> {
         lp: &'a mut crate::game::server_side::ServerTurn,
         t: Target,
     ) -> Option<&'a mut sunrise_world::attributes::entity::EntityAttributes> {
-        if let Target::Mob(id) = t {
-            let lv = &mut lp.common.lv;
-            let mob = super::body_by_id_mut(&lv.store, &mut lv.bodies.mobs, id)?;
-            return sunrise_sim::mobs::finalize::attribute_map(
-                mob,
-                self.common.motion.attributes(),
-            );
-        }
-        if !self.server.cmds.0.attributes.contains_key(&t) {
-            let ty = self.target_type(lp, t);
-            let map = self.common.motion.attributes().create(&ty)?;
-            self.server.cmds.0.attributes.insert(t, map);
-        }
-        self.server.cmds.0.attributes.get_mut(&t)
+        let Target::Mob(id) = t else {
+            return None;
+        };
+        let lv = &mut lp.common.lv;
+        let mob = super::body_by_id_mut(&lv.store, &mut lv.bodies.mobs, id)?;
+        sunrise_sim::mobs::finalize::attribute_map(mob, self.common.motion.attributes())
     }
     pub(in crate::game::server_side) fn hurt_target_from_source(
         &mut self,

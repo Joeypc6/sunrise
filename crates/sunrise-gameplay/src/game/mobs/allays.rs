@@ -104,13 +104,9 @@ impl crate::game::ServerGame<'_> {
                 m.swing();
             }
             if let Some(stack) = carried {
-                self.spawn_item(lp, stack, at, [0.0, 0.2, 0.0], 40);
+                self.throw_mob_item(lp, key, stack, at, (0.3, 0.3, 0.3), 0.3);
             }
-            if let Some(rest) = self.add_stack_to_inventory(lp, ItemStack { count: 1, ..held })
-                && let Some(eye) = self.common.eye_position(&lp.common)
-            {
-                self.spawn_item(lp, rest, eye, [0.0; 3], 0);
-            }
+            self.give_or_drop_stack(lp, ItemStack { count: 1, ..held });
             return true;
         }
         false
@@ -118,8 +114,6 @@ impl crate::game::ServerGame<'_> {
 }
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
-
-use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::item_use_stacks::ItemUseStacksGameExt1 as _;
 
