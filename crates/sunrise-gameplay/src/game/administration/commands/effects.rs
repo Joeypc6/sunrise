@@ -78,11 +78,13 @@ impl crate::game::ServerGame<'_> {
                 (Target::Mob(id), e) => self
                     .in_target_level(lp, t, |g, lp| {
                         let key = super::entity_key_of(&lp.common.lv.store, id)?;
-                        g.with_mob_turn(lp, key, |t| {
+                        let changed = g.with_mob_turn(lp, key, |t| {
                             t.mob.retain_effects(t.synced, |x| {
                                 e.is_some_and(|e| x.id != namespaced(e.id))
                             })
-                        })
+                        });
+                        g.flush_mob_resized_scale(lp, key);
+                        changed
                     })
                     .flatten()
                     .unwrap_or(false),

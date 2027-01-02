@@ -1593,7 +1593,67 @@ impl crate::game::ServerGame<'_> {
                 .journal_modifier_changes(key, id, changes);
         }
         self.write_back_mob(lp, mob_key, Some(&synced));
+        self.flush_mob_resized_scale(lp, mob_key);
         Some(result)
+    }
+
+    /// Runs an immediate `ScaleRefresh::Resized` nudge after an effect update or removal.
+    pub(in crate::game::server_side) fn flush_mob_resized_scale(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        mob_key: EntityKey,
+    ) {
+        if !lp.common.lv.bodies.mobs.get(mob_key).is_some_and(|m| {
+            matches!(
+                m.extra.scale_refresh,
+                sunrise_sim::mobs::finalize::ScaleRefresh::Resized { .. }
+            )
+        }) {
+            return;
+        }
+        let border = self.border_bounds_of(lp, lp.common.lv.dim());
+        let collision = self.common.collision;
+        let tags = &self.common.res.items().entity_type_tags;
+        let moved = {
+            let lv = &mut lp.common.lv;
+            let (Some(mob), Some(base)) = (lv.bodies.mobs.get_mut(mob_key), lv.store.base(mob_key))
+            else {
+                return;
+            };
+            let world = &lv.world;
+            sunrise_sim::mobs::finalize::flush_resized_scale_with(
+                mob,
+                base,
+                &border,
+                Some(tags),
+                |at, context, subject| {
+                    let mut scene = sunrise_sim::collisions::SceneCollisions {
+                        world,
+                        binding: collision,
+                        subject: Some(subject),
+                    };
+                    let offset = sunrise_core::geometry::Vec3::new(
+                        f64::from(at.x),
+                        f64::from(at.y),
+                        f64::from(at.z),
+                    );
+                    collision
+                        .collision_shape_with_context(
+                            &mut scene,
+                            world.block(at.x, at.y, at.z),
+                            at,
+                            context,
+                        )
+                        .ok()
+                        .map(|shape| shape.moved(offset))
+                },
+            )
+        };
+        if let Some(pos) = moved {
+            let _ = self
+                .edit_server(lp)
+                .set_position(ServerOccupant::Entity(mob_key), pos);
+        }
     }
 
     /// A listed guest's record: the turn's boxes while it acts, its slot otherwise.

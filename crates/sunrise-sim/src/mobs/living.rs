@@ -10,7 +10,7 @@ use crate::store::entity_store::SyncBits;
 use crate::{blocks::Fluid, collisions::CursorSceneCollisions};
 use std::ops::ControlFlow;
 use sunrise_core::{
-    geometry::{Aabb, Axis, Vec3, trig},
+    geometry::{Aabb, Axis, Vec3, VoxelShape, trig},
     position::BlockPos,
     random::RandomSource,
 };
@@ -23,6 +23,7 @@ use sunrise_world::{
     entity_move::MoverType,
     fluid::{FluidKind, FluidState},
     fluid_flow::FluidFlowWorld,
+    level::portal_travel::{BorderBounds, find_free_position},
     move_gate::MoveGate,
     movement_restitution::{RestitutionInput, RestitutionWorld, restitute_movement},
     registry::BlockStateId,
@@ -169,7 +170,19 @@ pub fn player_body_yaw(
     body
 }
 
-/// `BlockState.getCollisionShape(level, pos)` of `state` with the empty collision context, as boxes in the world.
+/// `BlockState.getCollisionShape(level, pos)` of `state` with the empty collision context, in block coordinates.
+fn collision_shape_of(
+    scene: &mut CursorSceneCollisions<'_, '_, '_>,
+    collision: &sunrise_world::block_collision::BlockCollisionRegistry,
+    state: BlockStateId,
+    at: BlockPos,
+) -> Option<VoxelShape> {
+    let context = sunrise_world::collision_context::CollisionContext::empty(false);
+    collision
+        .collision_shape_with_context(scene, state, at, &context)
+        .ok()
+}
+/// [`collision_shape_of`] as boxes in the world.
 fn collision_boxes_of(
     scene: &mut CursorSceneCollisions<'_, '_, '_>,
     collision: &sunrise_world::block_collision::BlockCollisionRegistry,
@@ -178,11 +191,8 @@ fn collision_boxes_of(
     y: i32,
     z: i32,
 ) -> Vec<Aabb> {
-    let at = BlockPos::new(x, y, z);
-    let context = sunrise_world::collision_context::CollisionContext::empty(false);
     let offset = Vec3::new(f64::from(x), f64::from(y), f64::from(z));
-    collision
-        .collision_shape_with_context(scene, state, at, &context)
+    collision_shape_of(scene, collision, state, BlockPos::new(x, y, z))
         .map(|shape| shape.boxes().iter().map(|b| b.move_by(offset)).collect())
         .unwrap_or_default()
 }
@@ -566,10 +576,11 @@ impl PassengerFallPause {
 }
 
 impl Mob {
-    /// `Entity.refreshDimensions` after growing from `old_w` by `old_h`:
-    /// `fudgePositionAfterSizeChange` moves the mob to the free spot nearest
-    /// its old centre where the bigger box fits (`findFreePosition`), or
-    /// failing that, one that fits at the old height.
+    /// `Entity.refreshDimensions` after a size change from `old_w` by `old_h`:
+    /// `fudgePositionAfterSizeChange` moves a mob that grew to the free spot
+    /// nearest its old centre where the bigger box fits (`findFreePosition`),
+    /// or failing that, one that fits at the old height. A cube stays:
+    /// `AbstractCubeMob.refreshDimensions` puts it back where it stood.
     pub fn fudge_position_after_size_change(
         &mut self,
         base: &mut EntityBase,
@@ -577,8 +588,46 @@ impl Mob {
         old_w: f64,
         old_h: f64,
     ) {
-        let boxes = |x, y, z| w.block_collision_boxes(x, y, z);
-        self.fudge_position_among(base, &boxes, w.section_writer.clone(), old_w, old_h);
+        let position = {
+            let border = free_position_border(w.border);
+            let (context, subject) =
+                self.support_collision(base, w.items.map(|items| items.entity_type_tags.as_ref()));
+            let shape = |at: BlockPos| {
+                let mut scene = w.collision_scene(Some(subject));
+                let offset = Vec3::new(f64::from(at.x), f64::from(at.y), f64::from(at.z));
+                w.collision
+                    .collision_shape_with_context(
+                        &mut scene,
+                        w.block_at(at.x, at.y, at.z),
+                        at,
+                        &context,
+                    )
+                    .ok()
+                    .map(|s| s.moved(offset))
+            };
+            self.free_position_after_size_change(base, &border, &shape, old_w, old_h)
+        };
+        if let Some(position) = position {
+            teleports::set_pos_with(self, base, position, w.section_writer.clone());
+        }
+    }
+    /// [`Self::fudge_position_after_size_change`] using a caller-supplied collision shape query.
+    pub fn fudge_position_with(
+        &self,
+        base: &EntityBase,
+        border: &BorderBounds,
+        tags: Option<&crate::items::EntityTypeTags>,
+        shape: impl Fn(
+            BlockPos,
+            &sunrise_world::collision_context::CollisionContext<'_>,
+            crate::collisions::PowderSnowSubject<'_>,
+        ) -> Option<VoxelShape>,
+        old_w: f64,
+        old_h: f64,
+    ) -> Option<Vec3> {
+        let (context, subject) = self.support_collision(base, tags);
+        let query = |at: BlockPos| shape(at, &context, subject);
+        self.free_position_after_size_change(base, border, &query, old_w, old_h)
     }
     /// [`Self::fudge_position_after_size_change`] among the blocks whose collision boxes `boxes` gives.
     pub(crate) fn fudge_position_among(
@@ -589,38 +638,69 @@ impl Mob {
         old_w: f64,
         old_h: f64,
     ) {
+        let border = free_position_border(None);
+        let shape = |at: BlockPos| {
+            let mut joined = VoxelShape::empty();
+            for b in boxes(at.x, at.y, at.z) {
+                if let Ok(part) = VoxelShape::from_box(b) {
+                    joined = joined
+                        .join(&part, sunrise_core::geometry::ShapeOp::OR)
+                        .unwrap_or(joined);
+                }
+            }
+            (!joined.is_empty()).then_some(joined)
+        };
+        if let Some(position) =
+            self.free_position_after_size_change(base, &border, &shape, old_w, old_h)
+        {
+            teleports::set_pos_with(self, base, position, observer);
+        }
+    }
+    fn free_position_after_size_change(
+        &self,
+        base: &EntityBase,
+        border: &BorderBounds,
+        shape: &dyn Fn(BlockPos) -> Option<VoxelShape>,
+        old_w: f64,
+        old_h: f64,
+    ) -> Option<Vec3> {
         let (new_w, new_h, _) = self.dims();
         let small = new_w <= 4.0 && new_h <= 4.0;
+        let cube = matches!(
+            self.species(),
+            super::Species::Slime | super::Species::MagmaCube | super::Species::SulfurCube
+        );
         if base.tick_count == 0
             || base.flags.contains(BaseFlags::NO_PHYSICS)
             || !small
             || !(new_w > old_w || new_h > old_h)
+            || cube
         {
-            return;
+            return None;
         }
-        let center = Vec3::new(
-            base.position().x,
-            base.position().y + old_h / 2.0,
-            base.position().z,
-        );
-        let dw = (new_w - old_w).max(0.0) + 1.0e-6;
-        let dh = (new_h - old_h).max(0.0) + 1.0e-6;
-        let at = |allowed: Aabb, size_y: f64| free_position(boxes, allowed, center, new_w, size_y);
+        let center = base.position().add_vector(Vec3::new(0.0, old_h / 2.0, 0.0));
+        // The dimensions are floats, and so is their difference.
+        let grown = |new: f64, old: f64| f64::from((new as f32 - old as f32).max(0.0)) + 1.0e-6;
+        let (dw, dh) = (grown(new_w, old_w), grown(new_h, old_h));
+        let at = |allowed: Aabb, size_y: f64| {
+            find_free_position(
+                allowed,
+                center,
+                Vec3::new(new_w, size_y, new_w),
+                border,
+                shape,
+            )
+        };
         if let Some(p) = at(Aabb::of_size(center, Vec3::new(dw, dh, dw)), new_h) {
-            teleports::set_pos_with(self, base, Vec3::new(p.x, p.y - new_h / 2.0, p.z), observer);
-            return;
+            return Some(Vec3::new(p.x, p.y - new_h / 2.0, p.z));
         }
         if new_w > old_w
             && new_h > old_h
             && let Some(p) = at(Aabb::of_size(center, Vec3::new(dw, 1.0e-6, dw)), old_h)
         {
-            teleports::set_pos_with(
-                self,
-                base,
-                Vec3::new(p.x, p.y - old_h / 2.0 + 1.0e-6, p.z),
-                observer,
-            );
+            return Some(Vec3::new(p.x, p.y + (-old_h / 2.0 + 1.0e-6), p.z));
         }
+        None
     }
     /// `LivingEntity.getScale`: the `minecraft:scale` the server sent on this
     /// living entity (`extra.model_scale`, 0 when none came), through the
@@ -2903,45 +2983,26 @@ fn fluid_falling(gravity: f64, falling: bool, sprinting: bool, m: Vec3) -> Vec3 
     }
 }
 
-/// `CollisionGetter.findFreePosition`: within `allowed`, the point nearest
-/// `preferred` at which a box of the size, centred there, meets no block.
-fn free_position(
-    boxes_at: &dyn Fn(i32, i32, i32) -> Vec<Aabb>,
-    allowed: Aabb,
-    preferred: Vec3,
-    size_x: f64,
-    size_y: f64,
-) -> Option<Vec3> {
-    use sunrise_core::geometry::{ShapeOp, VoxelShape};
-    let allowed_shape = VoxelShape::from_box(allowed).ok()?;
-    if allowed_shape.is_empty() {
-        return None;
-    }
-    let half = Vec3::new(size_x / 2.0, size_y / 2.0, size_x / 2.0);
-    let area = allowed.inflate(half);
-    let (lo, hi) = (area.min_position(), area.max_position());
-    let mut collisions = VoxelShape::empty();
-    // getBlockCollisions: the block shapes that reach into the area.
-    for x in (lo.x - 1.0e-7).floor() as i32 - 1..=(hi.x + 1.0e-7).floor() as i32 + 1 {
-        for y in (lo.y - 1.0e-7).floor() as i32 - 1..=(hi.y + 1.0e-7).floor() as i32 + 1 {
-            for z in (lo.z - 1.0e-7).floor() as i32 - 1..=(hi.z + 1.0e-7).floor() as i32 + 1 {
-                let boxes = boxes_at(x, y, z);
-                let touches = boxes.iter().any(|b| {
-                    let (a, c) = (b.min_position(), b.max_position());
-                    a.x < hi.x && c.x > lo.x && a.y < hi.y && c.y > lo.y && a.z < hi.z && c.z > lo.z
-                });
-                if !touches {
-                    continue;
-                }
-                for b in boxes {
-                    let grown = VoxelShape::from_box(b.inflate(half)).ok()?;
-                    collisions = collisions.join(&grown, ShapeOp::OR).ok()?;
-                }
+fn free_position_border(
+    border: Option<&sunrise_core::geometry::border::BorderGeometry>,
+) -> BorderBounds {
+    match border {
+        Some(border) => {
+            let [min_x, min_z, max_x, max_z] = border.bounds(0.0);
+            BorderBounds {
+                min_x,
+                min_z,
+                max_x,
+                max_z,
             }
         }
+        None => BorderBounds {
+            min_x: f64::NEG_INFINITY,
+            min_z: f64::NEG_INFINITY,
+            max_x: f64::INFINITY,
+            max_z: f64::INFINITY,
+        },
     }
-    let free = allowed_shape.join(&collisions, ShapeOp::ONLY_FIRST).ok()?;
-    free.closest_point(preferred)
 }
 
 /// `Entity.doWaterSplashEffect` for a mob: its own random, its splash sound

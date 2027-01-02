@@ -294,6 +294,7 @@ paths = [
   "crates/sunrise-sim/src/motion*", "crates/sunrise-sim/src/projectiles.rs", "crates/sunrise-sim/src/entities/arrows*",
   "crates/sunrise-world/src/entity_move.rs", "crates/sunrise-world/src/player_travel.rs",
   "crates/sunrise-gameplay/src/game/entities/minecarts/old_push_tests.rs",
+  "crates/sunrise-gameplay/src/game/entities/boats/mob_push_tests.rs",
   "crates/sunrise-world/src/*collision*", "crates/sunrise-world/src/movement_*", "crates/sunrise-world/src/living_motion.rs",
   "crates/sunrise-world/src/swimming.rs", "crates/sunrise-world/src/climbing.rs",
   "crates/sunrise-gameplay/src/game/entities/lava_cauldron_contact_tests.rs",
@@ -308,6 +309,7 @@ paths = [
 cargo = [
   { package = "sunrise-sim", target = "lib", filter = "motion::" },
   { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::minecarts_server::old_push_tests::" },
+  { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::boat_passengers::mob_push_tests::" },
   { package = "sunrise-client", target = "lib", filter = "game::server_side::mounts::" }, { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::mounts::" },
   { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::fov::camera_tests::" },
   { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::minecart_moves_server::slope_collision_tests::" },

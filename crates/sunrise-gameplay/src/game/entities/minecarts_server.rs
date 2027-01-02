@@ -38,8 +38,8 @@ use sunrise_gameplay_common::game::{
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
 use sunrise_sim::entity_rules::EntityRules;
+use sunrise_sim::mobs::Who;
 use sunrise_sim::mobs::seen_grid::SeenGrid;
-use sunrise_sim::mobs::{Species, Who};
 use sunrise_sim::store::base::{BaseFlags, DEFAULT_MAX_AIR, EntityBase, SHARED_FLAG_ON_FIRE};
 use sunrise_sim::store::classes_generated::EntityC;
 use sunrise_sim::store::cold::ColdBase;
@@ -2477,7 +2477,7 @@ impl crate::game::ServerGame<'_> {
             .request_sync(cart, sunrise_sim::store::entity_store::SyncBits::NEEDS);
         Some((xa, za))
     }
-    /// `AbstractMinecart.push(mob)` from each mob walking into a cart: the cart gets the push and a mob that carries no one a quarter of it back; bats push nothing.
+    /// `AbstractMinecart.push(mob)` from each mob in a cart's box, a dying one too: the cart gets the push and every movable mob (all except a frozen creaking) a quarter of it back.
     fn push_carts_from_mobs(&mut self, lp: &mut ServerTurn, scratch: &mut CartPushScratch) {
         let mut pushers = std::mem::take(&mut scratch.mob_pushers);
         pushers.clear();
@@ -2486,7 +2486,7 @@ impl crate::game::ServerGame<'_> {
             let teams = at.teams_view();
             let store = &lp.common.lv.store;
             for (key, m) in lp.common.lv.bodies.mobs.iter() {
-                if m.species() == Species::Bat {
+                if !super::boat_passengers::species_pushes(m.species()) {
                     continue;
                 }
                 let Some(base) = store.base(key).filter(|b| !b.is_removed()) else {
@@ -2496,7 +2496,8 @@ impl crate::game::ServerGame<'_> {
                 if scratch.grid.candidates(bb, &mut scratch.near) && scratch.near.is_empty() {
                     continue;
                 }
-                if sunrise_sim::mobs::mob_synced_ref(store, key).is_some_and(|s| s.alive())
+                if (m.death_time + 1 < sunrise_sim::mobs::creaking::death_limit(m)
+                    || sunrise_sim::mobs::mob_synced_ref(store, key).is_some_and(|s| s.alive()))
                     && pushable_by(teams.of(Who::Mob(base.id.get())), None, true)
                 {
                     pushers.push((key, base.position(), bb));
@@ -2537,19 +2538,17 @@ impl crate::game::ServerGame<'_> {
         let Some((xa, za)) = cart_push_from(feet, cart_base.position()) else {
             return;
         };
-        let carries = store.riding().has_passengers(mob_at);
-        let (cart_velocity, mob_velocity, mob_id) =
-            (cart_base.velocity, mob_base.velocity, mob_base.id.get());
-        let pushable = lp.common.lv.bodies.mobs.get(mob).is_some_and(|m| {
-            let synced = sunrise_sim::mobs::mob_synced_ref(store, mob);
-            synced.is_some_and(|s| m.pushable(s, mob_id, &self.mob_rides(lp)))
+        let moves = lp.common.lv.bodies.mobs.get(mob).is_some_and(|m| {
+            m.species() != sunrise_sim::mobs::Species::Creaking
+                || sunrise_sim::mobs::creaking::can_move(m)
         });
+        let (cart_velocity, mob_velocity) = (cart_base.velocity, mob_base.velocity);
         self.put_body_velocity(
             lp,
             cart,
             Vec3::new(cart_velocity.x - xa, cart_velocity.y, cart_velocity.z - za),
         );
-        if pushable && !carries {
+        if moves {
             self.put_body_velocity(
                 lp,
                 mob,

@@ -29,6 +29,7 @@ pub(super) fn tick_effects_hurting(
         m,
         base,
         synced,
+        None,
         context,
         level,
         mods,
@@ -130,6 +131,7 @@ pub(super) fn tick_effects_until_hurt(
     m: &mut Mob,
     base: &mut EntityBase,
     synced: &mut MobSyncedWork,
+    w: Option<&MobWorld>,
     context: &LoopContext,
     level: &mut DamageLevel<'_>,
     mods: Option<&dyn crate::mobs::ModEffectTicks>,
@@ -142,6 +144,7 @@ pub(super) fn tick_effects_until_hurt(
     let holder = base.id.get();
     // Finish expiry before the next callback reads the holder. A cancelled expiry keeps even a zero-duration instance; hidden promotion happens before this.
     let finish_expiry = |m: &mut Mob,
+                         base: &mut EntityBase,
                          synced: &mut MobSyncedWork,
                          registered: Option<(usize, i32)>,
                          remove: Option<&str>| {
@@ -152,6 +155,9 @@ pub(super) fn tick_effects_until_hurt(
         // NeoForge posts Expired before iterator.remove(), even if removal will fail because a callback already invalidated the iterator.
         if let Some(id) = remove.filter(|_| !cancel) {
             m.retain_effects(synced, |effect| effect.id != id);
+            if let Some(w) = w {
+                crate::mobs::finalize::flush_resized_scale(m, base, w);
+            }
             true
         } else {
             false
@@ -211,7 +217,7 @@ pub(super) fn tick_effects_until_hurt(
             // MobEffectInstance.tickServer: without remaining duration the instance ticks nothing; resolve its expiry before the next instance.
             if !infinite && m.extra.effects[i].duration <= 0 {
                 let registered = m.extra.effects[i].registry_index.map(|index| (index, amp));
-                if finish_expiry(m, synced, registered, Some(effect)) {
+                if finish_expiry(m, base, synced, registered, Some(effect)) {
                     first -= 1;
                 } else {
                     i += 1;
@@ -378,6 +384,9 @@ pub(super) fn tick_effects_until_hurt(
                     .registry_index
                     .and_then(sunrise_game_data::potions::effect_by_index);
                 m.set_effect_modifiers(synced, effect, def, Some(hidden.amplifier));
+                if let Some(w) = w {
+                    crate::mobs::finalize::flush_resized_scale(m, base, w);
+                }
                 m.extra.ambient_effects.retain(|e| *e != effect);
                 if hidden.ambient {
                     m.extra.ambient_effects.push(effect);
@@ -397,6 +406,7 @@ pub(super) fn tick_effects_until_hurt(
                 let registered = active.registry_index.map(|index| (index, active.amplifier));
                 finish_expiry(
                     m,
+                    base,
                     synced,
                     registered,
                     (!pass.stop_after_current).then_some(effect),
@@ -407,7 +417,7 @@ pub(super) fn tick_effects_until_hurt(
                 false
             }
         } else {
-            finish_expiry(m, synced, detached_expiry, None)
+            finish_expiry(m, base, synced, detached_expiry, None)
         };
         if removed {
             // Removal shifts the next original effect into this slot. Shrink the original-pass boundary too, so newly appended effects still wait.
