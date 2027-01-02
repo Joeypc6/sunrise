@@ -9,6 +9,7 @@ use crate::game::server_side::ServerTurn;
 use crate::game::server_side::creatures_server::borrowed_tick::{mob_read, mob_synced_ref};
 use sunrise_gameplay_common::game::stations_common::{Kind, Station};
 use sunrise_gameplay_common::game::trading_common::MerchantState;
+use sunrise_gameplay_common::game::weather::WeatherGameExt as _;
 use sunrise_gameplay_common::game::{CommonGame, WorldTables};
 use sunrise_items::random_sequences::RandomSequences;
 use sunrise_sim::entity_nbt::decode_custom_name_text;
@@ -119,6 +120,7 @@ pub(in crate::game::server_side) struct MerchantLoot<'a> {
     pub common: &'a CommonGame<'a>,
     pub tables: Option<&'a WorldTables>,
     pub lp: &'a ServerTurn,
+    pub sky_darken: i32,
     pub merchant: Option<Subject>,
     pub capture: &'a RollCapture,
     pub origin: [f64; 3],
@@ -132,7 +134,14 @@ impl merchant::TradeLoot for MerchantLoot<'_> {
         // An item modifier draws from the offer's stream alone, so no sequence is lent.
         let mut sequences = RandomSequences::default();
         let items = server_items(self.common, tables);
-        let mut ops = loot_operands_with(self.common, tables, items, &mut sequences, self.lp);
+        let mut ops = loot_operands_with(
+            self.common,
+            tables,
+            items,
+            &mut sequences,
+            self.lp,
+            self.sky_darken,
+        );
         let scope = ops.entity_scope_with(self.capture);
         let this = self.merchant.as_ref().and_then(|mob| mob.reads(scope));
         let mut facts = merchant::trade_facts(self.origin);
@@ -265,6 +274,7 @@ impl ServerGame<'_> {
                 common: &self.common,
                 tables: self.server.world_tables.0.as_ref(),
                 lp,
+                sky_darken: self.sky_darken(lp),
                 merchant,
                 capture: &capture,
                 origin,

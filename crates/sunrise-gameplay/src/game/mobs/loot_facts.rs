@@ -27,6 +27,7 @@ use sunrise_gameplay_common::game::global_loot_modifiers::root_caps_with;
 use sunrise_gameplay_common::game::location_world::{LevelLocation, LocationRefs};
 use sunrise_gameplay_common::game::loot_types;
 use sunrise_gameplay_common::game::scoreboard_common::ScoreState;
+use sunrise_gameplay_common::game::weather::WeatherGameExt as _;
 use sunrise_gameplay_common::game::weather::loot_weather;
 use sunrise_gameplay_common::game::{CommonGame, CommonLevel, Dim, WorldTables};
 use sunrise_items::LootCandidate;
@@ -2041,6 +2042,7 @@ impl LootShares {
         game: &'a mut ServerGame<'_>,
         lp: &'a ServerTurn,
     ) -> Option<LootOperands<'a>> {
+        let sky_darken = game.sky_darken(lp);
         let ServerGame { common, server } = game;
         let tables = server.world_tables.0.as_ref()?;
         let shared = RollTables {
@@ -2050,7 +2052,14 @@ impl LootShares {
         };
         Some(LootOperands {
             parked: Some(&server.levels.0),
-            ..live_operands(common, tables, shared, &mut server.rand_sequences, lp)
+            ..live_operands(
+                common,
+                tables,
+                shared,
+                &mut server.rand_sequences,
+                lp,
+                sky_darken,
+            )
         })
     }
 }
@@ -2070,13 +2079,14 @@ pub(in crate::game) fn loot_operands_with<'a>(
     items: &'a Items,
     sequences: &'a mut RandomSequences,
     lp: &'a ServerTurn,
+    sky_darken: i32,
 ) -> LootOperands<'a> {
     let shared = RollTables {
         items,
         tags: tables.tag_generation(),
         modifiers: tables.loot.global_modifiers(),
     };
-    live_operands(common, tables, shared, sequences, lp)
+    live_operands(common, tables, shared, sequences, lp, sky_darken)
 }
 
 /// The operands one stretch of a roll borrows from the game and the turn's level, over `shared`.
@@ -2086,6 +2096,7 @@ fn live_operands<'a>(
     shared: RollTables<'a>,
     sequences: &'a mut RandomSequences,
     lp: &'a ServerTurn,
+    sky_darken: i32,
 ) -> LootOperands<'a> {
     let RollTables {
         items,
@@ -2109,6 +2120,7 @@ fn live_operands<'a>(
         thundering: weather.thundering,
         refs: LocationRefs {
             dimension: level.dim().id(),
+            sky_darken,
             end: &level.end,
             tags: TagSources {
                 pack_tags: Some(&*tables.pack_tags),
@@ -2150,12 +2162,20 @@ pub(in crate::game) fn loot_operands<'a>(
     game: &'a mut ServerGame<'_>,
     lp: &'a ServerTurn,
 ) -> Option<LootOperands<'a>> {
+    let sky_darken = game.sky_darken(lp);
     let ServerGame { common, server } = game;
     let tables = server.world_tables.0.as_ref()?;
     let items: &'a Items = server_items(common, tables);
     Some(LootOperands {
         parked: Some(&server.levels.0),
-        ..loot_operands_with(common, tables, items, &mut server.rand_sequences, lp)
+        ..loot_operands_with(
+            common,
+            tables,
+            items,
+            &mut server.rand_sequences,
+            lp,
+            sky_darken,
+        )
     })
 }
 

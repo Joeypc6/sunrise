@@ -172,8 +172,11 @@ impl adv::World for View<'_, '_> {
         view.mob_world_base(&[]).can_see_sky(p[0], p[1], p[2])
     }
     fn light(&self, p: [i32; 3]) -> i32 {
-        let l = self.1.common.lv.world.light(p[0], p[1], p[2]);
-        i32::from((l >> 4).max(l & 15))
+        sunrise_gameplay_common::game::location_world::predicate_brightness(
+            &self.1.common.lv.world,
+            p,
+            self.0.sky_darken(self.1),
+        )
     }
     /// `CampfireBlock.isSmokeyPos`: share the beehive smoke test.
     fn smokey(&self, p: [i32; 3]) -> bool {

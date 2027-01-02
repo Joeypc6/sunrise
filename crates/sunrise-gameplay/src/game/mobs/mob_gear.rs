@@ -7,6 +7,7 @@ use sunrise_core::identifier::Identifier;
 use sunrise_core::nbt::Tag;
 use sunrise_core::random::RandomSource;
 use sunrise_gameplay_common::game::container_loot_level::OwnedEntityFacts;
+use sunrise_gameplay_common::game::weather::WeatherGameExt as _;
 use sunrise_items::random_sequences::RandomSequences;
 use sunrise_sim::{
     mobs::{
@@ -90,7 +91,14 @@ impl ServerGame<'_> {
             enchantment_active: None,
             container: None,
         };
-        let mut operands = loot_operands_with(&self.common, tables, items, sequences, lp);
+        let mut operands = loot_operands_with(
+            &self.common,
+            tables,
+            items,
+            sequences,
+            lp,
+            self.sky_darken(lp),
+        );
         let (reads, mut pool, mut effects, caps) = operands.split();
         let rolled = eval::roll_root(
             generation,
